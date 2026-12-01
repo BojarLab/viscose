@@ -167,6 +167,16 @@ its axis by eye. At layout, every text and mark is checked against the page with
 and the colors that tell groups apart are checked as readers with protanopia, deuteranopia, and tritanopia see them. A
 shade that falls short takes the nearest shade of its own hue that passes, and `fig.adjusted` lists each change.
 
+Labels take math between dollar signs, as ported matplotlib code writes it: Greek, sub- and superscripts, fractions,
+roots, accents, upright function names and units, and TeX's spacing around relations and operators, with variables in
+italic, in the palette's own font, in every format, PowerPoint included, where italic stays italic and text stays
+editable. `\$` is a dollar sign.
+
+```python
+ax.set(xlabel = r'$\log_2$ FC', ylabel = r'$-\log_{10}$ adjusted $p$', title = r'$\Delta G$ ($\mathrm{kJ\,mol^{-1}}$)')
+ax.plot(s, v, label = r'$v = \frac{V_{max}[S]}{K_m + [S]}$')
+```
+
 Every figure describes itself for readers who cannot see it, as publishers now ask. `fig.alt_text` says what each panel
 shows, from what it draws: the kinds of marks and how many, each axis's name and range or categories, a heatmap's rows
 and columns, the series, reference lines, labels, and highlights. Every file carries it: a PDF is a tagged PDF whose

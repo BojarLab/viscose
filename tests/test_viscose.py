@@ -4991,3 +4991,41 @@ def test_a_figure_describes_itself_in_every_format(tmp_path):
     assert 'aria-labelledby="vmt vmd"' in animated and '<title id="vmt">Growth</title>' in animated
     fig.alt_text = None
     assert fig.alt_text == said
+
+
+def test_math_between_dollar_signs_sets_as_a_typesetter_would():
+    from viscose import text
+    # Plain readings for alt text and names, with a literal dollar sign kept
+    plain = lambda s: ''.join(t for t, _, _ in text.runs(s))
+    assert plain(r'$\Delta G$') == 'ΔG' and plain(r'$\frac{a+b}{c}$') == '(a + b)/c'
+    assert plain(r'$\sqrt{x}$ and $\bar{x}$') == '√x and x̄' and plain(r'costs \$5') == 'costs $5'
+    assert [r for _, r, _ in text.runs(r'$\log_2$ FC')] == [0.0, -0.22, 0.0]
+    assert plain(r'$\mathrm{kJ\,mol^{-1}}$') == 'kJ mol−1' and plain(r'$\text{per mole}$') == 'per mole'
+    name = text.fonts()[0]
+    pieces, w, _ = text._pieces(r'$x = \frac{1}{2}$, $\sqrt[3]{y}$, $\hat{\beta}$', name, 10.0, 0.0, False)
+    texts, rules = [p for p in pieces if p[0] is not None], [p for p in pieces if p[0] is None]
+    # Variables lean and numbers and Greek stand, a relation takes space, and a fraction's bar and a root are rules
+    assert [t for t, *_, slant in texts if slant] == ['x', 'y'] and len(rules) == 2 and len(rules[1][1]) == 5
+    assert texts[1][1] - texts[0][1] > 0.25 * 10 + text.pdfmetrics.stringWidth('x', name, 10.0)
+    one, two = (p for p in texts if p[0] in '12')
+    middle = lambda p: p[1] + text.pdfmetrics.stringWidth(p[0], name, 10.0 * p[3]) / 2
+    assert one[2] > 0 > two[2] and middle(one) == pytest.approx(middle(two))
+    assert text.width(r'$x = \frac{1}{2}$', 10.0) < w
+    # A hat's ink sits over its base's, and a root's index is set small
+    hat, beta = next(p for p in texts if p[0] == 'ˆ'), next(p for p in texts if p[0] == 'β')
+    assert hat[2] + hat[3] * text._ink(name, 'ˆ')[0] > text._ink(name, 'β')[1]
+    assert any(t == '3' and k == 0.5 for t, _, _, k, _ in texts)
+    # Drawn, an italic run carries its lean in its transform and notes it; a line with rules is runs of their own
+    fig, ax = vc.subplots(figsize = (4, 3), palette = 'aura')
+    ax.plot([0, 1], [0, 1], label = r'$\frac{V_{max}}{K_m}$')
+    ax.set(xlabel = r'$t$ (h)', ylabel = r'$\log_2$ FC')
+    ax.legend()
+    ops = fig._shapes()
+    t = next(o for o in ops if o['kind'] == 'text' and o['text'] == 't')
+    assert t['slant'][0] == text.SLANT and t['ctm'][2] != 0.0 and 'line' in t
+    assert not any('line' in o for o in ops if o['kind'] == 'text' and o['text'] in ('V', 'K'))
+    import zipfile
+    slide = zipfile.ZipFile(BytesIO(fig.to_pptx())).read('ppt/slides/slide1.xml').decode()
+    assert ' i="1"' in slide and '<a:t>t</a:t>' in slide
+    for out in (fig.to_png(72), fig.to_pdf(), fig.to_svg().encode(), fig.to_eps(72)):
+        assert out

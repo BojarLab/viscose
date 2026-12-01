@@ -500,6 +500,10 @@ class _Slide:
         tag = first.get('line') or (None, 'left', first['y'], first['text'], 0.0, None)
         _, ha, base, s, halo, halo_rgb = tag
         m = first['ctm']
+        if first.get('slant'):
+            # An italic run leans by a skew about its baseline, which the box leaves out, as PowerPoint sets italic
+            k, y = first['slant']
+            m = (m[0], m[1], m[2] - k * m[0], m[3] - k * m[1], m[4] + k * y * m[0], m[5] + k * y * m[1])
         ttf = first['ttf']
         main = max(ops, key = lambda o: o['size'])
         size = main['size']
@@ -529,9 +533,8 @@ class _Slide:
         for op, lift in runs:
             bold = bool(op['ttf'].mac_style & 1)
             sz = max(100, round((size if lift else op['size']) * scale * self.k / EMU * 100))
-            attrs = ' sz="%d"%s%s' % (sz, ' b="1"' if bold else '', ' spc="%d"' % round(op['char_space'] * scale *
-                                                                                        self.k / EMU * 100)
-                                      if op['char_space'] else '')
+            spacing = ' spc="%d"' % round(op['char_space'] * scale * self.k / EMU * 100) if op['char_space'] else ''
+            attrs = ' sz="%d"%s%s%s' % (sz, ' b="1"' if bold else '', ' i="1"' if op.get('slant') else '', spacing)
             attrs += ' baseline="%d"' % round(lift * 100000) if lift else ''
             body.append('<a:r><a:rPr lang="en-US"%s kern="0" dirty="0"><a:solidFill>%s</a:solidFill>%s'
                         '<a:latin typeface=%s/><a:cs typeface=%s/></a:rPr><a:t>%s</a:t></a:r>'

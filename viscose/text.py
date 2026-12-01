@@ -66,14 +66,274 @@ def fonts():
 
 
 def runs(text):
-    """Split 'log_{2} x' or 'log₂ x' into (text, rise, scale) pieces."""
+    """Split 'log_{2} x' or 'log₂ x' into (text, rise, scale) pieces, with math between dollar signs as its plain
+    reading: '$\\frac{a}{b}$' as 'a/b', which alt text, hover text, and names take."""
     out = []
-    for piece in _RUN.findall(str(text).translate(_SCRIPTS)):
+    text = str(text)
+    if '$' in text:
+        text = ''.join(_reading(_parse(_tokens(v))) if i % 2 else v.replace('\\$', '$')
+                       for i, v in enumerate(_MATH.split(text)))
+    for piece in _RUN.findall(text.translate(_SCRIPTS)):
         if piece[0] in '_^' and len(piece) > 2:
             out.append((piece[2:-1], -0.22 if piece[0] == '_' else 0.38, 0.7))
         else:
             out.append((piece, 0.0, 1.0))
     return out
+
+
+# Math between unescaped dollar signs, a TeX subset: Greek, symbols, sub- and superscripts, fractions, roots, accents,
+# upright function names and text, and spaces, so that '$\log_2$ FC' and '$\Delta G$' set as a typesetter would
+_MATH = re.compile(r'(?<!\\)\$(.+?)(?<!\\)\$')
+_TOKEN = re.compile(r'\\[A-Za-z]+|\\.|[{}^_]|\s+|.')
+_GREEK = dict(zip(
+    ('alpha beta gamma delta epsilon varepsilon zeta eta theta vartheta iota kappa lambda mu nu xi omicron pi rho '
+     'sigma tau upsilon phi varphi chi psi omega Gamma Delta Theta Lambda Xi Pi Sigma Upsilon Phi Psi Omega').split(),
+    'αβγδεεζηθθικλμνξοπρστυφφχψωΓΔΘΛΞΠΣΥΦΨΩ'))
+_SYMBOLS = {**_GREEK, 'cdot': '·', 'times': '×', 'pm': '±', 'leq': '≤', 'le': '≤', 'geq': '≥', 'ge': '≥', 'neq': '≠',
+            'ne': '≠', 'approx': '≈', 'sim': '~', 'infty': '∞', 'partial': '∂', 'to': '→', 'rightarrow': '→',
+            'leftarrow': '←', 'leftrightarrow': '↔', 'circ': '°', 'degree': '°', 'prime': '′', 'ldots': '…',
+            'dots': '…', 'cdots': '···', 'sum': '∑', 'prod': '∏', 'int': '∫', 'AA': 'Å', 'ell': 'ℓ', 'hbar': 'ħ',
+            'cap': '∩', 'neg': '¬', 'lnot': '¬', '%': '%', '$': '$', '#': '#', '&': '&', '_': '_', '{': '{', '}': '}',
+            '|': '||', 'langle': '<', 'rangle': '>', 'backslash': '\\'}
+_FUNCTIONS = set('log ln lg exp sin cos tan sec csc cot sinh cosh tanh arcsin arccos arctan max min sup inf lim det '
+                 'deg arg gcd Pr mod dim ker'.split())
+# What each space takes, in ems
+_SPACES = {',': 0.17, ':': 0.22, '>': 0.22, ';': 0.28, ' ': 0.25, 'quad': 1.0, 'qquad': 2.0, '!': -0.17}
+# What an accent puts over its base: a rule, or a mark set small over it, and how it reads in plain text
+_ACCENTS = {'bar': ('rule', '̄'), 'overline': ('rule', '̅'), 'hat': ('ˆ', '̂'),
+            'widehat': ('ˆ', '̂'), 'tilde': ('˜', '̃'), 'widetilde': ('˜', '̃'), 'dot': ('˙', '̇'),
+            'ddot': ('¨', '̈'), 'vec': ('→', '⃗')}
+# How far italic slants, as a share of the height, about 11 degrees
+SLANT = 0.2
+# Signs that TeX sets as relations and as binary operators
+_RELATIONS = '=<>≤≥≠≈~→←↔'
+_OPERATORS = '+−±×·∩'
+
+
+def _styled(nodes, italic):
+    """Math nodes with all their text upright, or all italic."""
+    out = []
+    for node in nodes:
+        if node[0] == 't':
+            out.append(('t', node[1], italic))
+        elif node[0] in ('group', 'accent'):
+            out.append(node[:-1] + (_styled(node[-1], italic), ))
+        elif node[0] == 'script':
+            out.append(('script', _styled([node[1]], italic)[0], *(None if v is None else _styled(v, italic)
+                                                                   for v in node[2:])))
+        elif node[0] == 'frac':
+            out.append(('frac', _styled(node[1], italic), _styled(node[2], italic)))
+        elif node[0] == 'sqrt':
+            out.append(('sqrt', _styled(node[1], italic), _styled(node[2], italic)))
+        else:
+            out.append(node)
+    return out
+
+
+def _tokens(tex):
+    return _TOKEN.findall(tex)
+
+
+def _parse(tokens, stop = None):
+    """Math as nodes: ('t', text, italic), ('script', base, sub, sup), ('frac', num, den), ('sqrt', index, radicand),
+    ('accent', name, base), and ('space', ems), from tokens, which it takes from the front, up to `stop`."""
+    out = []
+    def group():
+        # One argument: a braced group, or else the next single token
+        if not tokens:
+            return []
+        if tokens[0] == '{':
+            tokens.pop(0)
+            return _parse(tokens, '}')
+        return _parse([tokens.pop(0)])
+    def words():
+        # Text as written, spaces and all, with symbols named by their commands
+        if not tokens or tokens[0] != '{':
+            return tokens.pop(0) if tokens else ''
+        tokens.pop(0)
+        depth, got = 1, []
+        while tokens:
+            t = tokens.pop(0)
+            depth += (t == '{') - (t == '}')
+            if not depth:
+                break
+            got.append(_SYMBOLS.get(t[1:], t[1:] if len(t) == 2 else t) if t[0] == '\\' else t)
+        return ''.join(got)
+    while tokens:
+        t = tokens.pop(0)
+        if t == stop:
+            break
+        if t == '{':
+            node = ('group', _parse(tokens, '}'))
+        elif t in '^_':
+            base = out.pop() if out else ('t', '', False)
+            sub, sup = (base[2], base[3]) if base[0] == 'script' else (None, None)
+            base = base[1] if base[0] == 'script' else base
+            arg = group()
+            sub, sup = (arg, sup) if t == '_' else (sub, arg)
+            node = ('script', base, sub, sup)
+        elif t[0] == '\\':
+            name = t[1:]
+            if name in _SPACES:
+                node = ('space', _SPACES[name])
+            elif name in ('frac', 'dfrac', 'tfrac'):
+                num = group()
+                node = ('frac', num, group())
+            elif name == 'sqrt':
+                index = []
+                if tokens and tokens[0] == '[':
+                    tokens.pop(0)
+                    index = _parse(tokens, ']')
+                node = ('sqrt', index, group())
+            elif name in _ACCENTS:
+                node = ('accent', name, group())
+            elif name in ('text', 'textrm', 'textbf', 'mbox'):
+                node = ('t', words(), False)
+            elif name in ('mathrm', 'operatorname', 'mathbf', 'mathsf', 'mathit'):
+                # Math in one style throughout: upright, as units and names, or italic
+                node = ('group', _styled(group(), name == 'mathit'))
+            elif name in ('left', 'right', 'big', 'Big', 'bigl', 'bigr', 'displaystyle', 'textstyle', 'limits'):
+                continue
+            elif name in _FUNCTIONS:
+                node = ('t', name, False)
+            else:
+                node = ('t', _SYMBOLS.get(name, t), False)
+        elif t.isspace():
+            continue
+        else:
+            # Letters are variables, set in italic; a hyphen is a minus
+            node = ('t', '−' if t == '-' else t, t.isascii() and t.isalpha())
+        out.append(node)
+    # A relation takes a thick space on either side and an operator between two operands a medium one, as TeX sets
+    # them, while a sign that leads, such as a minus, takes none
+    spaced = []
+    for node in out:
+        sign = node[1] if node[0] == 't' and len(node[1]) == 1 else ''
+        lead = not spaced or spaced[-1][0] == 'space' or (spaced[-1][0] == 't' and spaced[-1][1][-1:] in
+                                                         _RELATIONS + _OPERATORS + '([{')
+        gap = 0.0 if not sign else 0.28 if sign in _RELATIONS else 0.22 if sign in _OPERATORS and not lead else 0.0
+        spaced += [('space', gap), node, ('space', gap)] if gap else [node]
+    merged = []
+    for node in spaced:
+        if node[0] == 't' and merged and merged[-1][0] == 't' and merged[-1][2] == node[2]:
+            merged[-1] = ('t', merged[-1][1] + node[1], node[2])
+        else:
+            merged.append(node)
+    return merged
+
+
+def _reading(nodes):
+    """Math nodes as plain text, with scripts as _{} and ^{} runs, a fraction as 'a/b', and a root as '√x'."""
+    out = []
+    wrap = lambda v: v if len(v) < 2 or v[0] + v[-1] == '()' else '(%s)' % v
+    for node in nodes:
+        kind = node[0]
+        if kind == 't':
+            out.append(node[1])
+        elif kind == 'group':
+            out.append(_reading(node[1]))
+        elif kind == 'script':
+            out.append(_reading([node[1]]) + ('_{%s}' % _reading(node[2]) if node[2] else '') +
+                       ('^{%s}' % _reading(node[3]) if node[3] else ''))
+        elif kind == 'frac':
+            out.append('%s/%s' % (wrap(_reading(node[1])), wrap(_reading(node[2]))))
+        elif kind == 'sqrt':
+            out.append('√' + wrap(_reading(node[2])))
+        elif kind == 'accent':
+            out.append(_reading(node[2]) + _ACCENTS[node[1]][1])
+        else:
+            out.append(' ' if node[1] > 0.1 else '')
+    return ''.join(out)
+
+
+@functools.lru_cache(4096)
+def _ink(name, ch):
+    """A character's lowest and highest ink in a font, per point of type."""
+    ttf = pdfmetrics.fonts[name].ttf
+    ys = [a[i] for _, a in ttf.outline(ttf.gid(ch)) for i in range(1, len(a), 2)]
+    return (min(ys) / ttf.units_per_em, max(ys) / ttf.units_per_em) if ys else (0.0, 0.0)
+
+
+def _set(nodes, name, size, x, rise, k, least):
+    """Math nodes laid out from x: (text, x, rise, scale, slant) pieces and rules (None, points, thickness), with rise
+    and points' heights in sizes of type and x in points, and how far it advances, its ink's top, and its bottom."""
+    pieces, top, bottom, start = [], 0.0, 0.0, x
+    for node in nodes:
+        kind = node[0]
+        if kind == 't':
+            if not node[1]:
+                continue
+            k_ = max(k, least)
+            pieces.append((node[1], x, rise, k_, SLANT if node[2] else 0.0))
+            x += pdfmetrics.stringWidth(node[1], name, size * k_)
+            top = max([top] + [rise + k_ * _ink(name, ch)[1] for ch in node[1]])
+            bottom = min([bottom] + [rise + k_ * _ink(name, ch)[0] for ch in node[1]])
+            # An italic run leans past its advance, which upright text after it gives back
+            x += 0.04 * size * k_ if node[2] else 0.0
+        elif kind == 'group':
+            found, x, t, b = _set(node[1], name, size, x, rise, k, least)
+            pieces += found
+            top, bottom = max(top, t), min(bottom, b)
+        elif kind == 'space':
+            x += node[1] * size * k
+        elif kind == 'script':
+            found, x, t, b = _set([node[1]], name, size, x, rise, k, least)
+            pieces += found
+            ends = x
+            for part, lift in ((node[2], -0.22 if node[3] is None else -0.28), (node[3], max(0.38, t - rise - 0.35))):
+                if part:
+                    got, end, t2, b2 = _set(part, name, size, x, rise + lift * k, k * 0.7, least)
+                    pieces += got
+                    ends, top, bottom = max(ends, end), max(top, t2), min(bottom, b2)
+            x = ends
+            top, bottom = max(top, t), min(bottom, b)
+        elif kind == 'frac':
+            small = max(0.5, k * 0.75)
+            num = _set(node[1], name, size, 0.0, 0.0, small, least)
+            den = _set(node[2], name, size, 0.0, 0.0, small, least)
+            pad, wide = 0.12 * size * k, max(num[1], den[1])
+            # The bar on the math axis, half the height of a lowercase letter, with each part clear of it
+            axis = rise + 0.27 * k
+            up, down = axis + 0.1 * k - num[3], axis - 0.1 * k - den[2]
+            for got, end, lift in ((num[0], num[1], up), (den[0], den[1], down)):
+                shift = x + pad + (wide - end) / 2
+                for p in got:
+                    pieces.append((p[0], p[1] + shift, p[2] + lift, p[3], p[4]) if p[0] is not None else
+                                  (None, [(px + shift, py + lift) for px, py in p[1]], p[2]))
+            pieces.append((None, [(x + pad * 0.5, axis), (x + 1.5 * pad + wide, axis)], 0.06 * k))
+            top, bottom = max(top, up + num[2]), min(bottom, down + den[3])
+            x += 2 * pad + wide
+        elif kind == 'sqrt':
+            got, end, t, b = _set(node[2], name, size, x + 0.5 * size * k, rise, k, least)
+            t, b = max(t, rise + 0.5 * k), min(b, rise)
+            over = t + 0.1 * k
+            em = size * k
+            pieces.append((None, [(x + 0.02 * em, rise + 0.3 * k), (x + 0.1 * em, rise + 0.36 * k),
+                                  (x + 0.24 * em, b - 0.04 * k), (x + 0.42 * em, over), (end + 0.06 * em, over)],
+                           0.06 * k))
+            if node[1]:
+                index = _set(node[1], name, size, x, rise + 0.45 * k, k * 0.5, least)
+                pieces += index[0]
+            pieces += got
+            top, bottom, x = max(top, over + 0.03 * k), min(bottom, b - 0.04 * k), end + 0.12 * em
+        elif kind == 'accent':
+            got, end, t, b = _set(node[2], name, size, x, rise, k, least)
+            pieces += got
+            mark = _ACCENTS[node[1]][0]
+            if mark == 'rule':
+                pieces.append((None, [(x + 0.02 * size * k, t + 0.1 * k), (end - 0.02 * size * k, t + 0.1 * k)],
+                               0.05 * k))
+                t += 0.13 * k
+            else:
+                small = k * (0.6 if mark == '→' else 0.9)
+                low = _ink(name, mark)[0]
+                # Over the middle of its base, leaning with it where the base is italic
+                lean = SLANT * (t - rise) * size * 0.5 if any(p[0] is not None and p[4] for p in got) else 0.0
+                w = pdfmetrics.stringWidth(mark, name, size * small)
+                pieces.append((mark, (x + end - w) / 2 + lean, t + 0.06 * k - low * small, small, 0.0))
+                t += 0.06 * k + (_ink(name, mark)[1] - low) * small
+            top, bottom, x = max(top, t), min(bottom, b), end
+    return pieces, x, top, bottom
 
 
 def spaced(pal, text):
@@ -115,15 +375,33 @@ def _pieces(line, name, size, tracking, tabular):
     """One line as (text, x, rise, scale) pieces from its start, its width, and how far its ink stands in from either
     end. Tabular figures each take the same cell, centered in it and never kerned, which takes a piece per character
     in a font whose figures differ."""
+    least = (getattr(_family, 'bottom', None) or 0.0) / size if size else 0.0
+    if _MATH.search(line):
+        # Text and math in turn, math as its layout sets it, with rules (None, points, thickness) among the pieces
+        pieces, pen = [], 0.0
+        for i, part in enumerate(_MATH.split(line)):
+            if i % 2:
+                found, pen, _, _ = _set(_parse(_tokens(part)), name, size, pen, 0.0, 1.0, least)
+                pieces += found
+            elif part:
+                found, w, _ = _pieces(part, name, size, tracking, tabular)
+                pieces += [(p[0], p[1] + pen, *p[2:]) for p in found]
+                pen += w
+        inked = [p for p in pieces if p[0] is not None and p[0].strip()]
+        if not inked:
+            return pieces, pen, (0.0, 0.0)
+        starts = [p[1] + _bearings(name, p[0][0])[0] * size * p[3] for p in inked]
+        ends = [p[1] + pdfmetrics.stringWidth(p[0], name, size * p[3]) - _bearings(name, p[0][-1])[1] * size * p[3]
+                for p in inked]
+        return pieces, pen, (min(starts), pen - max(ends))
     cell = _figures(name) if tabular else None
     pieces, pen, ends = [], 0.0, []
-    least = (getattr(_family, 'bottom', None) or 0.0) / size if size else 0.0
     for t, rise, k in runs(line):
         k = max(k, least)
         if not t:
             continue
         if cell is None:
-            pieces.append((t, pen, rise, k))
+            pieces.append((t, pen, rise, k, 0.0))
             start = pen + _bearings(name, t[0])[0] * size * k
             pen += pdfmetrics.stringWidth(t, name, size * k) + tracking * len(t)
             ends.append((start, pen - tracking - _bearings(name, t[-1])[1] * size * k))
@@ -131,7 +409,7 @@ def _pieces(line, name, size, tracking, tabular):
         for ch in t:
             adv = pdfmetrics.stringWidth(ch, name, size * k)
             shift = (cell * size * k - adv) / 2 if ch in FIGURES else 0.0
-            pieces.append((ch, pen + shift, rise, k))
+            pieces.append((ch, pen + shift, rise, k, 0.0))
             lsb, rsb = _bearings(name, ch)
             ends.append((pen + shift + lsb * size * k, pen + shift + adv - rsb * size * k))
             pen += (cell * size * k if ch in FIGURES else adv) + tracking
@@ -144,8 +422,8 @@ def width(text, size, bold = False, tracking = 0.0, tabular = False):
     if '\n' in str(text):
         return max(width(line, size, bold, tracking, tabular) for line in str(text).split('\n'))
     name = fonts()[1 if bold else 0]
-    if tabular and _figures(name) is not None:
-        return _pieces(str(text), name, size, tracking, True)[1]
+    if tabular and _figures(name) is not None or _MATH.search(str(text)):
+        return _pieces(str(text), name, size, tracking, tabular)[1]
     least = (getattr(_family, 'bottom', None) or 0.0) / size if size else 0.0
     return sum(pdfmetrics.stringWidth(t, name, size * max(k, least)) + tracking * len(t) for t, _, k in runs(text))
 
@@ -214,23 +492,52 @@ def draw(c, x, y, text, size, color, bold = False, ha = 'left', va = 'baseline',
     c.translate(x, y)
     if rotation:
         c.rotate(rotation)
+    texts, rules = [p for p in pieces if p[0] is not None], [p for p in pieces if p[0] is None]
+    def ruled(width, rgb):
+        # A fraction's bar, a root's sign, and an accent's rule, as strokes in the text's color
+        for _, points, thick in rules:
+            c.setStrokeColorRGB(*rgb, alpha = 1.0)
+            c.setLineWidth(thick * size + width)
+            c.setLineCap(1)
+            c.setLineJoin(1)
+            p = c.beginPath()
+            p.moveTo(dx + points[0][0], dy + points[0][1] * size)
+            for px, py in points[1:]:
+                p.lineTo(dx + px, dy + py * size)
+            c.drawPath(p, fill = 0, stroke = 1)
     if halo:
         c.saveState()
         c.setStrokeColorRGB(*halo_color, alpha = 1.0)
         c.setLineWidth(halo)
         c.setLineCap(1)
         c.setLineJoin(1)
-        for t, at, rise, k in pieces:
+        for t, at, rise, k, slant in texts:
+            c.saveState()
+            if slant:
+                # Italic leans about its own baseline, which keeps its place in the line
+                c.transform(1.0, 0.0, slant, 1.0, -slant * (dy + rise * size), 0.0)
             c.drawPath(outline(c, pdfmetrics.fonts[name].ttf, t, dx + at, dy + rise * size, size * k, tracking),
                        fill = 0, stroke = 1)
+            c.restoreState()
+        ruled(halo, halo_color)
         c.restoreState()
     c.setFillColorRGB(*color, alpha = 1.0)
-    for t, at, rise, k in pieces:
+    for t, at, rise, k, slant in texts:
         c.setFont(name, size * k)
-        c.drawString(dx + at, dy + rise * size, t, charSpace = tracking)
+        if slant:
+            c.saveState()
+            c.transform(1.0, 0.0, slant, 1.0, -slant * (dy + rise * size), 0.0)
+            c.drawString(dx + at, dy + rise * size, t, charSpace = tracking)
+            c.restoreState()
+            # Which PowerPoint undoes for the box and sets as italic
+            c.ops[-1]['slant'] = (slant, dy + rise * size)
+        else:
+            c.drawString(dx + at, dy + rise * size, t, charSpace = tracking)
+    ruled(0.0, color)
     c.restoreState()
-    # PowerPoint sets the line's runs as one text box, aligned as asked, with its halo as a glow
-    if getattr(c, 'shapes', False):
+    # PowerPoint sets the line's runs as one text box, aligned as asked, with its halo as a glow, where they follow one
+    # another along it; a fraction, a root, or an accent sets each run in a box of its own, and draws its rules
+    if getattr(c, 'shapes', False) and not rules and all(b[1] >= a[1] for a, b in zip(texts, texts[1:])):
         for op in c.ops[n:]:
             op['line'] = (n, ha, dy, ''.join(t for t, _, _ in runs(text)), halo, tuple(halo_color))
 
