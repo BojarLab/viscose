@@ -4258,7 +4258,9 @@ def _in_theme(svg, dark):
         out.append(line)
     text = '\n'.join(out)
     defs = dict(re.findall(r'<(?:linearGradient|radialGradient|clipPath) id="([^"]+)"(.*?)</', text))
-    body = [line for line in text.split('\n') if not line.startswith(('<?xml', '<svg', '<defs>'))]
+    # The alt text's title and desc, whose ids hold the checksum too
+    body = [re.sub(r' id="\w+_(title|desc)"', '', line) for line in text.split('\n')
+            if not line.startswith(('<?xml', '<svg', '<defs>'))]
     return [re.sub(r' (fill|stroke)-opacity="1"', '', re.sub(r'url\(#([^)]+)\)', lambda m: defs[m.group(1)], line))
             for line in body]
 
@@ -4762,7 +4764,8 @@ def test_a_highlight_finds_every_series_by_its_label_and_keeps_the_order_of_what
     # A highlight of everything draws what none does, error bars over the bars included
     draw = lambda keys: (lambda f, a: (a.bar(['a', 'b', 'c'], [1.0, 2.0, 3.0], highlight = keys),
                                        a.errorbar([0.0, 1.0, 2.0], [1.0, 2.0, 3.0], 0.5), f)[-1])(*vc.subplots())
-    assert draw(['a', 'b', 'c']).to_png(72.0) == draw(None).to_png(72.0)
+    # Pixel for pixel, as their alt text names the highlight
+    assert np.array_equal(draw(['a', 'b', 'c']).to_rgba(72.0), draw(None).to_rgba(72.0))
 
 
 def test_a_pale_color_in_focus_steps_up_beside_its_context():
@@ -4780,7 +4783,7 @@ def test_a_pale_color_in_focus_steps_up_beside_its_context():
     assert fills(fig, 'q') == fills(draw(stood, None), 'q')
     # A color that stands out already stays, and a highlight of everything draws what none does
     assert pal.stand(pal.color('a1')) == pal.color('a1')
-    assert draw('a3', ['p', 'q', 'r']).to_png(72.0) == draw('a3', None).to_png(72.0)
+    assert np.array_equal(draw('a3', ['p', 'q', 'r']).to_rgba(72.0), draw('a3', None).to_rgba(72.0))
 
 
 def test_an_end_left_none_stays_automatic_and_brackets_lift_it():
@@ -4948,3 +4951,43 @@ def test_a_drag_selects_and_a_widget_gives_the_selection_and_zoom_to_python():
     assert w.figure.axes[0].get_xlim() == pytest.approx(fig.axes[0].get_xlim())
     w.selected = ['series 1']
     assert w.selected == ['series 1']
+
+
+def test_a_figure_describes_itself_in_every_format(tmp_path):
+    fig = _lines()
+    fig.suptitle('Growth', 'three lines')
+    said = fig.alt_text
+    assert said.startswith('Growth, three lines. 3 lines. x: from ')
+    assert 'Series: series 1, series 2, and series 3.' in said
+    assert 'Reference lines at y = 2.' in said and 'Labeled: peak.' in said
+    # A build-up's step says only what it shows, and a highlight every panel shares is said once
+    assert 'Series:' not in fig.build('series')[0].alt_text and 'A line' in fig.build('series')[1].alt_text
+    lit = fig.build(['series 2'])[0].alt_text
+    assert lit.endswith('Highlighted: series 2.') and lit.count('Highlighted') == 1
+    z = np.random.default_rng(0).normal(size = (8, 5))
+    tree, _ = vc.clustermap(z, palette = 'poster')
+    assert tree.alt_text == ('A heatmap of 8 rows by 5 columns, in the order of hierarchical clustering, with '
+                             'dendrograms.')
+    page = vc.compose([fig, tree])
+    assert page.alt_text.startswith('Panel a. ') and 'Panel b. A heatmap' in page.alt_text
+    # Words of one's own go everywhere the figure goes, its source included, and None gives the figure's own back
+    fig.alt_text = 'Three growth curves & a threshold <2>.'
+    assert fig.in_palette('lumen').alt_text == fig.alt_text
+    pdf = fig.save(tmp_path / 'f.pdf').read_bytes()
+    assert vc.open(tmp_path / 'f.pdf').alt_text == fig.alt_text
+    assert b'/StructTreeRoot' in pdf and b'/MarkInfo << /Marked true >>' in pdf and b'/Lang (en-US)' in pdf
+    assert b'/Alt (Three growth curves & a threshold <2>.)' in pdf and b'/Title (Growth)' in pdf
+    png = fig.to_png(50)
+    assert b'tEXtDescription\x00Three growth curves' in png and b'tEXtTitle\x00Growth' in png
+    svg = fig.to_svg()
+    assert re.search(r'<svg [^>]*role="img" aria-labelledby="\w+title \w+desc"', svg)
+    assert '>Three growth curves &amp; a threshold &lt;2&gt;.</desc>' in svg and svg.index('<metadata>viscose') < 300
+    assert b'Three growth curves & a threshold <2>.\x00' in fig.to_tiff(30)
+    import zipfile
+    slide = zipfile.ZipFile(BytesIO(fig.to_pptx())).read('ppt/slides/slide1.xml').decode()
+    assert 'name="!!figure" descr="Three growth curves &amp; a threshold &lt;2&gt;."' in slide
+    assert slide.count('adec:decorative') == slide.count('<p:cNvPr') - 2
+    animated = vc.animate([fig], tmp_path / 'f.svg').read_text(encoding = 'utf-8')
+    assert 'aria-labelledby="vmt vmd"' in animated and '<title id="vmt">Growth</title>' in animated
+    fig.alt_text = None
+    assert fig.alt_text == said

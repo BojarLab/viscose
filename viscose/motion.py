@@ -4,6 +4,7 @@ and a stepped SVG load. Shapes pair across figures by the names PowerPoint's Mor
 so the same calls on new data, at new limits, or in another palette move what they share and fade the rest."""
 import difflib
 import json
+from xml.sax.saxutils import escape
 import math
 import shutil
 import subprocess
@@ -270,9 +271,13 @@ class _Film:
                                                                                                    'height')))
             defs.append('<clipPath id="vm%s"><rect x="%s" y="%s" width="%s" height="%s">%s</rect></clipPath>'
                         % (cid, _num(x), _num(y), _num(w), _num(h), moving))
+        # What the last figure shows, which a build-up's last step shows whole, for a screen reader
+        said = '<title id="vmt">%s</title><desc id="vmd">%s</desc>\n' % (escape(self.figures[-1]._name()),
+                                                                        escape(self.figures[-1].alt_text))
         svg = ('<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="%s" height="%s" '
-               'viewBox="0 0 %s %s">\n<metadata>viscose</metadata>\n%s<g transform="matrix(1 0 0 -1 0 %s)">\n%s\n</g>\n'
-               % (_num(self.width), _num(self.height), _num(self.width), _num(self.height),
+               'viewBox="0 0 %s %s" role="img" aria-labelledby="vmt vmd">\n<metadata>viscose</metadata>\n%s%s'
+               '<g transform="matrix(1 0 0 -1 0 %s)">\n%s\n</g>\n'
+               % (_num(self.width), _num(self.height), _num(self.width), _num(self.height), said,
                   '<defs>%s</defs>\n' % ''.join(defs) if defs else '', _num(self.height), '\n'.join(body)))
         if step:
             svg += STEP_SCRIPT.replace('__HOLDS__', json.dumps([round(i * span + hold, 6) for i in range(n)]))
@@ -492,5 +497,5 @@ def animate(figures, path, hold = 1.0, transition = 0.8, how = 'morph', fps = 30
         _mp4(frames, path, fps)
     else:
         path.write_bytes(raster.encode_apng([px for px, _ in frames], [t for _, t in frames], 0 if loop else 1,
-                                            dpi = (dpi, dpi)))
+                                            (('Description', figures[-1].alt_text), ), (dpi, dpi)))
     return path

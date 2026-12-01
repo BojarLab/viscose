@@ -33,6 +33,10 @@ _NS = ('xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
        'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"')
 _REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+# Marks a shape as decorative, which screen readers pass over and PowerPoint's accessibility check accepts without
+# alt text of its own, as the slide's figure shape says what the figure shows
+DECORATIVE = ('<a:extLst><a:ext uri="{C183D7F6-B498-43B3-948B-1728B52AA6E4}"><adec:decorative xmlns:adec='
+              '"http://schemas.microsoft.com/office/drawing/2017/decorative" val="1"/></a:ext></a:extLst>')
 _CT = 'application/vnd.openxmlformats-officedocument.presentationml.'
 _CAP = {0: 'flat', 1: 'rnd', 2: 'sq'}
 _JOIN = {0: '<a:miter lim="1000000"/>', 1: '<a:round/>', 2: '<a:bevel/>'}
@@ -389,9 +393,10 @@ class _Slide:
         else:
             line = '<a:ln><a:noFill/></a:ln>'
         self.shapes.append(
-            '<p:sp><p:nvSpPr><p:cNvPr id="%d" name=%s/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>'
+            '<p:sp><p:nvSpPr><p:cNvPr id="%d" name=%s>%s</p:cNvPr><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>'
             '<a:xfrm><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></a:xfrm>%s%s%s%s</p:spPr></p:sp>'
-            % (self._id(), quoteattr(op['_name']), x0, y0, cx, cy, geometry, fill, line, self._effects(op, rgb)))
+            % (self._id(), quoteattr(op['_name']), DECORATIVE, x0, y0, cx, cy, geometry, fill, line,
+               self._effects(op, rgb)))
 
     def _geometry(self, segs, x0, y0, cx, cy, op):
         """A rectangle or an ellipse as PowerPoint's own shape, which Morph moves and resizes, and anything else as a
@@ -479,11 +484,11 @@ class _Slide:
         fade = '<a:alphaModFix amt="%d"/>' % round(op['fill_alpha'] * 100000) if op['fill_alpha'] < 1 else ''
         src = '<a:srcRect l="%d" t="%d" r="%d" b="%d"/>' % tuple(round(v * 100000) for v in crop) if any(crop) else ''
         self.shapes.append(
-            '<p:pic><p:nvPicPr><p:cNvPr id="%d" name=%s/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>'
-            '<p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rIdm%d">%s</a:blip>%s<a:stretch><a:fillRect/>'
-            '</a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></a:xfrm>'
-            '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>'
-            % (self._id(), quoteattr(op['_name']), len(self.media), fade, src,
+            '<p:pic><p:nvPicPr><p:cNvPr id="%d" name=%s>%s</p:cNvPr><p:cNvPicPr><a:picLocks noChangeAspect="1"/>'
+            '</p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rIdm%d">%s</a:blip>%s<a:stretch>'
+            '<a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/>'
+            '</a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>'
+            % (self._id(), quoteattr(op['_name']), DECORATIVE, len(self.media), fade, src,
                round(ox + crop[0] * (ex - ox)), round(oy + crop[1] * (ey - oy)),
                max(1, round((ex - ox) * (1 - crop[0] - crop[2]))), max(1, round((ey - oy) * (1 - crop[1] - crop[3])))))
 
@@ -532,14 +537,14 @@ class _Slide:
                         '<a:latin typeface=%s/><a:cs typeface=%s/></a:rPr><a:t>%s</a:t></a:r>'
                         % (attrs, self.theme.color(op['fill_rgb'], op['fill_alpha'], 'glyph' in op), glow,
                            quoteattr(_family(op['ttf'])), quoteattr(_family(op['ttf'])), escape(op['text'])))
-        return ('<p:sp><p:nvSpPr><p:cNvPr id="%d" name=%s/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr>'
-                '<a:xfrm%s><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/>'
-                '</a:prstGeom><a:noFill/></p:spPr><p:txBody><a:bodyPr wrap="none" lIns="0" tIns="0" rIns="0" '
+        return ('<p:sp><p:nvSpPr><p:cNvPr id="%d" name=%s>%s</p:cNvPr><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>'
+                '<p:spPr><a:xfrm%s><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></a:xfrm><a:prstGeom prst="rect">'
+                '<a:avLst/></a:prstGeom><a:noFill/></p:spPr><p:txBody><a:bodyPr wrap="none" lIns="0" tIns="0" rIns="0" '
                 'bIns="0" anchor="t" rtlCol="0"><a:noAutofit/></a:bodyPr><a:lstStyle/><a:p><a:pPr algn="%s">'
                 '<a:lnSpc><a:spcPct val="100000"/></a:lnSpc><a:spcBef><a:spcPts val="0"/></a:spcBef></a:pPr>%s</a:p>'
                 '</p:txBody></p:sp>'
-                % (self._id(), quoteattr(first['_name']), rot, round(px - w / 2), round(py - h / 2), round(w),
-                   round(h), {'left': 'l', 'right': 'r', 'center': 'ctr'}[ha], ''.join(body)))
+                % (self._id(), quoteattr(first['_name']), DECORATIVE, rot, round(px - w / 2), round(py - h / 2),
+                   round(w), round(h), {'left': 'l', 'right': 'r', 'center': 'ctr'}[ha], ''.join(body)))
 
     def xml(self, morph):
         paper = self.fig.pal.color('paper')
@@ -557,7 +562,17 @@ class _Slide:
                 '<p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/>'
                 '<a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>%s'
                 '</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>%s</p:sld>'
-                % (_NS, self.theme.color(paper), ''.join(self.shapes), transition))
+                % (_NS, self.theme.color(paper), self._figure() + ''.join(self.shapes), transition))
+
+    def _figure(self):
+        """The figure's own shape, under all others and without paint, which holds its alt text for screen readers,
+        as each shape it is drawn of is decorative."""
+        x, y = self.shift
+        return ('<p:sp><p:nvSpPr><p:cNvPr id="%d" name="%sfigure" descr=%s/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>'
+                '<a:xfrm><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/>'
+                '</a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></p:spPr></p:sp>'
+                % (self._id(), MORPH, quoteattr(self.fig.alt_text), round(x), round(y), round(self.fig.width * self.k),
+                   round(self.fig.height * self.k)))
 
 
 def deck(figures, path = None, size = None, unit = 'in', morph = 1.5, build = None):

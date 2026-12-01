@@ -13,6 +13,18 @@ from .palettes import LC_TEXT, legible, mix
 HEAT_IMAGE_CELLS = 2500
 # The kinds of marks that a highlight keeps in full shade or lets recede
 FOCUS_KINDS = ('points', 'line', 'band', 'bars', 'box', 'violin', 'heat', 'stems', 'vsegs')
+# What alt text calls each kind of mark, as (one, several, what it counts), and how many of what it names it lists
+DESCRIBED = {'points': ('a scatter plot of %d point', 'a scatter plot of %d points'), 'line': ('a line', '%d lines'),
+             'bars': ('a bar chart of %d bar', 'a bar chart of %d bars'),
+             'box': ('a box plot of %d group', 'box plots of %d groups'),
+             'violin': ('a violin plot of %d group', 'violin plots of %d groups'),
+             'ridges': ('a ridgeline plot of %d distribution', 'a ridgeline plot of %d distributions'),
+             'stems': ('%d stem', 'a stem plot of %d stems'), 'vsegs': ('%d stick', '%d sticks'),
+             'hsegs': ('%d stick', '%d sticks'), 'band': ('a shaded band', '%d shaded bands'),
+             'contour': ('contour lines', 'contour lines'), 'image': ('an image', '%d images'),
+             'dendro': ('a dendrogram', 'dendrograms')}
+LISTED = 6
+
 # How wide, in points, an interactive SVG lets the pointer find a named arrow
 ARROW_GRIP = 9.0
 LEGEND_ROW = 16.0
@@ -75,6 +87,20 @@ def tick_labels(ticks):
         if len(set(labels)) == len(set(ticks)):
             break
     return labels
+
+
+def _plain(v):
+    """Text as it reads, without its markup for sub- and superscripts."""
+    return ' '.join(''.join(t for t, _, _ in text.runs(str(v))).split())
+
+
+def _listed(items):
+    """Items as a sentence lists them, with the Oxford comma, up to LISTED and how many more."""
+    items = [_plain(v) for v in dict.fromkeys(items) if _plain(v)]
+    more = len(items) - LISTED
+    items = items[:LISTED] + (['{:,} more'.format(more)] if more > 0 else [])
+    return (items[0] if len(items) == 1 else ' and '.join(items) if len(items) == 2 else
+            ', '.join(items[:-1]) + ', and ' + items[-1])
 
 
 def _minus(pal, labels):
@@ -2828,6 +2854,74 @@ class Axes:
             return cats[float(v)]
         name = next((getattr(ax, axis + 'label') for ax in self._share[axis] if getattr(ax, axis + 'label')), '')
         return '%s %s' % (' '.join(''.join(t for t, _, _ in text.runs(name)).split()) or axis, self._number(v))
+
+    def _describe(self, trees = False, focus = True):
+        """What the axes show, in words, for alt text: the kinds of marks and how many, what each axis shows, from its
+        first tick label to its last or by its categories, the series, reference lines, labels, and, with `focus`,
+        highlights, as short sentences; empty for axes that draw nothing, such as a clustermap's corner, and for a
+        clustermap's trees, which `trees` tells a heatmap it has."""
+        # Of a build-up's step, only what it has revealed
+        shown = [a for a in self.artists if a['order'] not in self._veil]
+        drawn = [a for a in shown if a['kind'] in DESCRIBED or a['kind'] == 'heat']
+        if not drawn or all(a['kind'] == 'dendro' for a in drawn):
+            return ''
+        counts, heat = {}, None
+        for a in drawn:
+            k = a['kind']
+            if k == 'heat':
+                heat = a
+                continue
+            n = (len(np.atleast_1d(a['y' if k == 'hsegs' else 'x'])) if k in ('points', 'bars', 'stems', 'vsegs',
+                                                                                'hsegs') else
+                 len(a['groups']) if k in ('box', 'violin') else len(a['curves']) if k == 'ridges' else 1)
+            counts[k] = counts.get(k, 0) + n
+        kinds = [(DESCRIBED[k][0] if n == 1 else DESCRIBED[k][1]).replace('%d', '{:,}'.format(n))
+                 for k, n in counts.items()]
+        if heat is not None:
+            r, c = heat['m'].shape
+            kinds.insert(0, 'a heatmap of {:,} rows by {:,} columns{}'.format(
+                r, c, ', in the order of hierarchical clustering, with dendrograms' if trees else ''))
+        said = [' and '.join(kinds)]
+        said[0] = (_plain(self.title_text) + ': ' if self.title_text else '') + said[0][0].upper() + said[0][1:]
+        if heat is not None:
+            for what, found in (('Rows', heat['rows']), ('Columns', heat['columns'])):
+                if found:
+                    said.append('%s: %s' % (what, _listed(found)))
+            if self._cbar and self._cbar['label']:
+                said.append('Color: ' + _plain(self._cbar['label']))
+        for axis in ('x', 'y') if heat is None else ():
+            name = _plain(getattr(self, axis + 'label'))
+            cats = list(self._cats[axis])
+            # As a reader sees the axis: its first tick label to its last, or else its limits
+            marked = [_plain(v) for v in getattr(self, axis + 'labels') if _plain(v)]
+            ends = marked[0::len(marked) - 1] if len(marked) > 1 else [self._number(v) for v in
+                                                                       sorted(getattr(self, axis + 'lim'))]
+            if cats:
+                said.append('%s: %s' % (name or axis, _listed(cats)))
+            elif axis == 'x' or not counts.get('ridges'):
+                said.append('%s: %sfrom %s to %s%s' % (axis, name + ', ' if name else '', *ends,
+                                                        ', on a log scale' if getattr(self, '_%sscale' % axis) == 'log'
+                                                        else ''))
+        series = [label for i, (label, _, kind, _, _) in enumerate(self.legend_items) if kind != 'header'
+                  and not self._veiled(i)]
+        if series:
+            said.append('Series: ' + _listed(series))
+        guides = [('x' if a['kind'] == 'vline' else 'y', a['v']) for a in shown if a['kind'] in ('hline', 'vline')]
+        if guides:
+            said.append('Reference lines at ' + ' and '.join(
+                '%s = %s' % (axis, _listed(self._number(v) for found, v in guides if found == axis))
+                for axis in ('x', 'y') if any(found == axis for found, _ in guides)))
+        notes = [a['s'] for a in shown if a['kind'] == 'text' and not a.get('direct') and not a['frac']]
+        if notes:
+            said.append('Labeled: ' + _listed(notes))
+        lit = self._lit()
+        if focus and lit:
+            said.append('Highlighted: ' + _listed(sorted(lit, key = str)))
+        return '. '.join(said) + '.'
+
+    def _lit(self):
+        """Everything a highlight names in the axes."""
+        return set().union(*[f for f in [self._focus] + [a.get('focus') for a in self.artists] if f is not None])
 
     def _group_names(self, a, i):
         """A box's, violin's, or strip's group by its category and hue level, without a level where it has none."""

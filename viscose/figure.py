@@ -21,7 +21,7 @@ from dataclasses import dataclass, fields, replace
 import numpy as np
 from glycorender import pdfwrite, raster
 from . import marks, text
-from .axes import Axes, LABEL_MIN, PLOT_SHARE_MARGINS
+from .axes import Axes, LABEL_MIN, PLOT_SHARE_MARGINS, _listed, _plain
 from .palettes import (AURA, COUTURE, CVD_MIN, LC_LARGE, LC_MARK, LC_TEXT, LUMEN, POSTER, Palette, _darks, _from_oklch,
                        _hex, _named, _oklab, _oklch, apart, apca, cielab, dark_mode, delta_e, get_palette, legible,
                        press as _press)
@@ -863,6 +863,8 @@ class Figure:
         # Set by a window while a zoom, pan, or resize runs, so that spread glyphs move with their points rather than
         # being placed again at every step (see Axes._place_glyphs); files never draw in draft
         self._draft = False
+        # Alt text set by hand, or None for what the figure says of itself (see alt_text)
+        self._alt = None
         self._texts = []
         # How far below its region's top each composed panel's letter sits, under its holder's (see _layout), and
         # whether the page is composed of panels, which line up and show a legend repeated among them once
@@ -887,6 +889,7 @@ class Figure:
         fig._base, fig.width, fig.height = self._base, *self._base
         fig._title, fig._subtitle, fig._grid, fig._held = self._title, self._subtitle, self._grid, self._held
         fig.legible, fig._panels, fig._zoom, fig._medium = self.legible, self._panels, self._zoom, self._medium
+        fig._alt = self._alt
         twins = self._replay(fig)
         # A composed panel's texts go with its axes
         fig._texts = [{k: [twins[id(a)] for a in v] if k == 'panel' else v for k, v in t.items()} for t in self._texts]
@@ -974,6 +977,42 @@ class Figure:
                 ax._veil = frozenset(o for (j, o), s in steps.items() if j == i and s not in order[:k])
             states.append(fig)
         return states
+
+    @property
+    def alt_text(self):
+        """What the figure shows, in words, for readers who cannot see it, as publishers ask for: by default it says it
+        of itself, from what it draws, panel by panel: the kinds of marks and how many, what each axis shows over which
+        range or categories, a heatmap's rows and columns, the series, reference lines, labels, and highlights. Set
+        `fig.alt_text = '...'` for words of your own, which the figure's source keeps, or None to go back. Every file
+        carries it: a PDF as a tagged PDF whose figure has it as its /Alt, an SVG as its desc, which screen readers
+        announce, a PNG as its Description, a TIFF as its ImageDescription, and a slide as the figure's alt text."""
+        if self._alt:
+            return self._alt
+        self._layout()
+        # A composed page's panels by their letters, each named once, before its first axes
+        letters = {id(a): t['s'] for t in self._texts if t.get('panel') and t.get('s') for a in t['panel']}
+        said = [_plain(self._title) + (', ' + _plain(self._subtitle) if self._subtitle else '')] if self._title else []
+        named = set()
+        # A clustermap's trees belong to its heatmap, and a highlight every panel shares is said once, at the end
+        trees = any(a['kind'] == 'dendro' for ax in self.axes for a in ax.artists)
+        lit = {frozenset(ax._lit()) for ax in self.axes if ax._describe(trees, False)}
+        shared = len(lit) == 1 and next(iter(lit))
+        for ax in self.axes:
+            found = ax._describe(trees, not shared)
+            if not found:
+                continue
+            letter = letters.get(id(ax))
+            if letter and letter not in named:
+                named.add(letter)
+                found = 'Panel %s. %s' % (letter, found)
+            said.append(found)
+        if shared:
+            said.append('Highlighted: ' + _listed(sorted(shared, key = str)))
+        return ' '.join(v if v.endswith('.') else v + '.' for v in said) or 'Figure.'
+
+    @alt_text.setter
+    def alt_text(self, value):
+        self._alt = value or None
 
     def widget(self):
         """The figure as a Jupyter widget (pip install 'viscose[widget]', which brings anywidget): its interactive SVG
@@ -1168,6 +1207,8 @@ class Figure:
                 'axes': axes, 'calls': calls}
         if self._panels:
             head['figure']['panels'] = True
+        if self._alt:
+            head['figure']['alt'] = self._alt
         if self._medium:
             head['figure']['medium'] = [{f.name: getattr(self._medium, f.name) for f in fields(Medium)}, self._zoom]
         if hasattr(self, 'row_order'):
@@ -1692,7 +1733,8 @@ class Figure:
             proof = _press(press).printed(np.stack([found >> 16, found >> 8 & 255, found & 255], 1) / 255.0)
             page[..., :3] = (np.clip(proof, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)[back.ravel()].reshape(
                 page.shape[:2] + (3,))
-        return raster.encode_png(page, (), (dpi, dpi))
+        said = ((('Title', self._name()), ) if self._title else ()) + (('Description', self.alt_text), )
+        return raster.encode_png(page, said, (dpi, dpi))
 
     def to_rgba(self, dpi = 144.0, background = 'paper'):
         """The page as an array of shape (rows, columns, 4) of 8-bit RGBA, first row at the top, for showing it in a
@@ -1736,6 +1778,10 @@ class Figure:
         it, and with a `press` every color through its separations."""
         op = self._shadow_op(SHADOW_DPI)
         c = self._canvas(marker_forms = marker_forms)
+        # A tagged PDF, whose one figure the alt text describes
+        c.setAlt(self.alt_text)
+        if self._title:
+            c.setTitle(self._name())
         if press:
             c.cmyk = _press(press).separate
         if op is not None:
@@ -1774,7 +1820,7 @@ class Figure:
         """TIFF bytes as to_tiff makes them, with `extra` private tags, such as the figure's source."""
         page = self._raster(dpi * self._zoom, background)
         if not press:
-            return raster.encode_tiff(page, (dpi, dpi), compression, extra = extra)
+            return raster.encode_tiff(page, (dpi, dpi), compression, extra = extra, description = self.alt_text)
         if background is None:
             raise ValueError('A TIFF in CMYK is printed on paper, so it needs a background')
         ink = _press(press)
@@ -1784,7 +1830,8 @@ class Figure:
                                 return_inverse = True)
         cmyk = ink.separate(np.stack([found >> 16, found >> 8 & 255, found & 255], 1) / 255.0)
         page = (np.clip(cmyk, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)[back.ravel()].reshape(page.shape[:2] + (4,))
-        return raster.encode_tiff(page, (dpi, dpi), compression, cmyk = True, icc = ink.icc(), extra = extra)
+        return raster.encode_tiff(page, (dpi, dpi), compression, cmyk = True, icc = ink.icc(), extra = extra,
+                                  description = self.alt_text)
 
     def _pdf(self, press = None, made = None, force = False):
         """PDF bytes as to_pdf makes them, carrying the source that the future `made` gives, if it comes (see
@@ -1818,6 +1865,10 @@ class Figure:
         `hover`, each op notes what drew it, for an interactive SVG."""
         op = self._shadow_op(SHADOW_DPI)
         c = self._canvas(hover = hover)
+        # Its title and alt text, which a screen reader announces
+        c.setAlt(self.alt_text)
+        if self._title:
+            c.setTitle(self._name())
         if op is not None:
             c.ops.insert(0, dict(op, shadow = True) if hover else op)
         labels = [o for o in c.ops if o.get('label')]
@@ -2600,6 +2651,7 @@ def open(file, palette = None, size = None, unit = 'in', functions = None, mediu
     stub._title, stub._subtitle, stub._held, stub.legible = found['title'], found['subtitle'], found['held'], found[
         'legible']
     stub._grid, stub._texts, stub._panels = dec(found['grid']), dec(found['texts']), found.get('panels', False)
+    stub._alt = found.get('alt')
     kept, stub._zoom = found.get('medium', (None, 1.0))
     stub._medium = Medium(**kept) if kept else None
     for _, name, _, _ in head['calls']:

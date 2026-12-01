@@ -167,6 +167,18 @@ its axis by eye. At layout, every text and mark is checked against the page with
 and the colors that tell groups apart are checked as readers with protanopia, deuteranopia, and tritanopia see them. A
 shade that falls short takes the nearest shade of its own hue that passes, and `fig.adjusted` lists each change.
 
+Every figure describes itself for readers who cannot see it, as publishers now ask. `fig.alt_text` says what each panel
+shows, from what it draws: the kinds of marks and how many, each axis's name and range or categories, a heatmap's rows
+and columns, the series, reference lines, labels, and highlights. Every file carries it: a PDF is a tagged PDF whose
+figure has it as its alt text, an SVG names itself with it for screen readers, a PNG and a TIFF hold it as their
+description, and a slide gives it to the figure, whose shapes are marked decorative, so PowerPoint's accessibility check
+passes. `fig.alt_text = '...'` puts words of your own in its place.
+
+```text
+Colorectal O-glycome, 12 tumor and 12 control tissues. A scatter plot of 24 points. x: PC1 (34%), from -8 to 8.
+y: PC2 (11%), from -10 to 4. Series: Control and Tumor. A heatmap of 12 rows by 24 columns. ...
+```
+
 For print, `fig.save('figure.pdf', press = True)` writes a PDF/X-4 in CMYK for web offset on coated paper (CGATS TR 001,
 SWOP), with its ICC profile as the output intent, and `press = 'FOGRA39.icc'` takes a printer's or a journal's own
 profile. Colors the press cannot reach keep their lightness and hue and give up only the chroma they must, so Aura's
