@@ -184,10 +184,10 @@ fig.save('proof.png', press = True)
 | **Plots** | `plot`, `step`, `scatter`, `bar`, `barh`, `stacked_bar`, `hist`, `fill_between`, `errorbar`, `boxplot`, `violinplot`, `stripplot`, `contour`, `stem`, `hlines`, `vlines`, `arrow`, `rectangle`, `heatmap`, `ridgeline`, `dendrogram`, `axhline`, `axvline`, `axline`, `axhspan`, `axvspan`, `image`, and `vc.clustermap` |
 | **Markers** | `o`, `s`, `D`, `^`, `v`, `>`, `<`, `X`, `P`, `*`, `h`, and `p`, all with the palette's effects |
 | **Annotation** | `text`, `annotate`, `bracket`, `legend`, and `colorbar`, with `_{sub}` and `^{super}` in any text; `legend()` names every line, group of points, stacked bar, histogram, and reference line where it is, and `annotate(spread = True)` does the same for any text, moving labels apart exactly as little as it takes, with a hairline to each one that moved; `annotate(y_fraction = True)` holds a label or a drawing in a band of the axes through every zoom, such as a fragment over its peak |
-| **Pages** | `vc.Figure(183, 120, unit = 'mm')` is a journal page, `fig.add_axes((x, y, w, h), unit = 'mm')` places a panel from its top left, and `fig.letter(x, y, 'a', 'Heading')` and `fig.text` write panel letters and any other text on the page; `vc.subplot_mosaic('abc;ddd')` lets axes span cells of a grid, and `fig.add_subplot(2, 1, 1)` lays out a grid cell on any figure, such as one held to a window, where labels, legends, and notes wrap to fit |
+| **Pages** | `vc.Figure(183, 120, unit = 'mm')` is a journal page, `fig.add_axes((x, y, w, h), unit = 'mm')` places a panel from its top left, and `fig.letter(x, y, 'a', 'Heading')` and `fig.text` write panel letters and any other text on the page; `vc.subplot_mosaic('abc;ddd')` lets axes span cells of a grid, `vc.compose` makes finished figures or their files the lettered panels of one page, `fig.for_medium('nature-1')` lays a figure out for a journal's column, a slide, a poster, or a phone, and `fig.add_subplot(2, 1, 1)` lays out a grid cell on any figure, such as one held to a window, where labels, legends, and notes wrap to fit |
 | **Axes** | `set_xscale` takes `linear`, `log`, `sqrt`, or any pair of functions; `set_ylim(0, None)` fixes one end and leaves the other to the data and to any brackets; `fmt` on `set_xticks` and `set_yticks` writes the ticks, as `'{:.0%}'` or a function; `tick_params` sets each axis's tick length, pad, label size, and labels, puts x labels on top, or keeps labels exactly as set; `emphasis` sets chosen tick labels bold in a color; `set_spines` shows or hides each axis line |
 | **Layout** | Colliding tick labels turn and thin themselves, labels move to the side with room, legends wrap, long axis names shrink, and the page grows for anything that needs it; `vc.subplots(sharex = True, sharey = 'row')` shares limits, scales, and ticks across all panels, rows, or columns, as in matplotlib |
-| **Output** | `fig.save` writes PNG, PDF, SVG, or PowerPoint from the same geometry, with marks, gradients, and text as real vectors in PDF and SVG, native shapes and editable text in PowerPoint, and with `press` a CMYK PDF/X-4 for print or a soft proof; `interactive = True` gives an SVG hover text and highlighting linked across panels; `vc.deck` makes a talk whose slides Morph into each other; `scatter(rasterized = True)` makes tens of thousands of points one image there, as 100,000 points take 1.7 MB of SVG in place of 17.6 MB, with axes and text still vector; `fig.to_rgba` gives the pixels and `fig.display_list` the drawing operations, for showing a figure in a window; `viscose.qt`, with `pip install "viscose[qt]"`, is that window: PySide6 widgets that paint a figure about ten times as fast as the rasterizer, with pan, zoom, and mouse targets |
+| **Output** | `fig.save` writes PNG, PDF, SVG, EPS, TIFF, or PowerPoint from the same geometry, EPS with its text as text and TIFF in LZW for every journal's upload, with marks, gradients, and text as real vectors in PDF and SVG, native shapes and editable text in PowerPoint, and with `press` a CMYK PDF/X-4 for print or a soft proof; `interactive = True` gives an SVG hover text and highlighting linked across panels; `vc.deck` makes a talk whose slides Morph into each other; `scatter(rasterized = True)` makes tens of thousands of points one image there, as 100,000 points take 1.7 MB of SVG in place of 17.6 MB, with axes and text still vector; `fig.to_rgba` gives the pixels and `fig.display_list` the drawing operations, for showing a figure in a window; `viscose.qt`, with `pip install "viscose[qt]"`, is that window: PySide6 widgets that paint a figure about ten times as fast as the rasterizer, with pan, zoom, and mouse targets |
 | **Positions** | `fig.layout` settles the page, and `ax.page` and `ax.data` turn data positions into page points and back, and `ax.boxes()` gives the page boxes of everything drawn, for placing things yourself clear of it or answering a mouse, and `ax.hidden(artist)` which points a density field holds |
 | **Display** | `fig.show()` works inline in Jupyter and slate, and in the system's image viewer from a terminal, with CI and coding agents kept silent |
 | **SVG hooks** | `gid` on `arrow` and `scatter` names elements for hover text and scripting |
@@ -195,6 +195,49 @@ fig.save('proof.png', press = True)
 | **Palettes** | `fig.in_palette('aura')` gives the same figure in another palette, exactly as if it had been drawn in that one, shades taken from `fig.pal` included |
 | **Source** | Every file `fig.save` writes carries the figure's own calls and data, a few kB of JSON, and `vc.open('fig3.pdf')` brings the figure back from that file alone: `vc.open('fig3.pdf', 'couture')` in another palette, `vc.open('fig3.pdf', 'aura-dark')` dark, `vc.open('fig3.pdf', size = (89, 70), unit = 'mm')` at a journal's column width, exactly as if drawn that way, and the numbers are there for anyone to read, as the PDF's attachment `figure-source.json`; `source = False` leaves it out |
 | **State** | None hidden: a figure is an object, with no current figure and nothing to close |
+
+## Panels for the paper
+
+`vc.compose` makes one figure of finished ones, such as those glycowork's plotting functions return or save. Each
+panel is drawn anew from the calls that made it, so it keeps everything it was given, glyphs, highlights, and a
+clustermap's trees included, in one palette and on one page laid out as a whole: every plot's labels take exactly
+their room, a figure's own grid, a clustermap's too, fits into its cell, plots line up across panels at their left
+edges, tops, and bottoms, and a legend that several panels repeat shows once. Every file viscose saves carries its
+source, so the files themselves compose. Panels take their letters, a, b, c, in reading
+order, with each figure's title as its heading, and a composed figure can be a panel of another.
+
+```python
+get_volcano(results, filepath = 'volcano.pdf')
+get_heatmap(table, motifs = True, filepath = 'motifs.pdf')
+get_pca(table, transform = 'CLR', filepath = 'pca.pdf')
+fig = vc.compose([['volcano.pdf', 'motifs.pdf'], ['pca.pdf', 'motifs.pdf']], figsize = (183, 247), unit = 'mm')
+fig.save('figure2.pdf')
+```
+
+<p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/composed.png" alt="glycowork's volcano plot, clustered heatmap of glycan motifs, and PCA of colorectal O-glycomes, each saved by glycowork, composed into one two-column journal figure with panels a, b, and c" width="70%"></p>
+
+## Made for where it is seen
+
+One figure serves a journal's column, a slide, a poster, and a phone. `fig.for_medium('nature-1')` lays the figure out
+anew at the width where its tick labels, printed at Nature's 89 mm, take the column's 6 pt, and prints it at that
+width in every format: everything keeps the palette's proportions, and every label fits as the layout decides. Type
+stays within the journal's range, lines no thinner than it takes, and the page no taller. `save`, `vc.open`, and
+`vc.compose` take a `medium` too, so a figure saved months ago comes back laid out for the journal that accepted it.
+`fig.check()` is the preflight a journal's production runs: it names whatever falls short of the medium, and an empty
+list means the figure meets it. Every file goes out in the format the journal takes: PDF, EPS with its text as text, or TIFF in LZW, in RGB or
+in a press's CMYK.
+
+```python
+fig.save('figure2.pdf', medium = 'nature-2')
+vc.compose([['volcano.pdf', 'motifs.pdf'], ['pca.pdf', 'motifs.pdf']], medium = 'cell-2').check()
+vc.open('figure2.pdf', medium = 'slide').save('talk.png')
+fig.save('figure.svg', responsive = 'phone')
+```
+
+`vc.media` holds Nature's, Nature Communications', Cell Press's, Science's, PLOS's, eLife's, ACS's, and Elsevier's
+columns as their own artwork guides give them, beside `slide`, `poster`, and `phone`, and `vc.register_medium` adds a
+house style. An SVG saved with `responsive` holds a layout per medium, and the width it is shown at picks the right one,
+on a website, in docs, or on GitHub, so a figure reads on a phone as well as on a monitor.
 
 ## Focus in shades, figures that answer the mouse
 
@@ -218,6 +261,17 @@ PCA, its column in the heatmap, and its point over the boxes; a glycan's row and
 axis; a group from its label. Interactive figures on one page light up together. Printed, as an `<img>`, or in an
 editor, the file is the figure as drawn, pixel for pixel. [The figure above](https://github.com/BojarLab/viscose/raw/main/examples/readme/linked.svg),
 in Poster, is one: save it and open it in a browser.
+
+A drag selects: a box of points, cells, bars, or boxes, or with Shift held a lasso, which lights what it holds in every
+panel and every linked figure, as a hover does, and tells the page their names. In Jupyter, `fig.widget()` hands the
+selection back to Python (`pip install 'viscose[widget]'`), so a lasso around a volcano's hits gives their glycans
+straight to motif enrichment. The wheel zooms the axes under the pointer, and Python draws each step anew, as fast as a
+window does.
+
+```python
+w = fig.widget()
+w.observe(lambda change: print(change['new']), 'selected')
+```
 
 ## Talks that move
 
@@ -252,6 +306,24 @@ order and clustered. Five widescreen slides take 0.2 s and 45 kB.
 
 <p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/talk.webp" alt="PowerPoint playing a viscose deck: bars of milk oligosaccharides with glycan drawings as ticks grow and shrink from day to day of lactation, and the cells of a heatmap of colorectal N-glycans fly to their places in a clustermap" width="100%"></p>
 
+One figure builds itself up, too. `fig.build('series')` reveals it a series at a time, each with its legend entry and
+its label, `'calls'` a plot call at a time, and a list of highlights steps through them, ['Tumor', 'C3', None], always
+on one page, so axes and ticks hold still while the data come in. `vc.deck(fig, 'talk.pptx', build = 'series')` makes
+a slide of each step, and `fig.save('talk.svg', build = 'series')` an SVG that steps through them at a click or an
+arrow key, as slides do, in any browser and with no PowerPoint.
+
+`vc.animate` plays figures one after another, morphing each into the next the way Morph does, by the same shape
+names: as an animated PNG, an MP4, or an animated SVG, which browsers play even as an `<img>`, on GitHub included.
+The SVG moves the shapes themselves, so it stays sharp at any size and small: the build-up below, five milk
+oligosaccharides over lactation with their glycans in the legend, is one 300 kB file.
+
+```python
+vc.animate([heatmap, clustermap], 'clustered.svg')
+vc.animate(fig.build('series'), 'build.png', hold = 1.2, transition = 0.8)
+```
+
+<p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/build.svg" alt="An animated SVG made by viscose: the five most abundant human milk oligosaccharides over days of lactation, drawn in one at a time, each line arriving with its glycan drawing in the legend" width="100%"></p>
+
 ## Light and quick
 
 No compiled plotting stack, no backends, and no font cache. For vector output, viscose is often many times faster than
@@ -261,16 +333,18 @@ matplotlib and seaborn, and its files can be far smaller. At 300 dpi, in Poster:
 |---|---|---|
 | Dependencies | Nine extra packages, 42.5 MB | numpy and glycorender, with 0.15 MB of its own code |
 | Clustermap, 300 x 100, PDF | 1.57 s, 587 kB | **0.02 s, 79 kB** |
-| Clustermap, 300 x 100, SVG | 1.40 s, 5,943 kB | **0.02 s, 182 kB** |
+| Clustermap, 300 x 100, SVG | 1.40 s, 5,943 kB | **0.02 s, 178 kB** |
 | Clustermap, 26 x 16, PDF | 0.11 s, 22 kB | **0.02 s**, 26 kB |
 | Three lines with a legend, PDF | 0.03 s, 12 kB | **under 0.01 s**, 13 kB |
 | Scatter, 100,000 points, PDF | 1.64 s, 1,523 kB | **0.14 s, 105 kB** |
-| Bars, PNG | 0.19 s, 43 kB | **0.20 s, 38 kB** |
-| Three lines with a legend, PNG | 0.27 s, 393 kB | 0.43 s, **370 kB** |
-| Scatter, 412 points, PNG | 0.23 s, 147 kB | 0.27 s, 180 kB |
+| Bars, PNG | 0.17 s, 43 kB | **0.12 s, 38 kB** |
+| Clustermap, 300 x 100, PNG | 0.34 s, 306 kB | **0.32 s, 291 kB** |
+| Clustermap, 26 x 16, PNG | 0.27 s, 86 kB | 0.27 s, 89 kB |
+| Three lines with a legend, PNG | 0.26 s, 393 kB | 0.29 s, **370 kB** |
 
-PNGs keep pace with matplotlib's compiled rasterizer, at most about 1.6 times its time in Poster, and pack smaller wherever a plot
-has fills and lines. The soft shadows of Lumen and Aura are computed while the page draws. To rerun the full comparison, wins and losses alike, use
+PNGs keep pace with matplotlib's compiled rasterizer: in Poster, bars and large clustermaps draw faster than
+matplotlib's, small clustermaps as fast, and lines within 1.1 times its time, and they pack smaller wherever a plot has
+fills and lines. The soft shadows of Lumen and Aura are computed while the page draws. To rerun the full comparison, wins and losses alike, use
 [benchmarks/compare_matplotlib.py](https://github.com/BojarLab/viscose/blob/main/benchmarks/compare_matplotlib.py).
 
 ## Make it yours

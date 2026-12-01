@@ -240,6 +240,47 @@ def _sample(stops, t):
     return tuple(float(np.interp(t, offs, [c[k] for _, c in stops])) for k in range(4))
 
 
+def name_ops(ops):
+    """Every op's shape name, unique on the slide, as `_name` on each op that starts a shape: what it draws within its
+    axes, as the artist and part, the text, or the axis piece that drew it, so that the same thing in the next figure
+    has the same name, which Morph pairs shapes on, and vc.animate too."""
+    seen, groups, counts = {}, {}, {}
+    for op in ops:
+        scope = op.get('scope', ('page', 'page'))
+        if op['kind'] == 'text' and op.get('glyph') is None:
+            tag = op.get('line')
+            base = '%s %s' % (scope[0], op.get('name') or 'text ' + (tag[3] if tag else op['text']))
+            key = ('line', tag[0]) if tag else ('text', id(op))
+        elif op.get('line'):
+            continue
+        elif op.get('artist') is not None:
+            part = op.get('part')
+            base = '%s %s' % (scope[0], op['artist']) + ('' if part is None else ' %s' % part)
+            key = ('artist', base)
+        elif op.get('glyph') is not None:
+            base, key = '%s glyph %s' % (scope[0], op['glyph']), ('glyph', scope[0], op['glyph'])
+        elif op.get('name') is not None:
+            base, key = '%s %s' % (scope[0], op['name']), ('name', scope[0], op['name'])
+        else:
+            n = counts.get(scope, 0)
+            counts[scope] = n + 1
+            base, key = '%s %s piece %d' % (scope[0], scope[1], n), None
+        if key is not None and key[0] == 'line':
+            # A line's runs make one text box, named once
+            if key in groups:
+                continue
+            groups[key] = 1
+        elif key is not None:
+            # The layers of one thing, such as a point's rim, body, and highlight, are numbered from the bottom up
+            k = groups.get(key, 0)
+            groups[key] = k + 1
+            op['_first'] = k == 0
+            base += ' #%d' % k if k else ''
+        n = seen.get(base, 0)
+        seen[base] = n + 1
+        op['_name'] = MORPH + base + (' (%d)' % n if n else '')
+
+
 class _Slide:
     """One figure's display list as a slide's shapes, on a page `scale` times the figure's size, `shift` EMU from the
     slide's top left."""
@@ -247,8 +288,8 @@ class _Slide:
         self.fig, self.theme, self.k, self.shift = fig, theme, scale * EMU, shift
         self.height, self.shapes, self.media, self.names, self.ids = fig.height, [], [], {}, 1
         self.shadow = fig.pal.shadow
-        self.counts, self.lines = {}, {}
-        self._name_all(ops)
+        self.lines = {}
+        name_ops(ops)
         for op in ops:
             # A path that belongs to a line of text is its halo, which the text carries as a glow, so that it follows
             # the text when edited
@@ -263,46 +304,6 @@ class _Slide:
                     self.shapes.append(key)
                 self.lines[key].append(op)
         self.shapes = [self._text(self.lines[s]) if not isinstance(s, str) else s for s in self.shapes]
-
-    # --- names ---
-    def _name_all(self, ops):
-        """Every op's shape name, unique on the slide: what it draws within its axes, as the artist and part, the text,
-        or the axis piece that drew it, so that the same thing in the next figure has the same name."""
-        seen, groups = {}, {}
-        for op in ops:
-            scope = op.get('scope', ('page', 'page'))
-            if op['kind'] == 'text' and op.get('glyph') is None:
-                tag = op.get('line')
-                base = '%s %s' % (scope[0], op.get('name') or 'text ' + (tag[3] if tag else op['text']))
-                key = ('line', tag[0]) if tag else ('text', id(op))
-            elif op.get('line'):
-                continue
-            elif op.get('artist') is not None:
-                part = op.get('part')
-                base = '%s %s' % (scope[0], op['artist']) + ('' if part is None else ' %s' % part)
-                key = ('artist', base)
-            elif op.get('glyph') is not None:
-                base, key = '%s glyph %s' % (scope[0], op['glyph']), ('glyph', scope[0], op['glyph'])
-            elif op.get('name') is not None:
-                base, key = '%s %s' % (scope[0], op['name']), ('name', scope[0], op['name'])
-            else:
-                n = self.counts.get(scope, 0)
-                self.counts[scope] = n + 1
-                base, key = '%s %s piece %d' % (scope[0], scope[1], n), None
-            if key is not None and key[0] == 'line':
-                # A line's runs make one text box, named once
-                if key in groups:
-                    continue
-                groups[key] = 1
-            elif key is not None:
-                # The layers of one thing, such as a point's rim, body, and highlight, are numbered from the bottom up
-                k = groups.get(key, 0)
-                groups[key] = k + 1
-                op['_first'] = k == 0
-                base += ' #%d' % k if k else ''
-            n = seen.get(base, 0)
-            seen[base] = n + 1
-            op['_name'] = MORPH + base + (' (%d)' % n if n else '')
 
     def _id(self):
         self.ids += 1
@@ -559,21 +560,24 @@ class _Slide:
                 % (_NS, self.theme.color(paper), ''.join(self.shapes), transition))
 
 
-def deck(figures, path = None, size = None, unit = 'in', morph = 1.5):
+def deck(figures, path = None, size = None, unit = 'in', morph = 1.5, build = None):
     """A PowerPoint deck with a slide per figure, as native shapes: text stays text in the palette's font, colors are
     the deck's theme colors (see `Figure.to_pptx`), and every shape is named after what it draws, so that Morph, which
     pairs shapes of the same name on consecutive slides, carries each figure into the next in `morph` seconds: bars
     grow, points move to their new places, and ticks slide along their axes. Draw the figures with the same calls in
     the same order, on new data, at new limits, or in another palette, and what they share morphs while the rest fades.
     Slides are `size` (width, height) in inches, or with unit = 'mm' in millimeters, by default as large as the largest
-    figure, and each figure sits centered on its slide, scaled down only where it would not fit. Returns the file's
-    bytes, or writes them to `path` and returns that."""
-    figures = list(figures)
+    figure, and each figure sits centered on its slide, scaled down only where it would not fit. With `build`, each
+    figure is revealed in steps, a slide each, as Figure.build makes them: 'series', 'calls', or a list of highlights.
+    Returns the file's bytes, or writes them to `path` and returns that."""
+    figures = [figures] if hasattr(figures, '_calls') else list(figures)
+    if build is not None:
+        figures = [state for fig in figures for state in fig.build(build)]
     if not figures:
         raise ValueError('A deck needs at least one figure')
     pages = [fig._shapes() for fig in figures]
     if size is None:
-        width, height = max(f.width for f in figures), max(f.height for f in figures)
+        width, height = max(f.width * f._zoom for f in figures), max(f.height * f._zoom for f in figures)
     else:
         k = UNITS[_unit(unit, ('in', 'mm'))]
         width, height = size[0] * k, size[1] * k
@@ -584,7 +588,8 @@ def deck(figures, path = None, size = None, unit = 'in', morph = 1.5):
     for i, (fig, ops) in enumerate(zip(figures, pages)):
         if font is None:
             font = next((_family(op['ttf']) for op in ops if op['kind'] == 'text'), 'Century Gothic')
-        scale = min(1.0, sw / (fig.width * EMU), sh / (fig.height * EMU))
+        # A figure for a medium takes its printed size, as large or small as its zoom makes it
+        scale = min(fig._zoom, sw / (fig.width * EMU), sh / (fig.height * EMU))
         shift = ((sw - fig.width * scale * EMU) / 2, (sh - fig.height * scale * EMU) / 2)
         # One theme for the deck, the first figure's palette: another palette's colors stay as they are
         slide = _Slide(fig, ops, theme, scale, shift)

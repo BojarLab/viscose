@@ -29,6 +29,8 @@ MARKERS = {'o': None,
 # From this many discs on, a raster output stamps them instead of tracing each one's curves, this many at a time: a
 # smaller batch finds more of its pixels opaque already, a larger one costs less around them
 STAMP_MIN, STAMP_BATCH = 50, 100
+# The pixels a disc of each reach can touch around its center, as (rows, columns) and their centers
+_REACH = {}
 # Dense plots of ringed or layered points are drawn in at most about this many overlapping groups; in PowerPoint, a
 # call's points are a shape each up to SHAPE_POINTS, so that Morph moves each to its own place
 POINT_GROUPS, SHAPE_POINTS = 200, 2000
@@ -220,6 +222,10 @@ def _style(c, rgb = None, alpha = 1.0, stroke = None, lw = None, stroke_alpha = 
         c.setFillColorRGB(*rgb, alpha = alpha)
     if stroke is not None:
         c.setStrokeColorRGB(*stroke, alpha = stroke_alpha)
+        # A medium's thinnest line holds for every line drawn here, but for gaps of the page's own color
+        floor = getattr(c, 'thinnest', 0.0)
+        if floor and lw is not None and tuple(stroke) != getattr(c, 'paper', None):
+            lw = max(lw, floor)
         c.setLineWidth(lw)
         c.setLineCap(cap)
         c.setLineJoin(join)
@@ -253,7 +259,7 @@ def _stamp_buffer(c, xs, ys, rs, marker):
     # to the layer's count, as only those cover much of it many times over
     rows = np.minimum(CELL, ny - np.arange(-(-ny // CELL)) * CELL)
     cols = np.minimum(CELL, nx - np.arange(-(-nx // CELL)) * CELL)
-    return dict(sc = sc, px0 = px0, py0 = py0, nx = nx, ny = ny, rgb = np.zeros((ny * nx, 3), np.float32),
+    return dict(sc = sc, px0 = px0, py0 = py0, nx = nx, ny = ny, rgb = np.zeros((3, ny * nx), np.float32),
                 alpha = np.zeros(ny * nx, np.float32), last = np.zeros(ny * nx, np.int32), sprites = {},
                 opaque = np.zeros(len(rows) * len(cols), np.int32), full = np.outer(rows, cols).ravel(),
                 ncx = len(cols), filled = False, dense = len(xs) * math.pi * float(np.mean(rs) * sc) ** 2 >= nx * ny)
@@ -302,7 +308,10 @@ def _under(buf, spots, fill, edge, rgb, alpha, stroke):
         s = spots[top]
         pixels = s if pixels is None else pixels
         under = 1.0 - opacity[s]
-        premul[s] += (body[top, None] * color + edge[top, None] * pen) * under[:, None]
+        # A plane at a time, each a flat gather and scatter; without a stroke its term adds nothing (zero times black)
+        b, e = body[top], edge[top]
+        for plane, v, ink in zip(premul, color, pen):
+            plane[s] += (b * v if stroke is None else b * v + e * ink) * under
         opacity[s] += a[top] * under
         left = ~top
         spots, body, edge, a = spots[left], body[left], edge[left], a[left]
@@ -325,11 +334,15 @@ def _stamp(buf, xs, ys, rs, rgb, alpha, stroke, lw):
     cr, hw = (rs * sc).astype(np.float32), float(lw * sc / 2.0)
     reach = np.ceil(cr + hw + 1.0).astype(int)
     found = []
-    for k in np.unique(reach):
-        # The pixels around a center that a disc of this reach can touch, from any position within its pixel
-        off = np.arange(-k, k + 1)
-        near = off[:, None] ** 2 + off[None, :] ** 2 <= (k + 2) ** 2
-        oy, ox = (v[near] for v in np.meshgrid(off, off, indexing = 'ij'))
+    for k in np.unique(reach).tolist():
+        if k not in _REACH:
+            # The pixels around a center that a disc of this reach can touch, from any position within its pixel, and
+            # their centers
+            off = np.arange(-k, k + 1)
+            near = off[:, None] ** 2 + off[None, :] ** 2 <= (k + 2) ** 2
+            oy, ox = (v[near] for v in np.meshgrid(off, off, indexing = 'ij'))
+            _REACH[k] = oy, ox, (oy + 0.5).astype(np.float32), (ox + 0.5).astype(np.float32)
+        oy, ox, my, mx = _REACH[k]
         i = np.flatnonzero(reach == k)
         if buf['filled'] and len(i) >= CELL:
             i = i[~_hidden(buf, np.floor(cx[i]).astype(int), np.floor(cy[i]).astype(int), -k, k)]
@@ -340,8 +353,8 @@ def _stamp(buf, xs, ys, rs, rgb, alpha, stroke, lw):
         seen = opacity[spots] < 0.999
         spots = spots[seen]
         # Each pixel's offset from its disc's center, from the same table
-        dx = (ox + 0.5).astype(np.float32) - (cx[i] - px)[:, None]
-        dy = (oy + 0.5).astype(np.float32) - (cy[i] - py)[:, None]
+        dx = mx - (cx[i] - px)[:, None]
+        dy = my - (cy[i] - py)[:, None]
         found.append((spots, np.sqrt(dx * dx + dy * dy)[on][seen], np.repeat(i, on.sum(axis = 1))[seen]))
     spots, d, who = _in_order(found)
     fill = np.clip(cr[who] + 0.5 - d, 0.0, 1.0)
@@ -403,7 +416,7 @@ def _stamp_op(c, buf):
     # Only the covered pixels: the rest of a sparse layer stays zero
     drawn = np.flatnonzero(buf['alpha'] > 0)
     a, rgb = buf['alpha'][drawn], np.zeros((ny * nx, 3), np.uint8)
-    rgb[drawn] = (np.clip(buf['rgb'][drawn] / a[:, None], 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
+    rgb[drawn] = (np.clip(buf['rgb'][:, drawn].T / a[:, None], 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
     alpha = np.zeros(ny * nx, np.uint8)
     alpha[drawn] = (np.clip(a, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
     op = dict(c.state)

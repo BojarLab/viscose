@@ -1,7 +1,9 @@
 import dataclasses
+import math
 import os
 import re
 import subprocess
+import struct
 import sys
 import warnings
 from io import BytesIO
@@ -2774,6 +2776,232 @@ def test_a_mosaic_spans_cells_and_leaves_dots_empty():
     assert axes['c']._span == (1, 2)
 
 
+def _panels():
+    rng = np.random.default_rng(3)
+    volcano, ax = vc.subplots(figsize = (5, 4))
+    ax.scatter(rng.normal(size = 60), rng.exponential(size = 60), names = [f'g{i}' for i in range(60)])
+    ax.set_xlabel('Log2FC')
+    volcano.suptitle('Volcano', 'tumor against normal')
+    heat, _ = vc.clustermap(rng.normal(size = (12, 6)), title = 'Clustermap')
+    bars, axes = vc.subplots(1, 2, figsize = (7, 3), sharey = True)
+    axes[0].bar(['A', 'B', 'C'], [1, 2, 3], color = bars.pal.color('b1'))
+    axes[1].bar(['A', 'B', 'C'], [3, 1, 2])
+    return volcano, heat, bars
+
+
+def test_compose_lays_finished_figures_out_as_panels_of_one_page(tmp_path):
+    volcano, heat, bars = _panels()
+    fig = vc.compose([[volcano, heat], [bars, bars]])
+    fig.layout()
+    assert len(fig.axes) == 1 + 4 + 2 and [len(ax.artists) for ax in fig.axes[:1]] == [len(volcano.axes[0].artists)]
+    v, h, top, left, corner, b0, b1 = fig.axes
+    # Each panel keeps to its own region: the volcano left of the clustermap, the bars below both
+    assert v._room[0] + v._room[2] <= left._room[0] + 1e-6 and b0._room[1] + b0._room[3] <= h._room[1] + 1e-6
+    # The clustermap's trees still follow its heatmap, and the shared bars still share
+    assert top.rect[0] == h.rect[0] and top.rect[2] == h.rect[2] and left.rect[1] == h.rect[1]
+    assert b0.get_ylim() == b1.get_ylim() and b0.rect[1] == b1.rect[1]
+    # Plots whose cells meet at a left edge, a top, or a bottom line up there, across panels too
+    assert v.rect[0] == b0.rect[0] and v.rect[1] == h.rect[1] == left.rect[1]
+    assert v.rect[1] + v.rect[3] == top.rect[1] + top.rect[3] == corner.rect[1] + corner.rect[3]
+    # Letters and headings take room over each panel's top row only
+    assert v._lead > 0 and top._lead > 0 and corner._lead > 0 and b0._lead > 0 and h._lead == left._lead == 0
+    names = {op.get('name') for op in fig._shapes()}
+    assert {'panel a', 'panel b', 'panel c'} <= names
+    # As drawn in one palette, as it reopens from its file, and as saving it twice writes it
+    assert vc.compose([[volcano, heat], [bars, bars]], palette = 'aura').to_png(72) == fig.in_palette('aura').to_png(72)
+    assert vc.open(fig.save(tmp_path / 'figure.pdf')).to_pdf() == fig.to_pdf() == fig.to_pdf()
+    # Files that viscose saved compose as their figures do, and so do labels with their figures
+    assert vc.compose([[volcano.save(tmp_path / 'volcano.svg'), heat], [bars, bars]]).to_png(72) == fig.to_png(72)
+    assert vc.compose('ab;cc', {'a': volcano, 'b': heat, 'c': bars}).to_png(72) == fig.to_png(72)
+    plain = vc.compose([volcano, bars], letters = False, figsize = (183, 70), unit = 'mm', title = 'Both')
+    assert plain._base == pytest.approx((183 / 25.4 * 72, 70 / 25.4 * 72)) and plain.to_png(72)
+    assert {op.get('name') for op in plain._shapes()} >= {'panel Volcano', 'title'}
+    fixed = vc.Figure(3, 3)
+    fixed.add_axes((0.1, 0.1, 0.8, 0.8)).plot([0, 1], [0, 1])
+    for bad, error in (([[volcano, heat], [heat, volcano]], 'rectangle'), ([volcano, fixed], 'add_axes'),
+                       ('ab', 'No figure given'), ([[volcano], [heat, bars]], 'equal length')):
+        with pytest.raises(ValueError, match = error):
+            vc.compose(bad)
+    with pytest.raises(ValueError, match = 'letters'):
+        vc.compose([volcano, heat], letters = 'abc')
+    # A legend that a later panel's legend repeats shows once, there, and one that adds entries stays
+    def groups(levels, seed):
+        rng = np.random.default_rng(seed)
+        f, ax = vc.subplots(figsize = (3, 3))
+        ax.scatter(rng.normal(size = 30), rng.normal(size = 30), hue = [levels[i % len(levels)] for i in range(30)])
+        ax.legend('right')
+        return f
+    two, more = groups(['healthy', 'cancer'], 1), groups(['healthy', 'cancer', 'ST'], 2)
+    page = vc.compose([two, groups(['healthy', 'cancer'], 3), more])
+    page.layout()
+    assert [bool(ax._legend_keep) for ax in page.axes] == [False, False, True]
+    page = vc.compose([more, two])
+    page.layout()
+    assert [bool(ax._legend_keep) for ax in page.axes] == [True, True]
+    assert vc.open(page.save(tmp_path / 'page.svg')).to_png(72) == page.to_png(72)
+    # A composed figure as a panel: its panels take the letters in turn, under its own heading
+    inner = vc.compose([volcano, heat], title = 'Both')
+    nested = vc.compose([inner, bars], letters = 'ABC')
+    nested.layout()
+    leads = {t['s'] or t['title']: t for t in nested._texts if t.get('lead')}
+    assert set(leads) == {'A', 'B', 'C', 'Both'} and nested._drops[id(leads['Both'])] == 0
+    drops = {k: nested._drops[id(t)] for k, t in leads.items()}
+    assert drops['A'] > 0 and drops['B'] > 0 and drops['C'] == 0
+
+
+def test_a_figure_for_a_medium_prints_at_its_width_and_meets_its_type_and_lines(tmp_path):
+    import zipfile
+    from viscose.figure import UNITS
+    volcano, heat, bars = _panels()
+    mm = UNITS['mm']
+    fig = volcano.for_medium('nature-1')
+    assert fig._medium is vc.media['nature-1'] and fig.to_png(72) == fig.to_png(72)
+    # Every format prints the page at the column's width
+    png = fig.to_png(300)
+    assert struct_size(png)[0] == round(89 / 25.4 * 300)
+    pdf = fig.to_pdf()
+    box = [float(v) for v in re.search(rb'/MediaBox \[0 0 ([\d.]+) ([\d.]+)\]', pdf).groups()]
+    assert box[0] == pytest.approx(89 * mm, abs = 0.01)
+    svg = fig.to_svg()
+    assert float(re.search(r'<svg[^>]* width="([\d.]+)"', svg).group(1)) == pytest.approx(89 * mm, abs = 0.01)
+    # Its drawing keeps the page's own points, which glycowork reads, and only its size scales
+    assert float(re.search(r'viewBox="0 0 ([\d.]+)', svg).group(1)) == pytest.approx(fig.width, abs = 0.01)
+    slide = zipfile.ZipFile(BytesIO(fig.to_pptx())).read('ppt/presentation.xml').decode()
+    assert int(re.search(r'<p:sldSz cx="(\d+)"', slide).group(1)) == round(89 * mm * 12700)
+    # Type within the column's 5 to 7 pt, panel letters apart, and lines from 0.25 pt, glycan drawings apart
+    page = vc.compose([[volcano, heat], [bars, bars]], medium = 'nature-2')
+    z, ops = page._zoom, page._shapes()
+    det = lambda m: math.sqrt(abs(m[0] * m[3] - m[1] * m[2]))
+    sizes = [op['size'] * det(op['ctm']) * z for op in ops if op['kind'] == 'text' and not op.get('glyph')
+             and not (op.get('name') or '').startswith('panel')]
+    assert 5 - 1e-6 <= min(sizes) and max(sizes) <= 7 + 1e-6
+    widths = [op['line_width'] * det(op['ctm']) * z for op in ops if op['kind'] == 'path' and op['stroke']
+              and op['stroke_alpha'] > 0 and tuple(op['stroke_rgb']) != page.pal.color('paper')]
+    assert min(widths) >= 0.25 - 1e-6 and page.check() == [] and page.width * z == pytest.approx(183 * mm)
+    # Checked as it would be laid out, and as made; a slide takes larger type, and a page taller than a medium is told
+    assert volcano.check('nature-1') == fig.check() == []
+    tall = volcano.for_medium('nature-1', height = 200)
+    assert any('Height 200 mm' in said for said in tall.check())
+    assert vc.media['slide'].type == 16 and volcano.for_medium('slide')._zoom > 1
+    # The medium travels with the file and comes back with it, and a file or a palette's figure can be laid out anew
+    back = vc.open(fig.save(tmp_path / 'col.pdf'))
+    assert back._medium == fig._medium and back.to_pdf() == fig.to_pdf()
+    assert vc.open(tmp_path / 'col.pdf', medium = 'cell-1').to_png(72) == volcano.for_medium('cell-1').to_png(72)
+    assert fig.in_palette('aura').to_png(72) == vc.open(tmp_path / 'col.pdf', 'aura').to_png(72)
+    assert volcano.save(tmp_path / 'col2.png', medium = 'nature-1').read_bytes()[:-4] != b''
+    assert struct_size((tmp_path / 'col2.png').read_bytes())[0] == round(89 / 25.4 * 300)
+    vc.register_medium(vc.Medium('house', 120, 8, min_type = 7))
+    assert volcano.for_medium('house')._zoom == pytest.approx(8 / volcano.pal.tick_size)
+    del vc.media['house']
+    with pytest.raises(ValueError, match = 'Unknown medium'):
+        volcano.for_medium('nature-9')
+    with pytest.raises(ValueError, match = 'needs a medium'):
+        volcano.check()
+
+
+def struct_size(png):
+    """A PNG's (width, height) in pixels, from its header."""
+    import struct
+    return struct.unpack('>II', png[16:24])
+
+
+def _tiff_tags(data):
+    """A TIFF's first directory, tag by tag, as (type, count, value or offset)."""
+    at = struct.unpack('<I', data[4:8])[0]
+    return {tag: (kind, n, value) for tag, kind, n, value in (
+        struct.unpack('<HHII', data[at + 2 + 12 * k:at + 14 + 12 * k])
+        for k in range(struct.unpack('<H', data[at:at + 2])[0]))}
+
+
+def test_tiff_and_eps_carry_the_page_and_its_source(tmp_path):
+    volcano, heat, bars = _panels()
+    # Uncompressed, a TIFF's strips are the page's pixels, at the size its dpi gives
+    data = volcano.to_tiff(72, compression = 'none')
+    tags = _tiff_tags(data)
+    page = volcano.to_rgba(72)[..., :3]
+    h, w = page.shape[:2]
+    assert tags[256][2] == w and tags[257][2] == h and tags[259][2] == 1
+    offsets = struct.unpack('<%dI' % tags[273][1], data[tags[273][2]:tags[273][2] + 4 * tags[273][1]])
+    counts = struct.unpack('<%dI' % tags[279][1], data[tags[279][2]:tags[279][2] + 4 * tags[279][1]])
+    pixels = b''.join(data[o:o + c] for o, c in zip(offsets, counts))
+    assert pixels == page.tobytes() and data == volcano.to_tiff(72, compression = 'none')
+    # Saved, each format carries the figure's source, which brings the figure back, in CMYK too
+    for name, opts in (('v.tif', {}), ('v.tiff', dict(press = True, compression = 'deflate')), ('v.eps', {}),
+                       ('c.eps', dict(press = True))):
+        path = volcano.save(tmp_path / name, dpi = 72, **opts)
+        assert vc.open(path).to_png(72) == volcano.to_png(72)
+    assert _tiff_tags((tmp_path / 'v.tiff').read_bytes())[262][2] == 5
+    eps = (tmp_path / 'v.eps').read_bytes()
+    assert eps.startswith(b'%!PS-Adobe-3.0 EPSF-3.0') and b'/FontType 42 def' in eps and b'%viscose-source ' in eps
+    # For a medium, both print at its width
+    mm = 72 / 25.4
+    col = heat.for_medium('nature-1')
+    assert _tiff_tags(col.to_tiff(300, compression = 'deflate'))[256][2] == round(89 / 25.4 * 300)
+    box = re.search(rb'%%HiResBoundingBox: 0 0 ([\d.]+) ([\d.]+)', col.to_eps()).groups()
+    assert float(box[0]) == pytest.approx(89 * mm, abs = 0.01)
+    with pytest.raises(ValueError, match = 'compression is for a TIFF'):
+        volcano.save(tmp_path / 'x.png', compression = 'lzw')
+    with pytest.raises(ValueError, match = 'needs a background'):
+        volcano.to_tiff(72, background = None, press = True)
+
+
+def test_a_responsive_svg_holds_a_layout_per_medium_that_its_width_picks(tmp_path):
+    rng = np.random.default_rng(4)
+    volcano, ax = vc.subplots(figsize = (7, 4))
+    ax.scatter(rng.normal(size = 60), rng.exponential(size = 60), names = [f'g{i}' for i in range(60)])
+    ax.set_xlabel('Log2FC')
+    volcano.layout()
+    svg = volcano.to_svg(responsive = 'phone')
+    # The page as drawn and a phone's layout at its proportions, each a drawing of its own, the second hidden where
+    # no CSS runs and shown below the width halfway between the two
+    assert svg.count('<svg') == 3 and 'class="vcr1" display="none"' in svg
+    narrow = vc.media['phone'].width * 72 / 25.4
+    cut = re.search(r'max-width:([\d.]+)px', svg).group(1)
+    assert float(cut) == pytest.approx((volcano.width + narrow) / 2, abs = 0.01)
+    ids = re.findall(r'\bid="([^"]+)"', svg)
+    assert len(ids) == len(set(ids))
+    for found in re.findall(r'url\(#([^)]+)\)', svg):
+        assert found in ids
+    both = vc.open(volcano.save(tmp_path / 'both.svg', themes = True, interactive = True, responsive = ['phone']))
+    assert both.to_png(72) == volcano.to_png(72)
+    text = (tmp_path / 'both.svg').read_text(encoding = 'utf-8')
+    dark = volcano.to_svg(themes = True, interactive = True).count('prefers-color-scheme:dark')
+    assert text.count('prefers-color-scheme:dark') == 2 * dark and text.count('viscose-source') == 1
+    with pytest.raises(ValueError, match = 'Only an SVG holds several layouts'):
+        volcano.save(tmp_path / 'x.png', responsive = 'phone')
+
+
+def test_a_title_beside_another_column_fits_its_cell_and_a_corner_bar_thins_its_ticks():
+    fig, axes = vc.subplots(1, 2, figsize = (6, 3))
+    for ax in axes:
+        ax.plot([0, 1], [0, 1])
+    axes[0].set_title('A rather long title for half a page')
+    fig.layout()
+    ax = axes[0]
+    reach = ax.rect[0] + width(ax.title_text, ax._title_size(), ax.pal.title_bold)
+    assert reach <= ax._room[0] + ax._room[2] + 0.5 and 9.0 < ax._title_size() < 15.0
+    fig, ax = vc.subplots(figsize = (4, 3))
+    ax.plot([0, 1], [0, 1])
+    ax.set_title('A long title over the only column, which may run to the page')
+    fig.layout()
+    assert ax._title_room is None and ax._title_size() == pytest.approx(max(9.0, min(15.0, 15.0 * (
+        fig._base[0] - ax.rect[0] - 3.0) / width(ax.title_text, 15.0, ax.pal.title_bold))))
+    drawn = []
+    real = vc.text.draw
+    def note(c, x, y, s, size, *args, **kwargs):
+        drawn.append((x, s, size, kwargs.get('va')))
+        return real(c, x, y, s, size, *args, **kwargs)
+    data = np.linspace(-3.4, 3.4, 30).reshape(6, 5)
+    fig, _ = vc.clustermap(data, figsize = (5, 5))
+    with patch('viscose.text.draw', note):
+        fig.display_list()
+    ticks = sorted((x, s) for x, s, size, va in drawn if size == pytest.approx(7.4) and va == 'top')
+    # Seven ticks, -3 to 3, would run together on a bar this short
+    assert '0' in [s for _, s in ticks] and 2 <= len(ticks) < 7
+    half = [width(s, 7.4, tabular = True) / 2 for _, s in ticks]
+    assert all(ticks[i + 1][0] - ticks[i][0] >= half[i] + half[i + 1] for i in range(len(ticks) - 1))
+
+
 def test_a_palette_minus_writes_numbers_only():
     fig, ax = vc.subplots(figsize = (3, 3), palette = _journal(minus = '−'))
     ax.bar(['-a', 'b'], [-2, 3])
@@ -4613,3 +4841,110 @@ def test_bars_name_a_mismatch_and_stacked_bars_take_a_highlight():
     ops = fig._shapes()
     assert all(not o.get('mark') for o in ops if o.get('artist') == 'bars p')
     assert any(o.get('mark') for o in ops if o.get('artist') == 'bars q')
+
+
+def _lines(palette = 'aura'):
+    t = np.linspace(1.0, 20.0, 12)
+    fig, ax = vc.subplots(figsize = (5, 3.5), palette = palette)
+    for k in (1, 2, 3):
+        ax.plot(t, np.sin(t / k) + k, label = 'series %d' % k)
+    ax.axhline(2.0)
+    ax.annotate('peak', (t[3], np.sin(t[3]) + 1))
+    ax.legend()
+    return fig
+
+
+def test_a_build_reveals_a_figure_by_series_calls_or_highlights_on_one_page():
+    fig = _lines()
+    states = fig.build('series')
+    assert len(states) == 4
+    # One page for every step: the same axes and ticks, and each step drawing all the last one did and more
+    for s in [fig] + states:
+        s._layout()
+    assert all(tuple(s.axes[0].rect) == tuple(fig.axes[0].rect) for s in states)
+    named = [{o.get('_name') for o in vc.motion._named(s, 0.0, 0.0)} for s in states]
+    assert all(a < b for a, b in zip(named, named[1:]))
+    # The threshold line and the annotation, which no legend names, are there from the start, with no line's label
+    assert {o.get('artist') for o in states[0]._shapes() if o.get('artist')} == {'hline 0'}
+    texts = [o['text'] for o in states[0]._shapes() if o['kind'] == 'text']
+    assert 'peak' in texts and not any(t.startswith('series') for t in texts)
+    assert 'series 1' in [o['text'] for o in states[1]._shapes() if o['kind'] == 'text']
+    # Calls: the three plot calls are one run, then the line, then the annotation
+    assert len(fig.build('calls')) == 4
+    lit = fig.build(['series 2', None])
+    assert lit[0].axes[0]._focus == {'series 2'} and lit[1].axes[0]._focus is None
+    with pytest.raises(ValueError, match = "'series', 'calls'"):
+        fig.build('points')
+    # A scatter's crowd field and its rasterized layer come from its first revealed artist
+    rng = np.random.default_rng(1)
+    big, ax = vc.subplots(figsize = (4, 3), palette = 'poster')
+    ax.scatter(*rng.normal(size = (2, 3000)), hue = np.repeat(['a', 'b'], 1500), s = 30)
+    ax.scatter(*rng.normal(size = (2, 300)), s = 10, rasterized = 150, label = 'r')
+    steps = big.build('series')
+    assert len(steps) == 4 and steps[2].to_png(72) and steps[1].to_svg()
+    deck = vc.deck(fig, build = 'series')
+    import zipfile
+    assert sum(n.startswith('ppt/slides/slide') for n in zipfile.ZipFile(BytesIO(deck)).namelist()) == 4
+
+
+def test_animate_morphs_figures_into_one_another_in_every_format(tmp_path):
+    from viscose import motion
+    fig = _lines()
+    moved = _lines()
+    moved.axes[0].set_xlim(0.0, 30.0)
+    a, b = fig._shapes(), moved._shapes()
+    film = motion._Film([fig, moved], 'morph')
+    # Halfway, each shape the two figures share stands between them; at either end it is that figure's own
+    name = next(n for n in film.order if 'line' in n and n in film.states[1])
+    half = motion._between(film.states[0][name], film.states[1][name], 0.5)
+    assert len(half) == 1 and half[0]['path'][0][1] == pytest.approx(
+        (film.states[0][name]['path'][0][1] + film.states[1][name]['path'][0][1]) / 2)
+    assert motion._between(film.states[0][name], None, 0.25)[0]['stroke_alpha'] == pytest.approx(0.75)
+    assert motion._ease(0.0) == pytest.approx(0.0, abs = 1e-6) and motion._ease(0.5) == pytest.approx(0.5)
+    png = vc.animate([fig, moved], tmp_path / 'a.png', hold = 0.5, transition = 0.2, fps = 10, dpi = 40)
+    data = png.read_bytes()
+    assert data[:8] == b'\x89PNG\r\n\x1a\n' and struct.unpack('>I', data[data.index(b'acTL') + 4:][:4])[0] == 4
+    for how in ('fade', 'wipe', 'iris'):
+        assert vc.animate([fig, moved], tmp_path / f'{how}.png', transition = 0.2, fps = 10, dpi = 30, how = how,
+                          loop = False).stat().st_size
+    svg = vc.animate([fig, moved], tmp_path / 'a.svg', hold = 1.0, transition = 0.5).read_text(encoding = 'utf-8')
+    assert '<animate attributeName="d"' in svg and 'repeatCount="indefinite"' in svg and '<script' not in svg
+    assert 'keyTimes="0.000000;0.333333;0.500000;0.833333;1.000000"' in svg
+    stepped = fig.save(tmp_path / 'b.svg', build = 'series').read_text(encoding = 'utf-8')
+    assert 'pauseAnimations' in stepped and '[1.0, 2.8, 4.6, 6.4]' in stepped and 'fill="freeze"' in stepped
+    page = vc.animate([fig, moved], tmp_path / 'a.html', step = True).read_text(encoding = 'utf-8')
+    assert page.startswith('<!doctype html>') and '<svg' in page and 'pauseAnimations' in page
+    with pytest.raises(ValueError, match = 'morphs'):
+        vc.animate([fig, moved], tmp_path / 'c.svg', how = 'fade')
+    with pytest.raises(ValueError, match = 'Unsupported'):
+        vc.animate([fig], tmp_path / 'c.gif')
+    with pytest.raises(ValueError, match = 'how is one of'):
+        vc.animate([fig], tmp_path / 'c.png', how = 'spin')
+    with pytest.raises(ValueError, match = 'at least one'):
+        vc.animate([], tmp_path / 'c.png')
+    with pytest.raises(ValueError, match = 'pptx'):
+        fig.save(tmp_path / 'c.png', build = 'series')
+    assert fig.save(tmp_path / 'b.pptx', build = 'series').stat().st_size
+    # A video wherever ffmpeg or OpenCV is, and a plain answer where neither is
+    with patch('shutil.which', return_value = None), patch.dict(sys.modules, {'cv2': None}):
+        with pytest.raises(RuntimeError, match = 'ffmpeg'):
+            vc.animate([fig], tmp_path / 'c.mp4', dpi = 20)
+
+
+def test_a_drag_selects_and_a_widget_gives_the_selection_and_zoom_to_python():
+    fig = _lines()
+    svg = fig.to_svg(interactive = True)
+    assert 'viscose-select' in svg and '.vc-lasso' in svg and 'shiftKey' in svg
+    anywidget = pytest.importorskip('anywidget')
+    w = fig.widget()
+    assert isinstance(w, anywidget.AnyWidget) and w.svg.count('viscose-select') == 1 and w.figure is not fig
+    assert w.axes[0]['rect'] == pytest.approx(list(w.figure.axes[0].rect)) and w.height == fig.height
+    calls = len(w.figure._calls)
+    w.view = {'i': 0, 'x': [2.0, 10.0], 'y': [0.0, 3.0], 'draft': True}
+    assert w.figure.axes[0].get_xlim() == pytest.approx((2.0, 10.0)) and w.axes[0]['x'] == pytest.approx([2.0, 10.0])
+    w.view = {'i': 0, 'x': [3.0, 9.0], 'y': [0.0, 3.0], 'draft': False}
+    assert len(w.figure._calls) == calls + 2 and fig.axes[0].get_xlim() != pytest.approx((3.0, 9.0))
+    w.view = {'reset': True, 'n': 1}
+    assert w.figure.axes[0].get_xlim() == pytest.approx(fig.axes[0].get_xlim())
+    w.selected = ['series 1']
+    assert w.selected == ['series 1']

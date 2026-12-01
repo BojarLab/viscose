@@ -15,16 +15,16 @@ import sys
 import tempfile
 import warnings
 import zlib
-from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
-from dataclasses import fields, replace
+from dataclasses import dataclass, fields, replace
 import numpy as np
 from glycorender import pdfwrite, raster
 from . import marks, text
 from .axes import Axes, LABEL_MIN, PLOT_SHARE_MARGINS
 from .palettes import (AURA, COUTURE, CVD_MIN, LC_LARGE, LC_MARK, LC_TEXT, LUMEN, POSTER, Palette, _darks, _from_oklch,
-                       _hex, _named, _oklab, _oklch, apart, apca, dark_mode, get_palette, legible, press as _press)
+                       _hex, _named, _oklab, _oklch, apart, apca, cielab, dark_mode, delta_e, get_palette, legible,
+                       press as _press)
 
 
 # Shadow offset and blur in points; a blur cannot stay vector, so the PDF and SVG carry it as an image at this
@@ -42,6 +42,85 @@ METRICS = ('euclidean', 'sqeuclidean', 'cityblock', 'chebyshev', 'cosine', 'corr
 MINPLUS_BLOCK = 1 << 16
 # Points per unit of a page's size, and of a position given in millimeters from a page's top left
 UNITS = {'in': 72.0, 'mm': 72.0 / 25.4}
+
+
+@dataclass(frozen = True)
+class Medium:
+    """Where a figure is seen, such as a journal's column, a slide, a poster, or a phone: how wide the figure is there
+    in millimeters, the size in points its tick labels take there, which sets the size of everything else as the
+    palette proportions it, and what the place asks of it, which Figure.check reads: the tallest it may be in
+    millimeters, the smallest and largest type and the thinnest line in points (0 where the place states none), the
+    resolution of its images, and whether it prints in CMYK."""
+    name: str
+    width: float
+    type: float
+    height: float = 0.0
+    min_type: float = 0.0
+    max_type: float = 0.0
+    min_line: float = 0.0
+    dpi: float = 300.0
+    cmyk: bool = False
+    description: str = ''
+
+
+# Where figures are seen, by name: journals' columns as their own guides give them, and slides, posters, and phones
+media = {}
+
+
+def register_medium(medium):
+    """Make a Medium available by its name, as a house style or a journal's own column, for for_medium, save, open,
+    compose, and check."""
+    if not isinstance(medium, Medium):
+        raise TypeError(f'register_medium takes a Medium, got {type(medium).__name__}')
+    media[medium.name] = medium
+    return medium
+
+
+def _as_medium(medium):
+    """A Medium, from itself or its name."""
+    if isinstance(medium, Medium):
+        return medium
+    if medium not in media:
+        raise ValueError(f'Unknown medium {medium!r}; vc.media has {", ".join(media)}, or pass a Medium')
+    return media[medium]
+
+
+# Journals' columns as their own artwork guides state them (read 2026-12-01), with tick labels one point above the
+# smallest type each takes, or at the size it asks for, where it names one: Nature's 89, 120 to 136, and 183 mm, 170 mm
+# tall with the legend, type 5 to 7 pt, lines 0.25 pt; Nature Communications' 88 and 180 mm, lines at least 1 pt; Cell
+# Press's 85, 114, and 174 mm, at most 200 mm tall, type 6 to 8 pt, lines 0.5 pt; Science's 57, 121, and 184 mm, type
+# about 7 pt and at least 5, lines 0.5 pt; PLOS's widest figure, 190.5 mm by 222.3 mm, type 8 to 12 pt; eLife's 100 and
+# 200 mm figures; ACS's 84.7 and 177.8 mm, 232.8 mm tall with the caption, type at least 4.5 pt, lines 0.5 pt; and
+# Elsevier's 90, 140, and 190 mm, type 7 pt and at least 6, lines at least 0.1 pt. All take RGB at 300 dpi for images.
+# Slides, posters, and phones state no rules, so their type is what reads there: on a 16:9 slide's body, 12 by 6
+# inches, from the back of a room; across a column of an A0 poster from two meters; and on a phone's 360 pixels of
+# width, at the 72 to the inch an SVG of viscose shows at
+for _name, _width, _type, _rest in (
+        ('nature-1', 89, 6, dict(height = 170, min_type = 5, max_type = 7, min_line = 0.25)),
+        ('nature-1.5', 120, 6, dict(height = 170, min_type = 5, max_type = 7, min_line = 0.25)),
+        ('nature-2', 183, 6, dict(height = 170, min_type = 5, max_type = 7, min_line = 0.25)),
+        ('ncomms-1', 88, 6, dict(min_type = 5, max_type = 7, min_line = 1.0)),
+        ('ncomms-2', 180, 6, dict(min_type = 5, max_type = 7, min_line = 1.0)),
+        ('cell-1', 85, 7, dict(height = 200, min_type = 6, max_type = 8, min_line = 0.5)),
+        ('cell-1.5', 114, 7, dict(height = 200, min_type = 6, max_type = 8, min_line = 0.5)),
+        ('cell-2', 174, 7, dict(height = 200, min_type = 6, max_type = 8, min_line = 0.5)),
+        ('science-1', 57, 7, dict(min_type = 5, min_line = 0.5)),
+        ('science-2', 121, 7, dict(min_type = 5, min_line = 0.5)),
+        ('science-3', 184, 7, dict(min_type = 5, min_line = 0.5)),
+        ('plos', 190.5, 9, dict(height = 222.3, min_type = 8, max_type = 12)),
+        ('elife', 100, 7, {}),
+        ('elife-2', 200, 7, {}),
+        ('acs-1', 84.7, 6, dict(height = 232.8, min_type = 4.5, min_line = 0.5)),
+        ('acs-2', 177.8, 6, dict(height = 232.8, min_type = 4.5, min_line = 0.5)),
+        ('elsevier-1', 90, 7, dict(min_type = 6, min_line = 0.1)),
+        ('elsevier-1.5', 140, 7, dict(min_type = 6, min_line = 0.1)),
+        ('elsevier-2', 190, 7, dict(min_type = 6, min_line = 0.1)),
+        ('slide', 304.8, 16, dict(height = 152.4, min_type = 14, dpi = 150)),
+        ('poster', 260, 24, dict(min_type = 18, dpi = 200)),
+        ('phone', 127, 11, dict(min_type = 9, dpi = 144))):
+    register_medium(Medium(_name, _width, _type, **_rest))
+
+
 # Marks whose colors carry data, which APCA's floor for what must be discernible applies to; guides, such as grid lines,
 # spans, and reference lines, recede on purpose, and translucent marks are pale on purpose
 LEVELS = ('points', 'line', 'stems', 'vsegs', 'hsegs', 'bars', 'box', 'violin')
@@ -54,6 +133,9 @@ _legibles = {}
 # than the rest of its file stays out unless asked for
 SOURCE_FORMAT, SOURCE_NAME, SOURCE_MIME, SOURCE_CHUNK = 1, 'figure-source.json', 'application/vnd.viscose+json', b'vcSc'
 SOURCE_JSON, SOURCE_FLOOR = 10000, 1 << 16
+# In a TIFF, the source is a private tag, in the range TIFF leaves to private use, and in an EPS comment lines with this
+# start, which PostScript passes over
+SOURCE_TAG, SOURCE_EPS = 65024, '%viscose-source '
 SOURCE_ABOUT = 'The calls and data that drew this figure, which viscose.open brings back as a figure'
 # An SVG in both themes: what of an op's state is its paint, the classes of what only one theme draws, and what the
 # drawing's id, which scopes its rules, and its own gradients' ids start with until its text is known
@@ -78,6 +160,7 @@ var H = T[1].map(function (h) {
   return [h[0].map(word), h[1].map(word), h[2] === null ? null : h[2].map(word), h[3], h[4]];
 });
 var names = {}, panels = {}, own = {}, lit = [], tip = null, at = null, quiet = false;
+var chosen = null, mine = null, drag = null, lasso = null, free = false;
 function add(map, k, e) { (map[k] = map[k] || []).push(e); }
 Array.prototype.forEach.call(svg.querySelectorAll('[data-h]'), function (e) {
   var i = +e.getAttribute('data-h'), h = H[i];
@@ -146,7 +229,13 @@ function leave() {
   if (at === null) return;
   at = null;
   show([]);
-  focus(null);
+  focus(chosen, mine);
+}
+function choose(keys, els) {
+  chosen = keys;
+  mine = els;
+  focus(keys, els);
+  svg.dispatchEvent(new CustomEvent('viscose-select', {detail: keys || [], bubbles: true}));
 }
 svg.addEventListener('pointerover', function (ev) {
   var e = ev.target.closest && ev.target.closest('[data-h]');
@@ -158,8 +247,129 @@ svg.addEventListener('pointerover', function (ev) {
   show(h[1], ev);
 });
 svg.addEventListener('pointermove', function (ev) { if (at !== null) place(ev); });
-svg.addEventListener('pointerleave', leave);
+svg.addEventListener('pointerleave', function () { if (!lasso) leave(); });
+function inside(path, x, y) {
+  for (var i = 0, j = path.length - 1, odd = false; i < path.length; j = i++) {
+    var a = path[i], b = path[j];
+    if ((a[1] > y) !== (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]) odd = !odd;
+  }
+  return odd;
+}
+svg.addEventListener('pointerdown', function (ev) {
+  if (ev.button !== 0 || !svg.getScreenCTM()) return;
+  drag = [[ev.clientX, ev.clientY]];
+  free = ev.shiftKey;
+});
+svg.addEventListener('pointermove', function (ev) {
+  if (!drag) return;
+  // A drag selects a box, and with Shift held a lasso, which follows the pointer
+  if (free || drag.length < 2) drag.push([ev.clientX, ev.clientY]);
+  else drag = [drag[0], [ev.clientX, drag[0][1]], [ev.clientX, ev.clientY], [drag[0][0], ev.clientY]];
+  if (!lasso && Math.hypot(ev.clientX - drag[0][0], ev.clientY - drag[0][1]) > 6) {
+    lasso = document.createElementNS(NS, 'polygon');
+    lasso.setAttribute('class', 'vc-lasso');
+    lasso.setAttribute('pointer-events', 'none');
+    svg.appendChild(lasso);
+    if (svg.setPointerCapture) svg.setPointerCapture(ev.pointerId);
+    at = null;
+    show([]);
+  }
+  if (!lasso) return;
+  var m = svg.getScreenCTM().inverse(), p = svg.createSVGPoint();
+  lasso.setAttribute('points', drag.map(function (q) {
+    p.x = q[0];
+    p.y = q[1];
+    var r = p.matrixTransform(m);
+    return r.x + ',' + r.y;
+  }).join(' '));
+  ev.preventDefault();
+});
+svg.addEventListener('pointerup', function () {
+  var path = drag;
+  drag = null;
+  if (!path) return;
+  if (!lasso) {
+    if (chosen && at === null) choose(null, null);
+    return;
+  }
+  lasso.remove();
+  lasso = null;
+  // What the lasso holds, in any panel: each element whose middle lies inside it, and not a line, a legend entry, a
+  // label, or a tick label, which stand for a whole series or category
+  var keys = [], els = [];
+  Array.prototype.forEach.call(svg.querySelectorAll('[data-h]'), function (e) {
+    var h = H[+e.getAttribute('data-h')], r = e.getBoundingClientRect();
+    if (h[3] === null || h[4] || !(r.width || r.height)) return;
+    if (!inside(path, r.left + r.width / 2, r.top + r.height / 2)) return;
+    els.push(e);
+    h[0].forEach(function (k) { if (keys.indexOf(k) < 0) keys.push(k); });
+  });
+  choose(els.length ? keys : null, els.length ? els : null);
+});
+document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape' && chosen) choose(null, null); });
 })();]]></script>
+'''
+
+# fig.widget()'s side in the browser (anywidget's ES module): the interactive SVG, re-created each time Python draws it
+# anew, as scripts set through innerHTML never run; what a box or lasso selects goes to Python as `selected`, and the
+# wheel over an axes scales its view around the pointer, in the axis's own scale (log, sqrt, or linear), which Python
+# draws in draft while the wheel turns and in full once it rests, as a window does; a double click goes back
+WIDGET_ESM = '''
+function show(el, svg) {
+  el.innerHTML = svg;
+  el.querySelectorAll('script').forEach(function (old) {
+    var s = document.createElementNS('http://www.w3.org/2000/svg', 'script');
+    s.textContent = old.textContent;
+    old.replaceWith(s);
+  });
+}
+export default {
+  render({ model, el }) {
+    var timer = null, view = null;
+    show(el, model.get('svg'));
+    model.on('change:svg', function () { show(el, model.get('svg')); });
+    el.addEventListener('viscose-select', function (ev) {
+      model.set('selected', ev.detail);
+      model.save_changes();
+    });
+    function send(v) {
+      model.set('view', v);
+      model.save_changes();
+    }
+    function spot(ev) {
+      var svg = el.querySelector('svg'), m = svg && svg.getScreenCTM();
+      if (!m) return null;
+      var p = svg.createSVGPoint();
+      p.x = ev.clientX;
+      p.y = ev.clientY;
+      p = p.matrixTransform(m.inverse());
+      var x = p.x, y = model.get('height') - p.y, found = null;
+      model.get('axes').forEach(function (a, i) {
+        var r = a.rect;
+        if (x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]) found = [i, a, x, y];
+      });
+      return found;
+    }
+    el.addEventListener('wheel', function (ev) {
+      var at = spot(ev);
+      if (!at) return;
+      ev.preventDefault();
+      var a = at[1], r = a.rect, k = Math.exp(Math.max(-1, Math.min(1, ev.deltaY * 0.002)));
+      var cur = view && view.i === at[0] ? view : {x: a.x, y: a.y};
+      var px = cur.x[0] + (at[2] - r[0]) / r[2] * (cur.x[1] - cur.x[0]);
+      var py = cur.y[0] + (at[3] - r[1]) / r[3] * (cur.y[1] - cur.y[0]);
+      view = {i: at[0], x: [px + (cur.x[0] - px) * k, px + (cur.x[1] - px) * k],
+              y: [py + (cur.y[0] - py) * k, py + (cur.y[1] - py) * k]};
+      send(Object.assign({draft: true}, view));
+      clearTimeout(timer);
+      timer = setTimeout(function () { send(Object.assign({draft: false}, view)); }, 250);
+    }, {passive: false});
+    el.addEventListener('dblclick', function () {
+      view = null;
+      send({reset: true, n: Date.now()});
+    });
+  }
+};
 '''
 
 
@@ -192,23 +402,24 @@ def _shadow_layer(ops, width, height, dpi, strength):
     """The marks, blurred and moved, as a straight-alpha RGBA array whose color over white multiplies like the
     marks', and which over a dark page shows as a glow."""
     sc = dpi / 72.0
-    img = raster.render(ops, width, height, sc, sc, None).astype(np.float32) / 255.0
-    alpha = img[..., 3]
+    img = raster.render(ops, width, height, sc, sc, None)
+    alpha = BYTES[img[..., 3]]
     radius = max(1, int(round(SHADOW_BLUR * sc)))
-    # How far the marks darken white in each channel, blurred, a channel per thread; a soft shadow is this darkening at
-    # the given strength
-    with ThreadPoolExecutor(3) as pool:
-        dark = np.stack(list(pool.map(lambda i: raster._box_blur((1.0 - img[..., i]) * alpha, radius), range(3))),
-                        axis = -1)
     dx, dy = int(round(SHADOW_DX * sc)), int(round(SHADOW_DY * sc))
-    # Moved, with whatever leaves the page gone rather than back in at the opposite edge
-    moved = np.zeros_like(dark)
-    moved[dy:, dx:] = dark[:dark.shape[0] - dy, :dark.shape[1] - dx]
-    dark = moved * strength
-    out_a = dark.max(axis = -1)
-    safe = np.where(out_a > 1e-4, out_a, 1.0)
-    rgb = np.where(out_a[..., None] > 1e-4, 1.0 - dark / safe[..., None], 1.0)
-    return np.dstack([np.clip(rgb, 0, 1), np.clip(out_a, 0, 1)])
+    # How far the marks darken white in each channel, blurred, moved, with whatever leaves the page gone rather than
+    # back in at the opposite edge, and at the given strength: a soft shadow is this darkening. A channel per thread,
+    # each a plane of its own, whose loops run along rows
+    def dark(i):
+        found = raster._box_blur((1.0 - BYTES[img[..., i]]) * alpha, radius)
+        moved = np.zeros_like(found)
+        moved[dy:, dx:] = found[:found.shape[0] - dy, :found.shape[1] - dx]
+        return moved * strength
+    with raster.workers(3) as pool:
+        planes = list(pool.map(dark, range(3)))
+    out_a = np.maximum(np.maximum(planes[0], planes[1]), planes[2])
+    seen = out_a > 1e-4
+    safe = np.where(seen, out_a, 1.0)
+    return np.dstack([np.clip(np.where(seen, 1.0 - d / safe, 1.0), 0, 1) for d in planes] + [np.clip(out_a, 0, 1)])
 
 
 def _path_data(segments):
@@ -339,17 +550,19 @@ def _hover_style(pal, dark = None, dark_when = None):
     family = ', '.join("'%s'" % f for f in dict.fromkeys(([pal.font[0]] if pal.font else []) + [
         'Century Gothic', 'CenturyGothic', 'Comfortaa'])) + ', sans-serif'
     box = lambda p, s = scope: ('{0} .vc-tip rect{{fill:{1};stroke:{2}}}{0} .vc-tip text{{fill:{3}}}'
-                                '{0} .vc-tip .vc-head{{fill:{4}}}'.format(s, p.css('paper'), p.css('faint'),
-                                                                          p.css('muted'), p.css('ink')))
+                                '{0} .vc-tip .vc-head{{fill:{4}}}{0} .vc-lasso{{fill:{4};stroke:{3}}}'
+                                .format(s, p.css('paper'), p.css('faint'), p.css('muted'), p.css('ink')))
     # A lit disc or line over marks drawn in groups, whose class sits on the element, or within it where a theme's class
     # was there first
     hit = '{0} .vc-hit.vc-on,{0} .vc-hit.vc-on *,{0} .vc-on .vc-hit'.format(scope)
     rules = ('{0} [data-h],{0} .vc-shadow{{transition:opacity .15s}}{0} .vc-off,{0}.vc-lit .vc-shadow{{opacity:{1}}}'
              '{3}{{fill-opacity:1;stroke-opacity:1}}{0} .vc-tip text{{font-family:{2}}}'
-             '{0} .vc-tip .vc-head{{font-weight:bold}}'.format(scope, HOVER_FADE, family, hit))
+             '{0} .vc-tip .vc-head{{font-weight:bold}}{0}{{user-select:none}}'
+             '{0} .vc-lasso{{fill-opacity:.06;stroke-width:1.2;stroke-dasharray:4 3;vector-effect:non-scaling-stroke}}'
+             .format(scope, HOVER_FADE, family, hit))
     night = _night(lambda s: box(dark, s), dark_when) if dark else ''
     paper = ('@media print{{{0} .vc-off,{0}.vc-lit .vc-shadow{{opacity:1}}{1}{{fill-opacity:0;stroke-opacity:0}}'
-             '{0} .vc-tip{{display:none}}}}'.format(scope, hit))
+             '{0} .vc-tip,{0} .vc-lasso{{display:none}}}}'.format(scope, hit))
     return '<style>%s%s%s%s</style>\n' % (rules, box(pal), night, paper)
 
 
@@ -457,7 +670,7 @@ def _in_font(method):
     """Layout and drawing measure and set text in the family of the figure's palette."""
     @functools.wraps(method)
     def call(self, *args, **kwargs):
-        with text.family(self.pal.font):
+        with text.family(self.pal.font, *self._type_range()):
             return method(self, *args, **kwargs)
     return call
 
@@ -630,6 +843,11 @@ def _carried(made, force, size):
     return (raw, packed), None
 
 
+def _asked(pal):
+    """The palette as asked for, of one that Figure._legible gave fixed text colors."""
+    return next((was for was, made, _ in _legibles.values() if made is pal), pal)
+
+
 class Figure:
     def __init__(self, width = 8.0, height = 8.0, palette = None, unit = 'in'):
         """A figure of the given size, in inches or with unit = 'mm' in millimeters, as a journal gives its columns
@@ -646,6 +864,11 @@ class Figure:
         # being placed again at every step (see Axes._place_glyphs); files never draw in draft
         self._draft = False
         self._texts = []
+        # How far below its region's top each composed panel's letter sits, under its holder's (see _layout), and
+        # whether the page is composed of panels, which line up and show a legend repeated among them once
+        self._drops, self._panels = {}, False
+        # How much larger the page prints than it is laid out, for a medium (see for_medium), and that medium's name
+        self._zoom, self._medium = 1.0, None
         # Every text and mark meets APCA's contrast and every color of a plot stays apart for every reader, by shades
         # adjusted where they fail, which `adjusted` lists as (was, is, why)
         self.legible, self.adjusted = True, []
@@ -663,11 +886,222 @@ class Figure:
         fig = Figure(palette = palette)
         fig._base, fig.width, fig.height = self._base, *self._base
         fig._title, fig._subtitle, fig._grid, fig._held = self._title, self._subtitle, self._grid, self._held
-        fig._texts, fig.legible = list(self._texts), self.legible
+        fig.legible, fig._panels, fig._zoom, fig._medium = self.legible, self._panels, self._zoom, self._medium
+        twins = self._replay(fig)
+        # A composed panel's texts go with its axes
+        fig._texts = [{k: [twins[id(a)] for a in v] if k == 'panel' else v for k, v in t.items()} for t in self._texts]
+        if hasattr(self, 'row_order'):
+            fig.row_order, fig.col_order = self.row_order, self.col_order
+        return fig
+
+    def _type_range(self):
+        """The largest and smallest type the page sets, in its own points, where a medium names them, else None."""
+        found = self._medium
+        return tuple(v / self._zoom if found and v else None for v in ((found.max_type, found.min_type) if found else
+                                                                       (0.0, 0.0)))
+
+    def for_medium(self, medium, height = None, unit = 'mm'):
+        """The figure for where it is seen: a journal's column, a slide, a poster, or a phone, by name (see vc.media) or
+        as a Medium. It is laid out anew at the width where its tick labels, printed at the medium's width, take the
+        medium's type size, and printed at that width, so everything keeps the palette's proportions and every label
+        fits as it does at that width: turned, thinned, wrapped, or with the page grown, as the layout decides. Its
+        height keeps the figure's proportions, up to the tallest the medium takes, or is `height` in `unit` ('mm' or
+        'in'). Its page holds that width, growing only taller, as far as the medium allows, for labels that need the
+        room. Type the figure sets itself stays within the medium's range: a larger line, such as an axis name, is set
+        at the largest the medium takes, and a smaller one, such as a color bar's tick or a subscript, at the smallest;
+        lines drawn thinner than the medium takes are drawn at its thinnest, and the texture under density bands takes
+        the medium's resolution. Drawings in labels, such as SNFG glycans, keep their own proportions. Every format
+        prints the figure at the medium's size, and check() tells whether it meets the medium."""
+        found = _as_medium(medium)
+        fig = self.in_palette(_asked(self.pal))
+        zoom = found.type / fig.pal.tick_size
+        w = found.width * UNITS['mm'] / zoom
+        if height is None:
+            h = self._base[1] * w / self._base[0]
+            h = min(h, found.height * UNITS['mm'] / zoom) if found.height else h
+        else:
+            h = height * UNITS[_unit(unit, ('in', 'mm'))] / zoom
+        fig._base, fig.width, fig.height, fig._held = (w, h), w, h, 'width'
+        fig._zoom, fig._medium = zoom, found
+        return fig
+
+    def build(self, how = 'series'):
+        """The figure revealed in steps, as figures of one page each: vc.deck(fig.build()) makes a slide of each, which
+        Morph carries into the next, vc.animate plays them, and save('talk.svg', build = ...) steps through them at a
+        click or an arrow key. how = 'series' starts from the axes alone and adds a series at a time, in the order the
+        legends name them, each with its legend entry and its direct label, all panels' series of one name at once,
+        while what no legend names, such as a threshold line or an annotation, is there from the start; 'calls' adds
+        what the plot calls drew, in their order, a run of calls of one kind on one axes at a time, such as a volcano's
+        annotations; and a list steps through highlights, each keys as Axes.highlight takes them, or None for the whole
+        figure, as ['Tumor', ['C3', 'T3'], None]. Every step lays out the whole figure, so that axes, ticks, and
+        legends hold still while the data come in."""
+        pal = _asked(self.pal)
+        if not isinstance(how, str):
+            states = []
+            for keys in how:
+                fig = self.in_palette(pal)
+                for ax in fig.axes:
+                    ax.highlight(keys)
+                states.append(fig)
+            return states
+        if how not in ('series', 'calls'):
+            raise ValueError(f"how is 'series', 'calls', or a list of highlights, got {how!r}")
+        # Each artist's step, by its axes and order
+        steps = {}
+        if how == 'series':
+            labels = {}
+            for i, ax in enumerate(self.axes):
+                for e, found in sorted(ax._members.items()):
+                    for a in found or ():
+                        steps[i, a['order']] = labels.setdefault(ax.legend_items[e][0], len(labels))
+        else:
+            drew = {a['call'] for ax in self.axes for a in ax.artists if 'call' in a}
+            runs, last = {}, None
+            for k, (ax, method, _, _) in enumerate(self._calls):
+                if k in drew:
+                    runs[k] = runs[last] if last is not None and self._calls[last][:2] == (ax, method) else (
+                        max(runs.values(), default = -1) + 1)
+                    last = k
+            for i, ax in enumerate(self.axes):
+                for a in ax.artists:
+                    if a.get('call') in runs:
+                        steps[i, a['order']] = runs[a['call']]
+        order = sorted(set(steps.values()))
+        states = []
+        for k in range(len(order) + 1):
+            fig = self.in_palette(pal)
+            for i, ax in enumerate(fig.axes):
+                ax._veil = frozenset(o for (j, o), s in steps.items() if j == i and s not in order[:k])
+            states.append(fig)
+        return states
+
+    def widget(self):
+        """The figure as a Jupyter widget (pip install 'viscose[widget]', which brings anywidget): its interactive SVG
+        (see to_svg), where a drag selects a box of points, cells, bars, or boxes, and with Shift held a lasso, and the
+        names of what it selects are the widget's `selected`, a list that Python can read or observe, as a volcano's
+        selected glycans for motif enrichment: w = fig.widget(); w.observe(lambda c: print(c['new']), 'selected'). The
+        wheel over an axes zooms it around the pointer, which Python draws anew, in draft while the wheel turns and in
+        full once it rests, and a double click goes back. The widget draws its own copy of the figure, which zooming
+        changes and which is `w.figure`, as a file saved from it shows the view as zoomed."""
+        try:
+            import anywidget
+            import traitlets
+        except ImportError:
+            raise ImportError("fig.widget() needs anywidget: pip install 'viscose[widget]'") from None
+        fig = self.in_palette(_asked(self.pal))
+        base, home = len(fig._calls), [(tuple(ax.get_xlim()), tuple(ax.get_ylim())) for ax in fig.axes]
+        class Widget(anywidget.AnyWidget):
+            _esm = WIDGET_ESM
+            svg = traitlets.Unicode().tag(sync = True)
+            height = traitlets.Float().tag(sync = True)
+            axes = traitlets.List().tag(sync = True)
+            view = traitlets.Dict().tag(sync = True)
+            selected = traitlets.List().tag(sync = True)
+        w = Widget()
+        w.figure = fig
+        def draw(draft = False):
+            fig._draft = draft
+            try:
+                svg = fig.to_svg(interactive = True)
+            finally:
+                fig._draft = False
+            # Each axes' plot area in page points and its limits in its own scale, which the wheel zooms in
+            w.axes = [dict(rect = [float(v) for v in ax.rect],
+                           x = [float(v) for v in ax._xwarp[0](np.asarray(ax.xlim, float))],
+                           y = [float(v) for v in ax._ywarp[0](np.asarray(ax.ylim, float))]) for ax in fig.axes]
+            w.height, w.svg = fig.height, svg
+        def zoom(change):
+            v = change['new']
+            # One view at a time in the figure's calls, so that a file saved from it records only the last
+            del fig._calls[base:]
+            for ax, (x, y) in zip(fig.axes, home):
+                if v.get('reset') or ax is not fig.axes[v['i']]:
+                    ax.set_xlim(*x)
+                    ax.set_ylim(*y)
+            if not v.get('reset'):
+                ax = fig.axes[v['i']]
+                ax.set_xlim(*(float(u) for u in ax._xwarp[1](np.asarray(v['x'], float))))
+                ax.set_ylim(*(float(u) for u in ax._ywarp[1](np.asarray(v['y'], float))))
+            draw(v.get('draft', False))
+        w.observe(zoom, 'view')
+        draw()
+        return w
+
+    def check(self, medium = None):
+        """Whether the figure meets where it is seen, as a journal's production checks it: its type against the
+        smallest and largest the medium takes (panel letters apart, as journals set them larger), its lines against
+        the thinnest, its images against the medium's resolution, its
+        height against the tallest it may be, and for a medium in CMYK, the colors its press cannot print as they are.
+        A figure made for a medium (see for_medium) is checked as it is, and any other as it would be laid out for
+        `medium`. Gives what falls short, one sentence per kind of thing, smallest first; an empty list means the
+        figure meets the medium."""
+        if medium is None and self._medium is None:
+            raise ValueError("check needs a medium, such as 'nature-1' (see vc.media), or a figure from for_medium")
+        found = self._medium if medium is None else _as_medium(medium)
+        fig = self if medium is None or found == self._medium else self.for_medium(found)
+        ops, z, page = fig._shapes(), fig._zoom, fig.pal.color('paper')
+        scale = lambda m: math.sqrt(abs(m[0] * m[3] - m[1] * m[2])) * z
+        # What a text or a line belongs to, by the name its shape takes in PowerPoint
+        roles = (('x label', 'x tick labels'), ('y label', 'y tick labels'), ('legend', 'the legend'),
+                 ('color bar', 'the color bar'), ('x name', 'the x axis name'), ('y name', 'the y axis name'),
+                 ('title', 'titles'), ('subtitle', 'subtitles'), ('panel', 'panel letters'), ('spine', 'axis lines'),
+                 ('tick', 'ticks'), ('grid', 'grid lines'))
+        role = lambda op, other: ('drawings in labels' if op.get('glyph') else next(
+            (said for key, said in roles if (op.get('name') or '').startswith(key)), other))
+        small, big, thin, coarse = {}, {}, {}, {}
+        for op in ops:
+            if op['kind'] == 'text':
+                size = op['size'] * scale(op['ctm'])
+                said = op['line'][3] if op.get('line') else op['text']
+                key = role(op, 'text in the plots')
+                if size < found.min_type - 1e-6 and size < small.get(key, (math.inf, ))[0]:
+                    small[key] = (size, op.get('glyph') or said)
+                # Panel letters stand apart from the type limit, as journals set them larger
+                if (found.max_type and size > found.max_type + 1e-6 and key != 'panel letters' and
+                        size > big.get(key, (0.0, ))[0]):
+                    big[key] = (size, said)
+            elif op['kind'] == 'path' and op['stroke'] and op['stroke_alpha'] > 0 and (
+                    tuple(op['stroke_rgb']) != page):
+                width = op['line_width'] * scale(op['ctm'])
+                key = role(op, 'leaders and hairlines' if op.get('scope', ('', ''))[1] == 'text' else 'lines of marks')
+                if width < found.min_line - 1e-6 and width < thin.get(key, (math.inf, ))[0]:
+                    thin[key] = (width, op.get('glyph'))
+            elif op['kind'] == 'image' and (op.get('grain') or op.get('raster')):
+                dpi = op['w'] / (math.hypot(op['ctm'][0], op['ctm'][1]) * z / 72.0)
+                key = 'the texture under density bands' if op.get('grain') else 'points drawn as an image'
+                if dpi < found.dpi - 0.5:
+                    coarse[key] = min(dpi, coarse.get(key, math.inf))
+        short = [(size, f'Type under {found.min_type:g} pt: {key} at {size:.1f} pt, such as {said!r}')
+                 for key, (size, said) in small.items()]
+        short += [(-size, f'Type over {found.max_type:g} pt: {key} at {size:.1f} pt, such as {said!r}')
+                  for key, (size, said) in big.items()]
+        short += [(width, f'Lines under {found.min_line:g} pt: {key} at {width:.2f} pt' + (
+            f', such as {said!r}' if said else '')) for key, (width, said) in thin.items()]
+        short += [(dpi, f'Images under {found.dpi:g} dpi: {key} at {dpi:.0f} dpi') for key, dpi in coarse.items()]
+        tall = fig.height * z / UNITS['mm']
+        if found.height and tall > found.height + 0.05:
+            short.append((0.0, f'Height {tall:.0f} mm, over the {found.height:g} mm that {found.name} takes'))
+        if found.cmyk:
+            # Each color the page shows once, as printed on the default press against the screen
+            shown = {tuple(op[k]) for op in ops for k, on in (('fill_rgb', 'fill'), ('stroke_rgb', 'stroke'))
+                     if op.get(on) and op.get(k) is not None and not op.get('glyph')}
+            shown = np.array(sorted(shown))
+            far = delta_e(cielab(shown), cielab(_press(True).printed(shown))) if len(shown) else np.zeros(0)
+            off = [(d, _css(c)) for d, c in sorted(zip(far, shown), key = lambda p: -p[0]) if d > 2.0]
+            if off:
+                short.append((0.0, f'Colors that print over 2 CIEDE2000 from the screen in CMYK: {len(off)}, the '
+                                   f'farthest {off[0][1]} at {off[0][0]:.1f}'))
+        return [said for _, said in sorted(short, key = lambda p: p[0])]
+
+    def _replay(self, fig, place = None):
+        """This figure's axes made again on `fig`, in its palette, by running the plot calls that made them, each in
+        the grid cell and span that `place` gives for the axes it copies (by default the same); gives the new axes by
+        the id of those they copy."""
         twins, cats = {id(ax): Axes(fig, fig.pal) for ax in self.axes}, {}
         for ax in self.axes:
             twin = twins[id(ax)]
-            twin._cell, twin._span, twin._fixed, twin._outer = ax._cell, ax._span, ax._fixed, dict(ax._outer)
+            twin._cell, twin._span = place(ax) if place else (ax._cell, ax._span)
+            twin._fixed, twin._outer = ax._fixed, dict(ax._outer)
             twin._share = {axis: [twins[id(other)] for other in group] for axis, group in ax._share.items()}
             # Categories shared as the axes share them, to fill again as the calls run
             twin._cats = {axis: cats.setdefault(id(found), {}) for axis, found in ax._cats.items()}
@@ -676,7 +1110,7 @@ class Figure:
         swap = lambda v: twins[id(v)] if isinstance(v, Axes) else v
         # A color the caller took from this palette, such as fig.pal.groups(3, 2), is that shade of the other one, as
         # it would have been had the figure been drawn there; the page's color stays, as white text means white
-        was = next((asked for asked, made, _ in _legibles.values() if made is self.pal), self.pal)
+        was = _asked(self.pal)
         own = {was.color(n): n for n in ('ink', 'muted', 'faint', *(h + str(i) for h in 'ba' for i in range(4)))}
         def shade(v):
             if not (isinstance(v, str) and v.startswith('#') or isinstance(v, tuple) and len(v) in (3, 4)):
@@ -696,9 +1130,7 @@ class Figure:
             return swap(v)
         for ax, name, args, kwargs in self._calls:
             getattr(twins[id(ax)], name)(*map(swap, args), **{k: tinted(k, v) for k, v in kwargs.items()})
-        if hasattr(self, 'row_order'):
-            fig.row_order, fig.col_order = self.row_order, self.col_order
-        return fig
+        return twins
 
     def _source(self):
         """The calls and data that drew the figure, as JSON followed by the bytes of large arrays, and all of that
@@ -717,7 +1149,7 @@ class Figure:
                 args, kwargs = ((data, *args[1:]), kwargs) if 'data' not in kwargs else (args, {**kwargs, 'data': data})
             calls.append([ctx['axes'][id(ax)], name, enc(list(args)), enc(kwargs)])
         # The palette as asked for, before Figure._legible fixed its text colors, which it does again on reopening
-        pal = next((was for was, made, _ in _legibles.values() if made is self.pal), self.pal)
+        pal = _asked(self.pal)
         shipped = {p.name: p for p in (LUMEN, COUTURE, POSTER, AURA)}
         base = shipped.get(pal.name[:-5]) if pal.name.endswith('-dark') else None
         palette = (pal.name if shipped.get(pal.name) == pal else {'dark': base.name, 'paper': pal.paper} if base and
@@ -734,6 +1166,10 @@ class Figure:
                            'grid': enc(self._grid), 'held': self._held, 'texts': enc(self._texts),
                            'legible': bool(self.legible)},
                 'axes': axes, 'calls': calls}
+        if self._panels:
+            head['figure']['panels'] = True
+        if self._medium:
+            head['figure']['medium'] = [{f.name: getattr(self._medium, f.name) for f in fields(Medium)}, self._zoom]
         if hasattr(self, 'row_order'):
             head['figure']['order'] = enc([list(map(int, self.row_order)), list(map(int, self.col_order))])
         head['arrays'] = ctx['arrays']
@@ -809,9 +1245,32 @@ class Figure:
         """Fit each axes into its grid cell, leaving exactly the room its labels need."""
         # Brackets stretch an axis shared by several, so all start over before any sets its limits
         for ax in self.axes:
-            ax._lift = 1.0
+            ax._lift, ax._lead, ax._merged = 1.0, 0.0, False
+        # A composed panel's letter and heading take their room over the plots in the panel's top row, under those of
+        # a panel holding it, which go first and lie higher by what they take (`_drops`)
+        pal, self._drops = self.pal, {}
+        for t in sorted((t for t in self._texts if t.get('lead')), key = lambda t: -len(t['panel'])):
+            top = min(a._cell[0] for a in t['panel'])
+            tops = [a for a in t['panel'] if a._cell[0] == top]
+            size = t['size'] or pal.label_size + 3.0
+            self._drops[id(t)] = max(a._lead for a in tops)
+            for a in tops:
+                a._lead = self._drops[id(t)] + text.CAP_HEIGHT * size + 0.3 * pal.label_size + 6.0 * pal.spacing
         for ax in self.axes:
             ax._limits()
+        # A composed page shows a legend once: a legend whose every entry, label and swatch alike, a later one in
+        # reading order shows too gives way to it, so the legend kept stands right of or below the panels it serves,
+        # and one that adds entries stays
+        if self._panels:
+            shown = set()
+            key = lambda e: (e[0], tuple(round(float(v), 3) for v in e[1]), e[2], repr(e[3]), round(float(e[4]), 3))
+            for ax in sorted(self.axes, key = lambda a: a._cell, reverse = True):
+                if ax._legend_keep and ax._legend_loc:
+                    every = {key(e) for e in ax.legend_items if e[2] != 'header'}
+                    if every and every <= shown:
+                        ax._merged, ax._legend_keep, ax._legend_loc = True, [], None
+                    else:
+                        shown |= {key(ax.legend_items[i]) for i in ax._legend_keep if ax.legend_items[i][2] != 'header'}
         # A first pass places the axes so that labels can be fitted to them, and later ones place them around the
         # result, with the y limits that the brackets need in their height
         for _ in range(5):
@@ -951,12 +1410,29 @@ class Figure:
             pal = self.pal
             self.width = max(self.width, 32.0 + pad + max(text.width(self._title, pal.title_size, pal.title_bold),
                                                           text.width(self._subtitle, pal.subtitle_size)))
+        # Each axes' margins; on a composed page, plots whose cells start at one column or row, or end at one row,
+        # take the widest of their margins there, so that their left edges, tops, and bottoms line up while every
+        # cell keeps its size. Right edges stay free, as a legend or color bar there would push the plots beside
+        # it aside
+        margins = {id(ax): ax._margins() for ax in self.axes}
+        celled = [ax for ax in self.axes if ax._fixed is None]
+        if self._panels and self._grid is not None:
+            edges = {}
+            for ax in celled:
+                l, r, b, t = margins[id(ax)]
+                (row, col), (rs, cs) = ax._cell, ax._span
+                for key, v in ((('l', col), l), (('b', row + rs - 1), b), (('t', row), t)):
+                    edges[key] = max(edges.get(key, v), v)
+            for ax in celled:
+                (row, col), (rs, cs) = ax._cell, ax._span
+                margins[id(ax)] = (edges['l', col], margins[id(ax)][1], edges['b', row + rs - 1], edges['t', row])
         if self._grid is not None:
             nrows, ncols, wr, hr = self._grid
             extra = np.zeros((ncols, 2))
             for ax in self.axes:
-                if ax._fixed is None and not self._held:
-                    l, r, b, t = ax._margins()
+                # A page held to its width, as a medium's column is, grows only taller, as far as the medium allows
+                if ax._fixed is None and self._held is not True:
+                    l, r, b, t = margins[id(ax)]
                     (row, col), (rs, cs) = ax._cell, ax._span
                     # What overhangs on the left goes into the first column of the axes, and on the right its last
                     extra[col, 0], extra[col + cs - 1, 1] = (max(extra[col, 0], ax._over[0]),
@@ -968,17 +1444,20 @@ class Figure:
                     name_w, name_h = ax._axis_name_widths(LABEL_MIN)
                     grow_w = max(grow_w, (name_w + l + r) / share_w + 2 * pad + gap * (ncols - 1))
                     grow_h = max(grow_h, (name_h + b + t) / share_h + pad + head + gap * (nrows - 1))
-                    self.width = min(max(self.width, grow_w), self._base[0] * 3)
-                    self.height = min(max(self.height, grow_h), self._base[1] * 3)
+                    tall = (self._medium.height * UNITS['mm'] / self._zoom if self._medium and self._medium.height else
+                            self._base[1] * 3)
+                    if not self._held:
+                        self.width = min(max(self.width, grow_w), self._base[0] * 3)
+                    self.height = max(self.height, min(grow_h, tall))
                     # Labels that must all show get the room they need, however much that is, and glyphs as much as
                     # the page may grow, before any is left out
                     glyphs = [bool(ax._tick_opts[axis].get('glyphs')) for axis in 'xy']
-                    if ax.xrot and (ax.show_all[0] or glyphs[0]):
+                    if ax.xrot and (ax.show_all[0] or glyphs[0]) and not self._held:
                         need = (ax._tick_need('x') + l + r) / share_w + 2 * pad + gap * (ncols - 1)
                         self.width = max(self.width, need if ax.show_all[0] else min(need, self._base[0] * 3))
                     if ax.show_all[1] or glyphs[1]:
                         need = (ax._tick_need('y') + b + t) / share_h + pad + head + gap * (nrows - 1)
-                        self.height = max(self.height, need if ax.show_all[1] else min(need, self._base[1] * 3))
+                        self.height = max(self.height, need if ax.show_all[1] else min(need, tall))
             total_w = self.width - 2 * pad - gap * (ncols - 1)
             total_h = self.height - pad - head - gap * (nrows - 1)
             cw, ch = np.asarray(wr, float) / sum(wr) * total_w, np.asarray(hr, float) / sum(hr) * total_h
@@ -989,16 +1468,21 @@ class Figure:
                 sides, levels = np.zeros((ncols, 2)), np.zeros((nrows, 2))
                 for ax in self.axes:
                     if ax._fixed is None:
-                        l, r, b, t = ax._margins()
-                        (row, col) = ax._cell
-                        sides[col], levels[row] = np.maximum(sides[col], (l, r)), np.maximum(levels[row], (b, t))
+                        l, r, b, t = margins[id(ax)]
+                        # An axes spanning cells meets the left of its first column and the right of its last, the
+                        # bottom of its last row and the top of its first
+                        (row, col), (rs, cs) = ax._cell, ax._span
+                        sides[col, 0], sides[col + cs - 1, 1] = max(sides[col, 0], l), max(sides[col + cs - 1, 1], r)
+                        end = row + rs - 1
+                        levels[end, 0], levels[row, 1] = max(levels[end, 0], b), max(levels[row, 1], t)
                 cw = np.asarray(wr, float) / sum(wr) * (total_w - sides.sum()) + sides.sum(axis = 1)
                 ch = np.asarray(hr, float) / sum(hr) * (total_h - levels.sum()) + levels.sum(axis = 1)
             self.width += extra.sum()
         for ax in self.axes:
-            l, r, b, t = ax._margins()
+            l, r, b, t = margins[id(ax)]
             if self._grid is not None and aligned and ax._fixed is None:
-                (l, r), (b, t) = sides[ax._cell[1]], levels[ax._cell[0]]
+                (row, col), (rs, cs) = ax._cell, ax._span
+                l, r, b, t = sides[col, 0], sides[col + cs - 1, 1], levels[row + rs - 1, 0], levels[row, 1]
             if ax._fixed is not None:
                 fx, fy, fw, fh, unit = ax._fixed
                 mm = UNITS['mm']
@@ -1050,6 +1534,8 @@ class Figure:
         c.hover = hover
         c.shadow = shadow
         pal = self.pal
+        # Lines no thinner than a medium takes, in the page's own points (see marks._style)
+        c.thinnest, c.paper = (self._medium.min_line / self._zoom if self._medium else 0.0), pal.color('paper')
         for i, ax in enumerate(self.axes):
             n = len(c.ops)
             ax._draw_axes(c, True)
@@ -1080,8 +1566,34 @@ class Figure:
             ax._draw_text(c)
             marks.tag(c, n, scope = ('a%d' % i, 'text'))
         for t in self._texts:
-            x, y = ((t['x'] * UNITS['mm'], self.height - t['y'] * UNITS['mm']) if t['unit'] == 'mm' else
-                    (t['x'] * self.width, t['y'] * self.height))
+            # A composed panel's texts are placed on its own region, the cells its axes take, as on a page of its own
+            x0, y0, x1, y1 = (0.0, 0.0, self.width, self.height) if 'panel' not in t else (
+                min(a._room[0] for a in t['panel']), min(a._room[1] for a in t['panel']),
+                max(a._room[0] + a._room[2] for a in t['panel']), max(a._room[1] + a._room[3] for a in t['panel']))
+            x, y = ((x0 + t['x'] * UNITS['mm'], y1 - t['y'] * UNITS['mm']) if t['unit'] == 'mm' else
+                    (x0 + t['x'] * (x1 - x0), y0 + t['y'] * (y1 - y0)))
+            if t.get('lead'):
+                y -= self._drops.get(id(t), 0.0)
+                n = len(c.ops)
+                size = t['size'] or pal.label_size + 3.0
+                if t['s']:
+                    # Panel letters stand apart from a medium's largest type, as journals set them larger
+                    with text.family(pal.font):
+                        text.draw(c, x, y, t['s'], size, pal.color(pal.title_color or pal.ink), True, va = 'top')
+                        x += text.width(t['s'], size, True) + 0.45 * size
+                # The source figure's title as the heading, on the letter's baseline, and its subtitle after it
+                head = text.spaced(pal, t['title'])
+                text.draw(c, x, y - text.CAP_HEIGHT * size, head, pal.label_size, pal.color(pal.label_color or pal.ink),
+                          pal.label_bold, tracking = 0.9 if pal.caps else 0.0)
+                if t['subtitle']:
+                    caps = pal.extra.get('subtitle_caps')
+                    text.draw(c, x + (text.width(head, pal.label_size, pal.label_bold, tracking = 0.9 if pal.caps else
+                                                 0.0) + 0.6 * pal.label_size if head else 0.0),
+                              y - text.CAP_HEIGHT * size, t['subtitle'].upper() if caps else t['subtitle'],
+                              pal.label_size, pal.color(pal.subtitle_color or pal.muted), False,
+                              tracking = 0.9 if caps else 0.0)
+                marks.tag(c, n, name = 'panel ' + (t['s'] or t['title']))
+                continue
             if t['title'] is None:
                 text.draw(c, x, y, t['s'], t['size'] or pal.label_size, pal.color(t['color']),
                           pal.text_bold if t['bold'] is None else t['bold'], t['ha'], t['va'], t['rotation'],
@@ -1153,7 +1665,7 @@ class Figure:
         def premultiply(job):
             k, r0 = job
             out[k, r0 - y0:r0 - y0 + step] *= out[3, r0 - y0:r0 - y0 + step]
-        with ThreadPoolExecutor(12) as pool:
+        with raster.workers(12) as pool:
             list(pool.map(plane, [(k, r0) for k in range(4) for r0 in range(y0, y1, step)]))
             list(pool.map(premultiply, [(k, r0) for k in range(3) for r0 in range(y0, y1, step)]))
         return y0, x0, out
@@ -1162,7 +1674,7 @@ class Figure:
         """The page's pixels at `dpi`, with its soft shadow computed on a thread beside the drawing and laid under it;
         they share nothing once laid out, and numpy releases the GIL for most of its work."""
         self._layout()
-        with ThreadPoolExecutor(1) as pool:
+        with raster.workers(1) as pool:
             shadow = pool.submit(self._shadow_under, dpi)
             c = self._canvas(stamp_dpi = dpi, layout = False)
             return raster.render(c.ops, self.width, self.height, dpi / 72.0, dpi / 72.0, self.pal.color(background),
@@ -1171,7 +1683,7 @@ class Figure:
     def to_png(self, dpi = 300.0, background = 'paper', press = None):
         """PNG bytes; background is any color, by default the palette's page, and None keeps the page transparent.
         With a `press` (see to_pdf), a soft proof: the page as that press prints it, with its paper as white."""
-        page = self._raster(dpi, background)
+        page = self._raster(dpi * self._zoom, background)
         if press:
             # Each color once, as a page holds few beside its many pixels
             flat = page[..., :3].reshape(-1, 3)
@@ -1186,7 +1698,7 @@ class Figure:
         """The page as an array of shape (rows, columns, 4) of 8-bit RGBA, first row at the top, for showing it in a
         window without encoding a PNG; background is any color, by default the palette's page, and None keeps the page
         transparent."""
-        page = self._raster(dpi, background)
+        page = self._raster(dpi * self._zoom, background)
         return page if page.shape[2] == 4 else np.dstack([page, np.full(page.shape[:2], 255, np.uint8)])
 
     def display_list(self, layout = True):
@@ -1217,26 +1729,73 @@ class Figure:
         gives up only the chroma it must, rather than whatever a print shop's conversion would make of it."""
         return self._pdf(press)[0]
 
-    def _pdf(self, press = None, made = None, force = False):
-        """PDF bytes as to_pdf makes them, carrying the source that the future `made` gives, if it comes (see
-        _carried), as an attachment, and why it stays out if it does."""
-        target = BytesIO()
+    def _page(self, press = None, marker_forms = False):
+        """The page as print takes it, PDF and EPS alike: the palette's soft shadow under everything, the page's own
+        color under that where it is not white, as such a page is white unless something covers it, every op's
+        transform, its clips' too, scaled by a medium's zoom, which scales lines, gradients, and stored markers with
+        it, and with a `press` every color through its separations."""
         op = self._shadow_op(SHADOW_DPI)
-        c = self._canvas(marker_forms = True)
-        c.target = target
+        c = self._canvas(marker_forms = marker_forms)
         if press:
-            ink = _press(press)
-            c.cmyk = ink.separate
-            c.pdfx = dict(profile = ink.icc(), condition = ink.condition, info = ink.info, registry = ink.registry,
-                          title = ''.join(t for t, _, _ in text.runs(self._title.split('\n')[0])) or 'Figure',
-                          creator = 'viscose')
+            c.cmyk = _press(press).separate
         if op is not None:
             c.ops.insert(0, op)
-        # A PDF's page is white unless something covers it
         if self.pal.color('paper') != (1.0, 1.0, 1.0):
             marks.polygon(c, [0.0, self.width, self.width, 0.0], [0.0, 0.0, self.height, self.height],
                           self.pal.color('paper'))
             c.ops.insert(0, c.ops.pop())
+        if self._zoom != 1.0:
+            z = self._zoom
+            big = lambda m: tuple(v * z for v in m)
+            c.ops = [dict(op, ctm = big(op['ctm']), clip = op.get('clip') and tuple((box, big(m)) for box, m in
+                                                                                    op['clip'])) for op in c.ops]
+            c.width, c.height = self.width * z, self.height * z
+        return c
+
+    def _name(self):
+        """The figure's title as one line of plain text, as a file's metadata names it, or 'Figure'."""
+        return ''.join(t for t, _, _ in text.runs(self._title.split('\n')[0])) or 'Figure'
+
+    def to_eps(self, dpi = 300.0, press = None):
+        """Encapsulated PostScript bytes (EPSF-3.0), for a journal or an editor that asks for EPS: marks, gradients,
+        and lines as vector, and text as text in the palette's font, embedded. PostScript has no transparency, so a
+        region where anything is translucent, such as a soft shadow, Lumen's glow, or a band of a density field, is
+        drawn with everything under it as one image at `dpi` on the printed page, exactly as the PNG draws it, and
+        everything above it stays vector. With a `press` (see to_pdf), every color is that press's CMYK."""
+        return self._page(press, True).to_eps(dpi, self._name(), 'viscose')
+
+    def to_tiff(self, dpi = 300.0, background = 'paper', press = None, compression = 'lzw'):
+        """TIFF bytes at `dpi`, as journals take raster figures: LZW-compressed by default, which every reader takes,
+        or compression = 'deflate', faster and smaller, or 'none'. `background` is as for to_png, and None keeps the
+        page transparent; with a `press` (see to_pdf), the pixels are that press's CMYK, with its ICC profile."""
+        return self._tiff(dpi, background, press, compression)
+
+    def _tiff(self, dpi, background, press, compression, extra = ()):
+        """TIFF bytes as to_tiff makes them, with `extra` private tags, such as the figure's source."""
+        page = self._raster(dpi * self._zoom, background)
+        if not press:
+            return raster.encode_tiff(page, (dpi, dpi), compression, extra = extra)
+        if background is None:
+            raise ValueError('A TIFF in CMYK is printed on paper, so it needs a background')
+        ink = _press(press)
+        # Each color once, as a page holds few beside its many pixels
+        flat = page[..., :3].reshape(-1, 3)
+        found, back = np.unique(flat[:, 0].astype(np.int32) << 16 | flat[:, 1].astype(np.int32) << 8 | flat[:, 2],
+                                return_inverse = True)
+        cmyk = ink.separate(np.stack([found >> 16, found >> 8 & 255, found & 255], 1) / 255.0)
+        page = (np.clip(cmyk, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)[back.ravel()].reshape(page.shape[:2] + (4,))
+        return raster.encode_tiff(page, (dpi, dpi), compression, cmyk = True, icc = ink.icc(), extra = extra)
+
+    def _pdf(self, press = None, made = None, force = False):
+        """PDF bytes as to_pdf makes them, carrying the source that the future `made` gives, if it comes (see
+        _carried), as an attachment, and why it stays out if it does."""
+        target = BytesIO()
+        c = self._page(press, True)
+        c.target = target
+        if press:
+            ink = _press(press)
+            c.pdfx = dict(profile = ink.icc(), condition = ink.condition, info = ink.info, registry = ink.registry,
+                          title = self._name(), creator = 'viscose')
         # The file without its source, written only when a large source has to be weighed against it
         bare = []
         def size():
@@ -1287,24 +1846,63 @@ class Figure:
             fig._stickers = True
         return pair
 
-    def to_svg(self, themes = False, interactive = False, dark_when = None):
-        """SVG text on the palette's page, with text as outlines and images embedded. themes = True writes the figure
-        in its palette and that palette's dark version (Palette.dark) at once, as one drawing whose colors follow the
+    def to_svg(self, themes = False, interactive = False, dark_when = None, responsive = None):
+        """SVG text on the palette's page, with text as outlines and images embedded. themes = True writes the figure in
+        its palette and that palette's dark version (Palette.dark) at once, as one drawing whose colors follow the
         reader's light or dark mode through CSS, on a website, on GitHub, or in docs alike; a color for `themes` is the
         dark page's, such as the site's own dark background. Whatever reads no CSS, as most editors, sees the light
         page. A page with a theme switch of its own names its dark state in `dark_when`, a CSS selector such as
         'body.quarto-dark' (several separated by commas), and the figure inline in it then follows that switch instead
         of the reader's system. interactive = True adds a few lines of script and style, with no library: the pointer
         over a point, bar, box, cell, or line shows what it is and its values, and lights up everything of the same
-        names in every panel, a sample by its `names` across a PCA, a heatmap's column, and its points over boxes
-        alike, a series or a category by its label, and so in every other interactive figure on the same page, while
-        the rest of each panel that holds one fades. It works where the SVG runs as a document or inline in a page,
-        not as an <img>, and the page in print, in an editor, or in an <img> is the figure as drawn."""
+        names in every panel, a sample by its `names` across a PCA, a heatmap's column, and its points over boxes alike,
+        a series or a category by its label, and so in every other interactive figure on the same page, while the rest
+        of each panel that holds one fades. It works where the SVG runs as a document or inline in a page, not as an
+        <img>, and the page in print, in an editor, or in an <img> is the figure as drawn. `responsive` names one or
+        more media for smaller or larger screens, such as 'phone' (see vc.media): the SVG then holds the figure laid out
+        for each on a page of the same proportions, and the width it is shown at picks the one whose printed width lies
+        nearest, as an <img> on a website or on GitHub, while inline in a page the page's own width does; what reads no
+        CSS sees the figure as drawn."""
         if dark_when is not None and not themes:
             raise ValueError('dark_when names when the dark theme of an SVG in both themes shows, so it needs '
                              'themes = True')
         if dark_when is not None and re.search(r'[{}<&;@]', dark_when):
             raise ValueError(f'dark_when has to be a CSS selector, such as body.quarto-dark, got {dark_when!r}')
+        if responsive:
+            # The page as drawn, and for each medium the figure laid out for it on a page of the same proportions,
+            # held to it, so each fills the drawing's box; each shows where the width the drawing is shown at lies
+            # nearer its own printed width than any other's
+            pages = [(self.to_svg(themes, interactive, dark_when), self.width * self._zoom)]
+            for found in [responsive] if isinstance(responsive, (str, Medium)) else responsive:
+                fig = self.for_medium(found)
+                fig._base, fig._held = (fig._base[0], fig._base[0] * self.height / self.width), True
+                pages.append((fig.to_svg(themes, interactive, dark_when), fig._base[0] * fig._zoom))
+            order = sorted(range(len(pages)), key = lambda i: pages[i][1])
+            cuts = [(pages[i][1] + pages[j][1]) / 2 for i, j in zip(order, order[1:])]
+            rules, nested = [], []
+            for rank, i in enumerate(order):
+                within = ['(min-width:%.2fpx)' % (cuts[rank - 1] + 0.01)] if rank else []
+                within += ['(max-width:%.2fpx)' % cuts[rank]] if rank < len(cuts) else []
+                if i and within:
+                    rules.append('@media %s{#%s>.vcr%d{display:inline}#%s>.vcr0{display:none}}' % (
+                        ' and '.join(within), THEME_PREFIX, i, THEME_PREFIX))
+            for i, (doc, _) in enumerate(pages):
+                doc = doc[doc.index('<svg'):]
+                # A layout's ids are its own, as each layout defines its clips, gradients, and scope
+                ids = sorted(set(re.findall(r'\bid="([^"]+)"', doc)), key = len, reverse = True) if i else []
+                if ids:
+                    named = '|'.join(map(re.escape, ids))
+                    doc = re.sub(r'#(%s)\b' % named, r'#vcr%d\g<1>' % i, re.sub(r'\bid="(%s)"' % named,
+                                                                                r'id="vcr%d\g<1>"' % i, doc))
+                end = doc.index('>')
+                head = re.sub(r' width="[^"]*" height="[^"]*"', ' width="100%" height="100%"', doc[:end], count = 1)
+                nested.append(head + ' class="vcr%d"%s' % (i, ' display="none"' if i else '') + doc[end:])
+            size = tuple(pdfwrite._fmt(v) for v in (self.width * self._zoom, self.height * self._zoom, self.width,
+                                                    self.height))
+            svg = ('<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" id="%s" '
+                   'width="%s" height="%s" viewBox="0 0 %s %s">\n<metadata>viscose</metadata>\n<style>%s</style>\n'
+                   % ((THEME_PREFIX, ) + size + (''.join(rules), )) + ''.join(nested) + '</svg>\n')
+            return svg.replace(THEME_PREFIX, 'vr%08x' % zlib.crc32(svg.encode()))
         figure = self
         if themes:
             figure, dark = self._themes(themes)
@@ -1346,35 +1944,63 @@ class Figure:
             rows = rows.replace('<', '\\u003c').replace('>', '\\u003e').replace('&', '\\u0026')
             end = svg.rindex('</svg>')
             svg = svg[:end] + HOVER_SCRIPT.replace('__TABLE__', rows) + svg[end:]
-        if not themes and not table:
-            return svg
-        if themes and theme.grads:
-            # The dark theme's own gradients, beside the light one's, which svgout.emit wrote
-            svg = (svg.replace('</defs>', theme.defs() + '</defs>', 1) if '</defs>' in svg else
-                   svg.replace('<rect ', '<defs>%s</defs>\n<rect ' % theme.defs(), 1))
-        svg = svg.replace('<svg ', '<svg id="%s" ' % THEME_PREFIX, 1)
-        return svg.replace(THEME_PREFIX, 'vc%08x' % zlib.crc32(svg.encode()))
+        if themes or table:
+            if themes and theme.grads:
+                # The dark theme's own gradients, beside the light one's, which svgout.emit wrote
+                svg = (svg.replace('</defs>', theme.defs() + '</defs>', 1) if '</defs>' in svg else
+                       svg.replace('<rect ', '<defs>%s</defs>\n<rect ' % theme.defs(), 1))
+            svg = svg.replace('<svg ', '<svg id="%s" ' % THEME_PREFIX, 1)
+            svg = svg.replace(THEME_PREFIX, 'vc%08x' % zlib.crc32(svg.encode()))
+        # A page for a medium shows larger or smaller than it is laid out, through its size against its viewBox, so its
+        # drawing keeps the page points that glycowork reads
+        if self._zoom != 1.0:
+            end = svg.index('>', svg.index('<svg'))
+            size = lambda z: ' width="%s" height="%s"' % tuple(pdfwrite._fmt(v * z) for v in (self.width, self.height))
+            svg = svg[:end].replace(size(1.0), size(self._zoom), 1) + svg[end:]
+        return svg
 
-    def save(self, path, dpi = 300.0, background = 'paper', press = None, source = None, themes = False,
-             interactive = False, dark_when = None):
-        """Write the file format that the path's suffix names: png, pdf, svg, or pptx, a slide of PowerPoint's own
-        shapes whose text stays editable and which Morph carries into the next figure (see to_pptx and vc.deck). `dpi`
-        and `background` are for PNG, as PDF, SVG, and PowerPoint are vector on the palette's page. `press` makes a PDF
-        a PDF/X-4 in that press's CMYK, and a PNG its soft proof (see to_pdf), which SVG, a screen format, has no place
-        for. A PNG, PDF, or SVG carries the figure's source, the calls and data that drew it, as JSON: vc.open brings
+    def save(self, path, dpi = None, background = 'paper', press = None, source = None, themes = False,
+             interactive = False, dark_when = None, medium = None, responsive = None, compression = None, build = None):
+        """Write the file format that the path's suffix names: png, pdf, svg, eps, tif (or tiff), or pptx, a slide of
+        PowerPoint's own shapes whose text stays editable and which Morph carries into the next figure (see to_pptx and
+        vc.deck). `dpi` and `background` are for PNG and TIFF, and `dpi` for what EPS draws as an image (see to_eps), as
+        PDF, SVG, and PowerPoint are vector on the palette's page; `compression` is a TIFF's (see to_tiff). `press`
+        makes a PDF a PDF/X-4 in that press's CMYK, an EPS and a TIFF that press's CMYK, and a PNG its soft proof (see
+        to_pdf), which SVG, a screen format, has no place for. A PNG, PDF, SVG, EPS, or TIFF carries the figure's
+        source, the calls and data that drew it, as JSON: vc.open brings
         the figure back from the file alone, in another palette, dark, or at a journal's column width, and anyone can
         read its numbers. A figure's source takes a few kB, and is written while the page draws. source = False leaves
         it out, as a PDF/X does, which is the page alone for print; a source past 64 kB that is larger than the rest of
         the file, such as of 100,000 points, stays out with a warning, unless source = True. themes = True makes an SVG
         follow its reader's light or dark mode, or the theme switch of the page that `dark_when` names, and
-        interactive = True gives it hover text and linked highlighting (see to_svg)."""
+        interactive = True gives it hover text and linked highlighting (see to_svg). `medium` lays the figure out for
+        where it is seen and prints it at that size (see for_medium), its PNG at the medium's resolution unless `dpi`
+        says otherwise (by default 300), and `responsive` gives an SVG further layouts for smaller screens (see
+        to_svg). `build` reveals the figure in steps (see build): a slide each in PowerPoint, which Morph carries into
+        the next, or an SVG that steps through them at a click or an arrow key, and plays them as an <img>."""
+        if medium is not None:
+            return self.for_medium(medium).save(path, dpi, background, press, source, themes, interactive, dark_when,
+                                                responsive = responsive, compression = compression)
+        dpi = dpi or (self._medium.dpi if self._medium else 300.0)
         path = Path(path)
         suffix = path.suffix.lower()
+        if build is not None:
+            if suffix == '.pptx':
+                from .drawingml import deck
+                return deck(self.build(build), path)
+            if suffix != '.svg':
+                raise ValueError('A build-up is a slide per step or an SVG that steps through them; save it as .pptx '
+                                 'or .svg, or play it as a PNG or an MP4 with vc.animate(fig.build(...), path)')
+            from .motion import animate
+            return animate(self.build(build), path, loop = False, step = True)
         if themes and suffix != '.svg':
             raise ValueError('Only an SVG carries both themes, as CSS; a PNG or a PDF is one page, so draw it in the '
                              "palette's dark version for a dark one")
         if interactive and suffix != '.svg':
             raise ValueError('Only an SVG runs the script that makes a figure interactive; save it as .svg')
+        if responsive and suffix != '.svg':
+            raise ValueError('Only an SVG holds several layouts that the width it is shown at chooses between; save it '
+                             'as .svg')
         if press and suffix == '.svg':
             raise ValueError('SVG is for screens and has no CMYK; for print, save a PDF with press, or a PNG for its '
                              'proof')
@@ -1383,13 +2009,32 @@ class Figure:
         if suffix == '.pptx':
             path.write_bytes(self.to_pptx())
             return path
-        if suffix not in ('.png', '.pdf', '.svg'):
-            raise ValueError(f'Unsupported format {suffix!r}; use .png, .pdf, .svg, or .pptx')
+        if suffix not in ('.png', '.pdf', '.svg', '.eps', '.tif', '.tiff'):
+            raise ValueError(f'Unsupported format {suffix!r}; use .png, .pdf, .svg, .eps, .tif, or .pptx')
+        if compression is not None and suffix not in ('.tif', '.tiff'):
+            raise ValueError('compression is for a TIFF; PNG, PDF, and EPS compress as they do')
         force = source is True
-        with ThreadPoolExecutor(1) as pool:
+        with raster.workers(1) as pool:
             made = None if source is False or press and suffix == '.pdf' else pool.submit(self._source)
             if suffix == '.pdf':
                 data, why = self._pdf(press, made, force)
+            elif suffix in ('.tif', '.tiff'):
+                # A private tag; the file is written once, or twice where a large source has to be weighed against it
+                bare = []
+                def size():
+                    bare.append(self._tiff(dpi, background, press, compression or 'lzw'))
+                    return len(bare[0])
+                carried, why = _carried(made, force, size)
+                data = (self._tiff(dpi, background, press, compression or 'lzw', [(SOURCE_TAG, carried[1])])
+                        if carried else bare[0] if bare else self._tiff(dpi, background, press, compression or 'lzw'))
+            elif suffix == '.eps':
+                data = self.to_eps(dpi, press)
+                carried, why = _carried(made, force, lambda: len(data))
+                if carried:
+                    # Comment lines, which PostScript passes over, ahead of the trailer
+                    lines = base64.encodebytes(carried[1]).decode('ascii').split()
+                    end = data.rindex(b'%%Trailer')
+                    data = data[:end] + ''.join(SOURCE_EPS + v + '\n' for v in lines).encode('ascii') + data[end:]
             elif suffix == '.png':
                 data = self.to_png(dpi, background, press)
                 carried, why = _carried(made, force, lambda: len(data))
@@ -1399,7 +2044,7 @@ class Figure:
                     data = data[:-12] + struct.pack('>I', len(carried[1])) + chunk + struct.pack(
                         '>I', zlib.crc32(chunk)) + data[-12:]
             else:
-                data = self.to_svg(themes, interactive, dark_when)
+                data = self.to_svg(themes, interactive, dark_when, responsive)
                 carried, why = _carried(made, force, lambda: len(data))
                 if carried:
                     end = data.rindex('</svg>')
@@ -1482,6 +2127,130 @@ def subplot_mosaic(mosaic, figsize = (8.0, 8.0), palette = None, width_ratios = 
         fig.axes.append(ax)
         axes[key] = ax
     return fig, axes
+
+
+def compose(mosaic, figures = None, figsize = None, palette = None, unit = 'in', letters = True, width_ratios = None,
+            height_ratios = None, title = '', subtitle = '', medium = None):
+    """One figure of finished figures, such as those glycowork's plotting functions return, each a panel of it, drawn
+    anew in one palette by the plot calls that made it, so that every panel keeps all it was given, glyphs and
+    highlights included, and the page is laid out as one: each plot's labels take exactly their room, and a figure's own
+    grid, a clustermap's included, fits into its panel. Plots line up across panels at their left edges, tops, and
+    bottoms, and a legend that a later panel repeats shows once, there. `mosaic` is a list of figures for one row, or a
+    list of rows of figures, where one figure repeated over a rectangle of cells spans them and None leaves a cell
+    empty, such as [[volcano, heatmap], [pca, pca]]; or, as in subplot_mosaic, rows of labels such as 'ab;cc' with the
+    figures by label in `figures`, '.' for an empty cell. A figure can also be the PNG, PDF, or SVG file viscose saved
+    it to, as such a file carries its source (see open), so figures that glycowork's functions saved compose as they
+    are. Without a `figsize`, in inches or with unit = 'mm' in millimeters, the page takes the panels at their own
+    sizes, and the columns and rows keep those sizes' ratios unless `width_ratios` and `height_ratios` say otherwise.
+    Each panel's letter, a, b, c, ... in reading order, or one given per panel in `letters`, or none with False, goes at
+    its top left in bold, with the figure's own title as its heading. A composed figure can be a panel too: its own
+    panels take the letters in turn, and its title heads them all. The palette is the first figure's unless `palette`
+    names one; colors a caller took from a figure's palette follow, as in Figure.in_palette. Figures with axes placed by
+    add_axes have no grid to fit and raise. A `medium` lays the page out for where it is seen, such as 'nature-2', a
+    journal's two columns (see Figure.for_medium)."""
+    labeled = figures is not None or isinstance(mosaic, str)
+    if isinstance(mosaic, str):
+        rows = [list(r) for r in mosaic.split(';')]
+    elif not labeled and all(isinstance(v, (Figure, str, Path)) or v is None for v in mosaic):
+        rows = [list(mosaic)]
+    else:
+        rows = [list(r) for r in mosaic]
+    if not rows or not rows[0] or any(len(r) != len(rows[0]) for r in rows):
+        raise ValueError('A mosaic needs rows of equal length')
+    if labeled:
+        missing = {v for r in rows for v in r if v != '.' and v not in (figures or {})}
+        if missing:
+            raise ValueError(f'No figure given for {", ".join(map(repr, sorted(missing, key = str)))}')
+        rows = [[None if v == '.' else figures[v] for v in r] for r in rows]
+    nrows, ncols = len(rows), len(rows[0])
+    # A file viscose saved comes back from the source it carries, once however many cells it takes
+    opened = {}
+    for v in (v for r in rows for v in r if isinstance(v, (str, Path))):
+        if Path(v).resolve() not in opened:
+            opened[Path(v).resolve()] = open(v)
+    found = {}
+    for r, row in enumerate(rows):
+        for j, f in enumerate(row):
+            f = opened[Path(f).resolve()] if isinstance(f, (str, Path)) else f
+            if f is not None and not isinstance(f, Figure):
+                raise TypeError(f'A mosaic holds viscose figures, files they were saved to, or None, got '
+                                f'{type(f).__name__}')
+            if f is not None:
+                found.setdefault(id(f), (f, []))[1].append((r, j))
+    if not found:
+        raise ValueError('A mosaic needs at least one figure')
+    panels = []
+    for f, cells in found.values():
+        (r0, j0), (r1, j1) = np.min(cells, axis = 0), np.max(cells, axis = 0)
+        if len(cells) != (r1 - r0 + 1) * (j1 - j0 + 1):
+            raise ValueError('Each figure of a mosaic has to fill a rectangle of cells')
+        if f._grid is None or not f.axes or any(ax._fixed is not None for ax in f.axes):
+            raise ValueError('A figure with axes placed by add_axes has no grid to fit into a panel: draw it with '
+                             'subplots, add_subplot, or subplot_mosaic')
+        panels.append((f, (int(r0), int(j0)), (int(r1 - r0 + 1), int(j1 - j0 + 1))))
+    # Letters run through the panels of a composed figure placed as a panel, which takes none of its own
+    inner = [[t for t in f._texts if t.get('lead') and t['s']] for f, _, _ in panels]
+    count = sum(len(found) or 1 for found in inner)
+    if letters is True:
+        letters = [chr(ord('a') + i) if i < 26 else '' for i in range(count)]
+    elif not letters:
+        letters = [''] * count
+    elif len(letters) != count:
+        raise ValueError(f'{count} panels need as many letters, got {len(letters)}')
+    letters = iter(map(str, letters))
+    # Each column and row as large as the largest panel in it, by its share of the cells it spans
+    natural = []
+    for axis, n in ((1, ncols), (0, nrows)):
+        sizes = [max((f._base[1 - axis] / span[axis] for f, cell, span in panels
+                      if cell[axis] <= i < cell[axis] + span[axis]), default = 0.0) for i in range(n)]
+        natural.append([v or float(np.mean([u for u in sizes if u])) for v in sizes])
+    wr, hr = width_ratios or natural[0], height_ratios or natural[1]
+    if len(wr) != ncols or len(hr) != nrows:
+        raise ValueError(f'A {nrows} x {ncols} mosaic needs {ncols} width ratios and {nrows} height ratios')
+    # Every panel's own grid cuts its cells; all the cuts together make the page's grid, in which an axes spans the
+    # columns and rows its own cell covers
+    own = []
+    for f, cell, span in panels:
+        cuts = []
+        # Fractions of the page's width, then of its height from the top
+        for axis, ratios, sub in ((1, wr, f._grid[2]), (0, hr, f._grid[3])):
+            ends = np.concatenate([[0.0], np.cumsum(ratios)]) / sum(ratios)
+            lo, hi = ends[cell[axis]], ends[cell[axis] + span[axis]]
+            cuts.append(lo + (hi - lo) * np.concatenate([[0.0], np.cumsum(sub)]) / sum(sub))
+        own.append(cuts)
+    lines = []
+    for axis in (0, 1):
+        found_cuts = np.sort(np.concatenate([cuts[axis] for cuts in own]))
+        lines.append(found_cuts[np.concatenate([[True], np.diff(found_cuts) > 1e-9])])
+    at = lambda axis, v: int(np.argmin(np.abs(lines[axis] - v)))
+    k = UNITS[_unit(unit, ('in', 'mm'))]
+    base = (sum(natural[0]), sum(natural[1])) if figsize is None else (figsize[0] * k, figsize[1] * k)
+    fig = Figure(palette = _asked(panels[0][0].pal) if palette is None else palette)
+    fig._base, fig.width, fig.height = base, *base
+    fig._grid = (len(lines[1]) - 1, len(lines[0]) - 1, [float(v) for v in np.diff(lines[0])],
+                 [float(v) for v in np.diff(lines[1])])
+    fig._title, fig._subtitle = title, subtitle
+    fig.legible, fig._panels = all(f.legible for f, _, _ in panels), True
+    for (f, _, _), (xs, ys), found in zip(panels, own, inner):
+        def place(ax):
+            (row, col), (rs, cs) = ax._cell, ax._span
+            c0, r0 = at(0, xs[col]), at(1, ys[row])
+            return (r0, c0), (at(1, ys[row + rs]) - r0, at(0, xs[col + cs]) - c0)
+        twins = f._replay(fig, place)
+        axes = [twins[id(ax)] for ax in f.axes]
+        # The figure's own texts on its panel, as on its page; a panel of a composed figure keeps its own region and
+        # heading, and takes the next letter
+        for t in f._texts:
+            t = {'panel': axes, **{u: [twins[id(a)] for a in v] if u == 'panel' else v for u, v in t.items()}}
+            if t.get('lead') and t['s']:
+                t['s'] = next(letters)
+            if not t.get('lead') or t['s'] or t['title']:
+                fig._texts.append(t)
+        char = '' if found else next(letters)
+        if char or f._title:
+            fig._texts.append(dict(x = 0.0, y = 0.0, s = char, size = None, unit = 'mm', title = f._title,
+                                   subtitle = f._subtitle, panel = axes, lead = True))
+    return fig if medium is None else fig.for_medium(medium)
 
 
 def _given_labels(given, names, n):
@@ -1758,13 +2527,14 @@ def clustermap(data, xticklabels = None, yticklabels = None, method = 'average',
     return fig, heat
 
 
-def open(file, palette = None, size = None, unit = 'in', functions = None):
-    """A figure back from a PDF, SVG, or PNG that viscose saved, from the calls and data the file carries (see
-    Figure.save), with no script needed: as it was drawn, or in another `palette`, such as a name, a dark version, or
-    a palette with larger type through dataclasses.replace, at another `size`, (width, height) in inches or with
-    unit = 'mm' in millimeters, such as a journal's column. The file can also come as its bytes. Nothing in a file runs
-    as code: it names Axes' plot methods and holds JSON and arrays, so a function that a plot call took, such as a
-    heatmap's `fmt`, comes back only from `functions`, a dict by the name the error gives."""
+def open(file, palette = None, size = None, unit = 'in', functions = None, medium = None):
+    """A figure back from a PDF, SVG, PNG, EPS, or TIFF that viscose saved, from the calls and data it carries (see
+    Figure.save), with no script needed: as it was drawn, or in another `palette`, such as a name, a dark version, or a
+    palette with larger type through dataclasses.replace, at another `size`, (width, height) in inches or with unit =
+    'mm' in millimeters, such as a journal's column, or for a `medium`, such as 'nature-1', a journal's column with its
+    type (see Figure.for_medium). The file can also come as its bytes. Nothing in a file runs as code: it names Axes'
+    plot methods and holds JSON and arrays, so a function that a plot call took, such as a heatmap's `fmt`, comes back
+    only from `functions`, a dict by the name the error gives."""
     data = bytes(file) if isinstance(file, (bytes, bytearray, memoryview)) else Path(file).read_bytes()
     raw = None
     if data[:4] == b'%PDF':
@@ -1784,6 +2554,17 @@ def open(file, palette = None, size = None, unit = 'in', functions = None):
             n, kind = struct.unpack('>I4s', data[at:at + 8])
             raw = zlib.decompress(data[at + 8:at + 8 + n]) if kind == SOURCE_CHUNK else None
             at += 12 + n
+    elif data[:4] in (b'II*\x00', b'MM\x00*'):
+        # The first directory's private tag, in either byte order
+        order = '<' if data[:2] == b'II' else '>'
+        at = struct.unpack(order + 'I', data[4:8])[0]
+        for k in range(struct.unpack(order + 'H', data[at:at + 2])[0]):
+            tag, _, n, where = struct.unpack(order + 'HHII', data[at + 2 + 12 * k:at + 14 + 12 * k])
+            if tag == SOURCE_TAG:
+                raw = zlib.decompress(data[where:where + n])
+    elif data[:10] == b'%!PS-Adobe':
+        lines = [v[len(SOURCE_EPS):] for v in data.split(b'\n') if v.startswith(SOURCE_EPS.encode('ascii'))]
+        raw = zlib.decompress(base64.b64decode(b''.join(lines))) if lines else None
     else:
         found = re.search(rb'<metadata id="viscose-source">([A-Za-z0-9+/=\s]*)</metadata>', data)
         raw = zlib.decompress(base64.b64decode(found.group(1))) if found else None
@@ -1818,7 +2599,9 @@ def open(file, palette = None, size = None, unit = 'in', functions = None):
     stub._base = dec(found['size']) if size is None else tuple(v * UNITS[_unit(unit, ('in', 'mm'))] for v in size)
     stub._title, stub._subtitle, stub._held, stub.legible = found['title'], found['subtitle'], found['held'], found[
         'legible']
-    stub._grid, stub._texts = dec(found['grid']), dec(found['texts'])
+    stub._grid, stub._texts, stub._panels = dec(found['grid']), dec(found['texts']), found.get('panels', False)
+    kept, stub._zoom = found.get('medium', (None, 1.0))
+    stub._medium = Medium(**kept) if kept else None
     for _, name, _, _ in head['calls']:
         if name[:1] == '_' or not hasattr(getattr(Axes, name, None), '__wrapped__'):
             raise ValueError(f'{name!r} is not a plot method of Axes')
@@ -1829,5 +2612,6 @@ def open(file, palette = None, size = None, unit = 'in', functions = None):
     # The palette it was drawn in, whose shades the calls may name by color, as in_palette carries them over
     stub.pal = (_named(spec) if isinstance(spec, str) else _named(spec['dark']).dark(spec['paper']) if 'dark' in spec
                 else Palette(**{k: dec(v) for k, v in spec['settings'].items()}))
-    return stub.in_palette(stub.pal.name if palette is None and isinstance(spec, str) else
-                           stub.pal if palette is None else palette)
+    fig = stub.in_palette(stub.pal.name if palette is None and isinstance(spec, str) else
+                          stub.pal if palette is None else palette)
+    return fig if medium is None else fig.for_medium(medium)

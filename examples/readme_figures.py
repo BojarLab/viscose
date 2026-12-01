@@ -196,6 +196,22 @@ def linked(highlight, palette = 'aura', figsize = (13, 10), mosaic = 'ab;cd', wi
     return fig
 
 
+def composed(figsize = (183, 247)):
+    """glycowork's volcano, motif heatmap, and PCA of colorectal O-glycomes, each saved by glycowork itself, composed
+    from those files into one figure as wide as a journal's two columns, in millimeters; the page grows taller where
+    the heatmap's 36 glycan rows need it."""
+    from glycowork.glycan_data.loader import glycomics_data_loader
+    from glycowork.motif.analysis import get_differential_expression, get_heatmap, get_pca, get_volcano
+    table = glycomics_data_loader.human_colorectal_O_PMC9254241
+    with tempfile.TemporaryDirectory() as tmp:
+        files = {k: Path(tmp) / f'{k}.pdf' for k in ('volcano', 'heatmap', 'pca')}
+        get_volcano(get_differential_expression(table), filepath = files['volcano'], title = '')
+        get_heatmap(table, motifs = True, feature_set = ['known'], filepath = files['heatmap'])
+        get_pca(table, transform = 'CLR', filepath = files['pca'])
+        return vc.compose([[files['volcano'], files['heatmap']], [files['pca'], files['heatmap']]], figsize = figsize,
+                          unit = 'mm', width_ratios = [1, 1.2])
+
+
 def markers(figsize = (8, 6)):
     rng = np.random.default_rng(3)
     n = 150
@@ -260,6 +276,19 @@ def milk():
     shares = table.iloc[:, 1:].astype(float)
     by_day = (shares.div(shares.sum(axis = 1), axis = 0) * 100).groupby(day).mean()
     return by_day, list(by_day.mean().sort_values().index[-7:]), dict(zip(*np.unique(day, return_counts = True)))
+
+
+def milk_lines(palette = 'aura', figsize = (8, 4.6)):
+    """The five most abundant human milk oligosaccharides over lactation, each a line named by its glycan's drawing, to
+    reveal a series at a time."""
+    by_day, top, _ = milk()
+    fig, ax = vc.subplots(figsize = figsize, palette = palette)
+    for g in top[::-1][:5]:
+        ax.plot(by_day.index.values, by_day[g].values, label = g)
+    ax.set_xscale('log')
+    ax.set(xlabel = 'Day of lactation', ylabel = 'Share of measured HMOs (%)', title = 'Milk oligosaccharides')
+    ax.legend('right', glyphs = 'glycan')
+    return fig
 
 
 def talk():
@@ -904,6 +933,7 @@ if __name__ == '__main__':
         arrange([[tile(figures[k](p), 640) for k in STRIPS[p]]], f'{p}.png')
     arrange([[fit(seaborn_volcano(), 900, 900), tile(gallery.volcano('aura'), 900)]], 'versus.png')
     arrange([[tile(glycan_volcano(), 900), tile(glycan_bars(), 900)]], 'glycans.png')
+    arrange([[fit(Image.open(BytesIO(composed().to_png(200))).convert('RGB'), 1100, 1580)]], 'composed.png')
     arrange([[fit(Image.open(BytesIO(markers().to_png(200))).convert('RGB'), 1400, 1000)]], 'hue_style_size.png')
     arrange([[fit(Image.open(BytesIO(gallery.groups('lumen').to_png(200))).convert('RGB'), 1400, 840)]], 'groups.png')
     arrange([[fit(Image.open(BytesIO(gallery.subgroups('couture').to_png(200))).convert('RGB'), 1400, 840)]],
@@ -914,6 +944,8 @@ if __name__ == '__main__':
     # Focus in shades, and the same figure as an SVG whose samples light up across its panels under the mouse
     arrange([[fit(Image.open(BytesIO(linked(True).to_png(200))).convert('RGB'), 1400, 1080)]], 'focus.png')
     linked(False, 'poster').save(OUT / 'linked.svg', interactive = True)
+    # A figure revealed a series at a time, as an SVG that plays as an <img> and steps at a click in a browser
+    vc.animate(milk_lines().build('series'), OUT / 'build.svg', hold = 1.2, transition = 0.8)
     arrange([[tile(gallery.heatmap('aura'), 1100)]], 'clustermap.png')
     arrange([[tile(crowd(False), 900), tile(crowd(True), 900)]], 'crowd.png')
     arrange([[tile(figures[k](p + '-dark'), 640) for k, p in zip(('trial', 'volcano', 'stacked', 'embedding'), names)]],

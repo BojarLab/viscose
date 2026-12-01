@@ -485,12 +485,21 @@ class Axes:
         self._ridge_labels = None
         self._fixed, self._cell, self._span, self._legend_y, self._align = None, None, (1, 1), None, {}
         self.rect = self._room = (0.0, 0.0, 1.0, 1.0)
+        # Room over the plot for a composed panel's letter and heading, set by Figure._layout for a panel's top row
+        self._lead = 0.0
+        # Whether a composed page shows this legend's entries in another panel's legend already (see Figure._layout)
+        self._merged = False
+        # The right edge of the cell a title fits where columns lie to its right, from the last placing (_fit_labels)
+        self._title_room = None
         # Axes whose limits these share, and whether their tick labels and name stay hidden as an inner panel's
         self._share, self._outer = {'x': [self], 'y': [self]}, {'x': False, 'y': False}
         self.grid_on = pal.grid
         self.show_all = (False, False)
         # What a highlight keeps in full shade, for artists whose own call set none
         self._focus = None
+        # The orders of artists that a build-up has not revealed yet (Figure.build): they count for limits, layout, and
+        # legend as ever, and only draw nothing, so that every step of a build shares one page
+        self._veil = frozenset()
 
     # --- data helpers ---
     def _next_color(self, color):
@@ -1526,7 +1535,7 @@ class Axes:
                     out.append([min(xs), min(ys), max(xs), max(ys)])
             elif k == 'bracket':
                 # Its line, as pieces, and its text as one box per line
-                with text.family(pal.font):
+                with text.family(pal.font, *self.figure._type_range()):
                     placed = self._bracket_plan().get(id(a))
                     if placed is None:
                         continue
@@ -1560,7 +1569,7 @@ class Axes:
             elif k == 'text' and not a['rotation'] and math.isfinite(a['x'] + a['y']):
                 px, py = self._anchor(a)
                 if a.get('direct') in ('cloud', 'peak'):
-                    with text.family(pal.font):
+                    with text.family(pal.font, *self.figure._type_range()):
                         px, py = self._place_direct().get(id(a), (px, py))
                 size, bold = a['size'] or pal.tick_size, pal.text_bold if a['bold'] is None else a['bold']
                 lines = str(a['s']).split('\n')
@@ -1568,7 +1577,7 @@ class Axes:
                 lift = {'center': 0.5, 'bottom': 1.0}.get(a['va'], 0.0) * (len(lines) - 1)
                 shift = {'baseline': 0.0, 'center': -text.CAP_HEIGHT * size / 2, 'top': -text.CAP_HEIGHT * size,
                          'bottom': 0.22 * size}[a['va']]
-                with text.family(pal.font):
+                with text.family(pal.font, *self.figure._type_range()):
                     for i, line in enumerate(lines):
                         tw = text.width(line, size, bold, a.get('tracking', 0.0))
                         ha = a.get('_ha', a['ha'])
@@ -1722,7 +1731,7 @@ class Axes:
 
     def _limits(self):
         self._over = [0.0, 0.0]
-        self._legend_size, self._note_h = None, None
+        self._legend_size, self._note_h, self._title_room = None, None, None
         if self._cbar and self._cbar['source']._scale is None:
             raise ValueError('A colorbar shows the color scale of a heatmap or of scatter(c = ...), and these axes '
                              'have neither')
@@ -1744,7 +1753,7 @@ class Axes:
         their sections."""
         self.artists = [a for a in self.artists if not a.get('direct')]
         items, self._direct_room, self._direct_spots = self.legend_items, 0.0, (None, {})
-        self._legend_keep, self._legend_loc = list(range(len(items))), self._legend_opts
+        self._legend_keep, self._legend_loc = [] if self._merged else list(range(len(items))), self._legend_opts
         if self._legend_opts != 'direct':
             return
         pal, k = self.pal, self.pal.spacing
@@ -1829,7 +1838,7 @@ class Axes:
         keep = [i for i in range(len(items)) if i not in named]
         # A header stays with the entries of its section that the legend still shows
         heads = [i for i in keep if items[i][2] == 'header']
-        self._legend_keep = [i for i in keep if items[i][2] != 'header' or any(
+        self._legend_keep = [] if self._merged else [i for i in keep if items[i][2] != 'header' or any(
             j > i and items[j][2] != 'header' and not any(i < h < j for h in heads) for j in keep)]
         self._legend_loc = self._legend_fallback if self._legend_keep else None
 
@@ -1910,12 +1919,14 @@ class Axes:
         return off, tl, off + tl + self._tick_opts[axis].get('pad', 5.0 * pal.spacing)
 
     def _title_size(self):
-        """A long title shrinks to fit the figure's width, down to a readable size; past that the page grows."""
+        """A long title shrinks to fit the figure's width, or its cell where other columns lie to its right, down to a
+        readable size; past that the page grows."""
         if self._title_fixed is not None:
             return self._title_fixed
         k = self.pal.spacing
         wide = text.width(self.title_text, 15.0 * k, self.pal.title_bold) or 1.0
-        return max(9.0 * k, min(15.0 * k, 15.0 * k * (self.figure._base[0] - self.rect[0] - 3.0 * k) / wide))
+        right = min(self.figure._base[0] - 3.0 * k, math.inf if self._title_room is None else self._title_room)
+        return max(9.0 * k, min(15.0 * k, 15.0 * k * (right - self.rect[0]) / wide))
 
     def _axis_name_widths(self, size):
         """How long the x and y axis names run at a size."""
@@ -2148,8 +2159,9 @@ class Axes:
     def _glyph_room(self, axis):
         """How far an axis's tick labels may reach across from their pad on a page that cannot grow for them: from axes
         at a fixed place to within the page's margin, and on a page held to a window's size, as far as margins may take
-        of their cell. Infinite where the page grows."""
-        if self._fixed is None and not self.figure._held:
+        of their cell, as on a page held to its width for labels across it. Infinite where the page grows."""
+        held = self.figure._held
+        if self._fixed is None and (not held or held == 'width' and axis == 'x'):
             return math.inf
         (left, right, bottom, top), (x, y, w, h) = self._margins(), self.rect
         if axis == 'y':
@@ -2366,7 +2378,7 @@ class Axes:
         right += self._direct_room
         if self._cbar and self._cbar['loc'] == 'right':
             right += self._colorbar_width()
-        return left, right, bottom, top
+        return left, right, bottom, top + self._lead
 
     def _notes_above(self):
         """How far text placed at an axes fraction above the plot area (y above 1) reaches above it, in points; the
@@ -2470,6 +2482,12 @@ class Axes:
         room for annotations that would leave the page. True if anything changed."""
         pal = self.pal
         changed = False
+        # A title with other columns to its right fits its cell, which is known once the axes are placed
+        grid = self.figure._grid
+        if self.title_text and self._fixed is None and grid is not None and self._cell[1] + self._span[1] < grid[1]:
+            edge = self._room[0] + self._room[2]
+            changed = self._title_room is None or abs(edge - self._title_room) > 0.5
+            self._title_room = edge
         sx, sy = self._tick_sizes()
         glyphs = {axis: bool(self._tick_opts[axis].get('glyphs')) for axis in 'xy'}
         for axis in (axis for axis in 'xy' if glyphs[axis]):
@@ -2531,7 +2549,7 @@ class Axes:
         # legend names their series instead
         if room > LEGEND_RIGHT_SHARE * self._room[2] and self._fixed is None:
             self.artists = [a for a in self.artists if not a.get('direct')]
-            self._legend_keep, self._legend_size = list(range(len(self.legend_items))), None
+            self._legend_keep, self._legend_size = [] if self._merged else list(range(len(self.legend_items))), None
             self._legend_loc = self._legend_fallback
             room = 0.0
             changed = True
@@ -2773,6 +2791,11 @@ class Axes:
             return self.pal.stand(rgb)
         return rgb
 
+    def _veiled(self, i):
+        """Whether a legend entry names only what a build-up has not revealed yet."""
+        found = self._members.get(i)
+        return bool(self._veil and found) and all(a['order'] in self._veil for a in found)
+
     def _receding(self, i):
         """Whether a legend entry names only what a highlight leaves as context."""
         label, _, kind, _, _ = self.legend_items[i]
@@ -2840,8 +2863,10 @@ class Axes:
             c.passing = done
             for a in ordered:
                 k = a['kind']
-                # Color 'none' draws nothing but an edge, while a dendrogram's None means the palette's choice
-                if k == 'text' or (k != 'dendro' and a.get('rgb', k) is None and not a.get('edge')):
+                # Color 'none' draws nothing but an edge, while a dendrogram's None means the palette's choice; and what
+                # a build-up has not revealed yet draws nothing
+                if a['order'] in self._veil or k == 'text' or (k != 'dendro' and a.get('rgb', k) is None
+                                                               and not a.get('edge')):
                     continue
                 if k not in FOCUS_KINDS and done is not None and (done == 'focus') != (a['z'] >= floor):
                     continue
@@ -2971,16 +2996,18 @@ class Axes:
         return self._hidden_points[1].get(id(a), empty)
 
     def _d_points(self, c, a):
-        # A rasterized scatter is one image in vector output, which its first artist draws for all of them
+        # A rasterized scatter is one image in vector output, which its first artist draws for all of them, of those a
+        # build-up has revealed
         spec = a.get('raster') if not getattr(c, 'stamp_dpi', None) else None
-        group = [b for b in self.artists if b['kind'] == 'points' and b.get('raster') == spec] if spec else [a]
+        group = [b for b in self.artists if b['kind'] == 'points' and b.get('raster') == spec
+                 and b['order'] not in self._veil] if spec else [a]
         if group[0] is not a:
             return
         # Where a call's points pile up, its first artist lays a field for each color under all of them, once, under
         # the context and the focus alike where a highlight draws them in turn
         crowd = a.get('crowd')
-        call = ([b for b in self.artists if b['kind'] == 'points' and b.get('crowd') == crowd] if crowd is not None
-                else [])
+        call = ([b for b in self.artists if b['kind'] == 'points' and b.get('crowd') == crowd
+                 and b['order'] not in self._veil] if crowd is not None else [])
         lays = call and call[0] is a and c.passing != 'focus'
         drawn, kept = [], {}
         for b in call if lays else group:
@@ -3010,7 +3037,10 @@ class Axes:
                 (px[veiled], py[veiled], s if np.ndim(s) == 0 else np.asarray(s)[veiled], b, rgb)
                 for ((px, py, s, b, _), _, _), (_, _, _, rgb), (_, _, veiled) in zip(colored, parts, fields)
                 if veiled.any()]
-            beneath = (self._layer(under, marks.CROWD_DPI, clip) if under and not spec
+            # On a medium's page, the grain prints at the resolution the medium takes
+            found = self.figure._medium
+            grain = max(marks.CROWD_DPI, found.dpi * self.figure._zoom) if found else marks.CROWD_DPI
+            beneath = (self._layer(under, grain, clip) if under and not spec
                        and not getattr(c, 'stamp_dpi', None) else (layer, under, None))
             flat = self.pal
             n = len(c.ops)
@@ -3713,6 +3743,9 @@ class Axes:
                     if op.get(paint) is not None:
                         op[paint] = tuple(float(v) for v in pal.recede(np.array([[op[paint]]], dtype = float))[0, 0])
         for a in texts:
+            # What a build-up has not revealed yet keeps its place among the others and draws nothing
+            if a['order'] in self._veil or (a.get('direct') and self._veiled(a['order'] - 10 ** 9)):
+                continue
             bold = pal.text_bold if a['bold'] is None else a['bold']
             px, py = self._anchor(a)
             n = len(c.ops)
@@ -3798,8 +3831,16 @@ class Axes:
             bw, by = w * 0.8, y0 + h * 0.34
             marks.polygon(c, [x0, x0 + bw, x0 + bw, x0], [by, by, by + bh, by + bh], None, 1.0,
                           ((x0, by, x0 + bw, by), stops))
-            for t, s in zip(ticks, _minus(pal, tick_labels(ticks))):
-                tx = x0 + (t - lo) / span * bw
+            # Every n-th tick, keeping zero where it shows, where labels side by side would run together
+            for n in range(1, max(len(ticks), 1) + 1):
+                first = next((i % n for i, t in enumerate(ticks) if t == 0), 0)
+                kept = ticks[first::n]
+                labels = _minus(pal, tick_labels(kept))
+                at = [x0 + (t - lo) / span * bw for t in kept]
+                half = [text.width(s, 7.4 * k, tabular = True) / 2 for s in labels]
+                if all(at[i + 1] - at[i] >= half[i] + half[i + 1] + 3.0 * k for i in range(len(kept) - 1)):
+                    break
+            for tx, s in zip(at, labels):
                 text.draw(c, tx, by - 3.0 * k, s, 7.4 * k, ink, ha = 'center', va = 'top', tabular = True)
             if label:
                 text.draw(c, x0, by + bh + 4.0 * k, text.spaced(pal, label), (7.8 if pal.caps else 8.6) * k, ink,
@@ -3857,6 +3898,8 @@ class Axes:
                 text.draw(c, x, y, s, size, pal.color(pal.ink), True, va = 'center', tracking = track)
                 marks.tag(c, n, name = 'legend ' + s)
                 continue
+            if self._veiled(i):
+                continue
             # An entry for what a highlight leaves as context recedes with it
             back = self._receding(i)
             rgb = pal.recede(rgb) if back else pal.stand(rgb) if standing else rgb
@@ -3888,11 +3931,15 @@ def _recorded(method):
     def call(self, *args, **kwargs):
         fig = self.figure
         fig._inside += 1
+        n = len(self.artists)
         try:
             result = method(self, *args, **kwargs)
         finally:
             fig._inside -= 1
         if not fig._inside:
+            # What each call drew, so that a build-up can reveal a figure call by call
+            for a in self.artists[n:]:
+                a['call'] = len(fig._calls)
             fig._calls.append((self, method.__name__, args, kwargs))
         return result
     return call

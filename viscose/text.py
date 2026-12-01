@@ -24,15 +24,16 @@ _missing = set()
 
 
 @contextlib.contextmanager
-def family(font):
+def family(font, top = None, bottom = None):
     """Text measured and drawn in a palette's (name, regular file, bold file) family while inside, or in the default
-    family for an empty one."""
-    before = getattr(_family, 'font', ())
-    _family.font = tuple(font)
+    family for an empty one; lines at most `top` points large and no run of them, sub- and superscripts included,
+    under `bottom`, as a medium's type asks (see Figure.for_medium)."""
+    before = getattr(_family, 'font', ()), getattr(_family, 'top', None), getattr(_family, 'bottom', None)
+    _family.font, _family.top, _family.bottom = tuple(font), top, bottom
     try:
         yield
     finally:
-        _family.font = before
+        _family.font, _family.top, _family.bottom = before
 
 
 def fonts():
@@ -116,7 +117,9 @@ def _pieces(line, name, size, tracking, tabular):
     in a font whose figures differ."""
     cell = _figures(name) if tabular else None
     pieces, pen, ends = [], 0.0, []
+    least = (getattr(_family, 'bottom', None) or 0.0) / size if size else 0.0
     for t, rise, k in runs(line):
+        k = max(k, least)
         if not t:
             continue
         if cell is None:
@@ -137,12 +140,14 @@ def _pieces(line, name, size, tracking, tabular):
 
 def width(text, size, bold = False, tracking = 0.0, tabular = False):
     """How far a text runs, its longest line for several; `tabular` sets figures in cells of one width."""
+    size = min(size, getattr(_family, 'top', None) or size)
     if '\n' in str(text):
         return max(width(line, size, bold, tracking, tabular) for line in str(text).split('\n'))
     name = fonts()[1 if bold else 0]
     if tabular and _figures(name) is not None:
         return _pieces(str(text), name, size, tracking, True)[1]
-    return sum(pdfmetrics.stringWidth(t, name, size * k) + tracking * len(t) for t, _, k in runs(text))
+    least = (getattr(_family, 'bottom', None) or 0.0) / size if size else 0.0
+    return sum(pdfmetrics.stringWidth(t, name, size * max(k, least)) + tracking * len(t) for t, _, k in runs(text))
 
 
 def decimal(labels):
@@ -189,6 +194,7 @@ def draw(c, x, y, text, size, color, bold = False, ha = 'left', va = 'baseline',
     text = str(text)
     if not text:
         return
+    size = min(size, getattr(_family, 'top', None) or size)
     if '\n' in text:
         parts = text.split('\n')
         lift = {'center': 0.5, 'bottom': 1.0}.get(va, 0.0) * (len(parts) - 1)
