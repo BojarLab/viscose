@@ -1280,7 +1280,7 @@ class Axes:
 
     def annotate(self, s, xy, offset = (0.0, 0.0), size = None, color = 'ink', bold = None, ha = 'left', va = 'center',
                  rotation = 0.0, halo = None, z = 20, svg_label = False, clip = False, spread = False,
-                 linespacing = 1.25, glyph = None, y_fraction = False):
+                 linespacing = 1.25, glyph = None, y_fraction = False, vertical = False):
         """Text next to a data point, offset in points, with a halo of the page's color that keeps it readable over the
         marks. With svg_label = True, SVG output writes it the way matplotlib writes text, so that glycowork's
         annotate_figure can replace it with a glycan drawing. With clip = True it shows only while its point is within
@@ -1291,7 +1291,8 @@ class Axes:
         root symbol level with the point, its box's edge there with va 'top' or 'bottom', over a die-cut halo of the
         page's color, or white as a sticker on a dark page. `y_fraction` reads y as a share of the axes' height, as in
         plot and image, which keeps a label, such as a fragment's drawing over its peak, in its band through zooming;
-        such a label takes no part in the limits and shows while its x is within them."""
+        such a label takes no part in the limits and shows while its x is within them. vertical = True draws a glyph's
+        vertical drawing, a glycan's reducing end lowest, narrow where drawings stand side by side, as under bars."""
         if spread and y_fraction:
             raise ValueError('A label spread among the points needs its point in data, not y_fraction')
         k = self.pal.spacing
@@ -1299,7 +1300,8 @@ class Axes:
                   rgb = self.pal.color(color), bold = bold, ha = ha, va = va, rotation = rotation,
                   halo = 2.6 * k if halo is None else halo, dx = offset[0], dy = offset[1], frac = False,
                   tag = svg_label, clip = clip, spread = spread, linespacing = linespacing,
-                  glyph = text.check_glyphs(glyph), grow = size is None, yfrac = bool(y_fraction))
+                  glyph = text.check_glyphs(glyph), grow = size is None, yfrac = bool(y_fraction),
+                  vertical = bool(vertical))
         return self
 
     def _anchor(self, a):
@@ -1979,7 +1981,7 @@ class Axes:
     def _note(self, a):
         """A text artist's glyph, its points per symbol, and whether it takes the room of a cut, a halo or a sticker
         on a dark page; no glyph where it stays text."""
-        g = text.glyph(a['glyph'], a['s']) if a.get('glyph') else None
+        g = text.glyph(a['glyph'], a['s'], a.get('vertical', False)) if a.get('glyph') else None
         return g, (a['size'] or self.pal.tick_size) * text.GLYPH_SYMBOL, self._cut or a['halo'] > 0
 
     def _note_size(self, a):

@@ -548,10 +548,6 @@ GLYPH_SYMBOL = 1.0
 GLYPH_MIN = 0.45
 # How far a die-cut layer reaches past the ink, in symbols, as GlycoDraw's own stickers do
 GLYPH_CUT = 0.18
-# Points below which a glyph's text, such as a glycan's linkages, is left out: under half the smallest type any journal
-# prints, it reads as texture, while it would weigh most of the drawing
-GLYPH_TEXT_MIN = 2.0
-
 
 def _glycan(label, vertical):
     """A glycan's SNFG drawing from glycowork, or None for a label that names none. Imported here, as glycowork itself
@@ -660,11 +656,24 @@ def glyph(maker, label, vertical = False):
         root = ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2)
     else:
         # The rightmost symbol, or the lowest of a vertical drawing, on the main chain: a fucose hung beside a reducing
-        # end shares its place across the chain, so of those, the root is the one with the most symbols in its line
+        # end shares its place across the chain, so of those, the root is the one whose line runs on unbroken longest
+        # (an antenna may share the fucose's line beyond the gap where the core stands), then the one with the most
+        # symbols in its line
         along, across = (2, 1) if vertical else (1, 2)
         end = min(s[along] for s in symbols) if vertical else max(s[along] for s in symbols)
         ends = [s for s in symbols if abs(s[along] - end) < 0.1 * unit]
-        root = max(ends, key = lambda s: sum(abs(t[across] - s[across]) < 0.1 * unit for t in symbols))[1:]
+        inward = 1.0 if vertical else -1.0
+
+        def chain(s):
+            n = 1
+            while True:
+                s = next((t for t in symbols if abs(t[across] - s[across]) < 0.1 * unit and
+                          0.1 * unit < (t[along] - s[along]) * inward < 3.0 * unit), None)
+                if s is None:
+                    return n
+                n += 1
+
+        root = max(ends, key = lambda s: (chain(s), sum(abs(t[across] - s[across]) < 0.1 * unit for t in symbols)))[1:]
     to_unit = (1.0 / unit, 0.0, 0.0, 1.0 / unit, -root[0] / unit, -root[1] / unit)
     # Shapes of one paint and transform become one path, each joining the latest such path that nothing drawn since
     # overlaps, so that what lies above stays above: a drawing's bonds, its symbols of each kind, and so on. It writes
@@ -703,8 +712,8 @@ def draw_glyph(c, g, x, y, scale, cut = None):
     what GlycoDraw's own PDF of it does."""
     m = _mul((scale, 0.0, 0.0, scale, x, y), c.state['ctm'])
     n = len(c.ops)
-    # Text too small to read on the page is left out, with its share of the cut
-    legible = [op for op in g.ops if op['kind'] != 'text' or op['size'] * _det(op['ctm']) * scale >= GLYPH_TEXT_MIN]
+    # Every op is drawn, text too: a glycan's linkages and substituents are part of its structure, at any size
+    legible = g.ops
     lettered = any(op['kind'] == 'text' for op in legible)
     for op in g.cut if cut is not None else ():
         if lettered or not op['glyph_text']:

@@ -3697,6 +3697,21 @@ def test_crowded_x_glyphs_run_up_the_page():
         assert len(column) >= 5 and column[:, 1].max() < ax.rect[1]
 
 
+def test_annotation_glyphs_draw_vertically_when_asked():
+    # A row of four discs lies along x, or stands along y with vertical = True, its root lowest at the point
+    for vertical in (False, True):
+        fig, ax = vc.subplots(figsize = (4, 3))
+        ax.set_xlim(0, 1)
+        ax.set_ylim(0, 1)
+        ax.annotate('abcd', (0.5, 0.5), glyph = _beads, size = 8, vertical = vertical)
+        discs = _symbols(fig.display_list())
+        assert len(discs) == 4
+        along, across = (discs[:, 1], discs[:, 0]) if vertical else (discs[:, 0], discs[:, 1])
+        assert np.ptp(across) < 0.5 and np.ptp(along) > 20
+        # its text, the stand-in's linkage, is drawn at this size too
+        assert any(op['kind'] == 'text' and op.get('text') == 'b4' for op in fig.display_list())
+
+
 def test_glyphs_are_stickers_on_a_dark_page_and_halos_over_marks():
     fig, ax = vc.subplots(palette = 'aura-dark')
     ax.scatter([0, 1], [0, 1])
@@ -3864,13 +3879,14 @@ def test_glyph_makers_are_checked_and_registered():
     assert not len(_symbols(fig.display_list()))
 
 
-def test_a_glyph_writes_each_paint_once_and_leaves_out_unreadable_text():
+def test_a_glyph_writes_each_paint_once_and_keeps_its_text_at_any_size():
     g = vc.text.glyph(_beads, 'abcd|ab')
     # Six discs of one paint are one path, and the cut one path for shapes and one for the text's box
     assert len([op for op in g.ops if op['kind'] == 'path']) == 1 and len(g.cut) == 2
+    # A glyph's text, such as a glycan's linkages, is drawn however small the glyph
     c = pdfwrite.Canvas(BytesIO(), (200, 200))
     vc.text.draw_glyph(c, g, 100, 100, 3.0, (1.0, 1.0, 1.0))
-    assert not any(op['kind'] == 'text' for op in c.ops) and len(c.ops) == 2 and not c.glyphs
+    assert sum(op['kind'] == 'text' for op in c.ops) == 1 and len(c.ops) == 4 and c.glyphs
     c = pdfwrite.Canvas(BytesIO(), (200, 200))
     vc.text.draw_glyph(c, g, 100, 100, 30.0, (1.0, 1.0, 1.0))
     assert sum(op['kind'] == 'text' for op in c.ops) == 1 and len(c.ops) == 4 and c.glyphs
