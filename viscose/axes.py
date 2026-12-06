@@ -2088,13 +2088,16 @@ class Axes:
         if notes:
             own = {id(a) for a in notes}
             points = {id(a) for a in self.artists if a['kind'] == 'points'}
+            # Spread glyphs settle after these labels and keep clear of them, so they are no marks here (each placement
+            # asking for the other's never ended)
+            spread = {id(a) for a in self.artists if a['kind'] == 'text' and a.get('spread') and a.get('glyph')}
             # A label had rather move off its group than hide its points, so a point weighs more than for a glyph,
             # however small it is drawn
             dots = self._boxes({id(a) for a in self.artists if id(a) not in points})
             dots = np.column_stack([(dots[:, 0] + dots[:, 2]) / 2 - x0, top - (dots[:, 1] + dots[:, 3]) / 2,
                                     np.full(len(dots), 40.0)])
             marks = []
-            for l, b, r, t in self._boxes(own | points):
+            for l, b, r, t in self._boxes(own | points | spread):
                 if r - l > 3.0 and t - b > 3.0 and max(r - l, t - b) <= 24.0:
                     marks.append(((l + r) / 2 - x0, top - (b + t) / 2, 40.0))
                 elif max(r - l, t - b) <= 24.0:
@@ -2103,7 +2106,7 @@ class Axes:
                     marks += [(u - x0, top - v, 3.0) for u in np.arange(l, r, 6.0) for v in np.arange(b, t, 6.0)]
             # Text already on the plot, such as a reference line's label, is no place for a label at all, nor right
             # beside it, where the two would read as one
-            for l, b, r, t in self._boxes({id(a) for a in self.artists if a['kind'] != 'text' or id(a) in own}):
+            for l, b, r, t in self._boxes({id(a) for a in self.artists if a['kind'] != 'text' or id(a) in own | spread}):
                 em = notes[0]['size']
                 marks += [(u - x0, top - v, 150.0) for u in np.arange(l - 2.0 * em, r + 2.0 * em + 3.0, 3.0)
                           for v in np.arange(b - 0.3 * em, t + 0.3 * em + 3.0, 3.0)]

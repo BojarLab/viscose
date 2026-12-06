@@ -3745,6 +3745,17 @@ def test_spread_glyphs_stack_across_both_sides_of_their_points():
             assert a[3] <= b[1] + 1e-6 or b[3] <= a[1] + 1e-6 or a[2] <= b[0] or b[2] <= a[0]
 
 
+def test_spread_glyphs_beside_directly_named_groups_settle():
+    # Placing the groups' names once asked where the spread glyphs went, which asked where the names went, without end
+    fig, ax = vc.subplots(figsize = (5, 4))
+    ax.scatter([0, 1, 2, 3, 4, 5], [1.0, 1.1, 0.2, 0.3, 0.25, 0.15], hue = ['up', 'up', 'flat', 'flat', 'flat', 'flat'])
+    ax.annotate('abcd|ab', (0, 1.0), glyph = _beads, spread = True)
+    ax.annotate('abc|a', (1, 1.1), glyph = _beads, spread = True)
+    fig.layout()
+    assert len(_symbols(fig.display_list())) == 10
+    assert {'up', 'flat'} <= {o['text'] for o in fig._canvas().ops if o['kind'] == 'text'}
+
+
 def test_legend_rows_hold_their_glyphs():
     fig, ax = vc.subplots(figsize = (5, 4))
     for name in ('abc|ab|a', 'ab', 'x1'):
