@@ -283,6 +283,11 @@ def test_importing_viscose_does_not_load_qt():
     code = ("import sys, viscose; assert not any(m.startswith('PySide6') for m in sys.modules); "
             "assert 'viscose.qt' not in sys.modules")
     subprocess.run([sys.executable, '-c', code], check = True)
+    # decks and animations, with the xml and urllib modules behind them, load when first asked for
+    code = ("import sys, viscose; assert not {'viscose.drawingml', 'viscose.motion', 'xml.sax'} & set(sys.modules); "
+            "assert callable(viscose.deck) and callable(viscose.animate) and 'viscose.motion' in sys.modules; "
+            "assert isinstance(viscose.__version__, str)")
+    subprocess.run([sys.executable, '-c', code], check = True)
 
 
 def test_a_canvas_drafts_while_redraws_come_and_settles_after(qt):
