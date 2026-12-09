@@ -9,6 +9,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 import numpy as np
 from glycorender import raster
+from . import text
 from .figure import SHADOW_DX, SHADOW_DY, UNITS, _unit
 from .palettes import _oklch
 
@@ -253,18 +254,18 @@ def name_ops(ops):
         scope = op.get('scope', ('page', 'page'))
         if op['kind'] == 'text' and op.get('glyph') is None:
             tag = op.get('line')
-            base = '%s %s' % (scope[0], op.get('name') or 'text ' + (tag[3] if tag else op['text']))
+            base = '%s %s' % (scope[0], text.reading(op.get('name') or 'text ' + (tag[3] if tag else op['text'])))
             key = ('line', tag[0]) if tag else ('text', id(op))
         elif op.get('line'):
             continue
         elif op.get('artist') is not None:
             part = op.get('part')
-            base = '%s %s' % (scope[0], op['artist']) + ('' if part is None else ' %s' % part)
+            base = text.reading('%s %s' % (scope[0], op['artist']) + ('' if part is None else ' %s' % part))
             key = ('artist', base)
         elif op.get('glyph') is not None:
             base, key = '%s glyph %s' % (scope[0], op['glyph']), ('glyph', scope[0], op['glyph'])
         elif op.get('name') is not None:
-            base, key = '%s %s' % (scope[0], op['name']), ('name', scope[0], op['name'])
+            base, key = '%s %s' % (scope[0], text.reading(op['name'])), ('name', scope[0], op['name'])
         else:
             n = counts.get(scope, 0)
             counts[scope] = n + 1
@@ -363,8 +364,8 @@ class _Slide:
         x0, y0 = math.floor(min(p[0] for p in pts)), math.floor(min(p[1] for p in pts))
         cx, cy = max(1, math.ceil(max(p[0] for p in pts)) - x0), max(1, math.ceil(max(p[1] for p in pts)) - y0)
         geometry = self._geometry(segs, x0, y0, cx, cy, op)
-        # A glycan's symbols keep SNFG's colors in any theme
-        fixed = 'glyph' in op
+        # A glycan's symbols keep SNFG's colors in any theme, inline in text too
+        fixed = 'glyph' in op or op.get('snfg', False)
         rgb = op['fill_rgb'] if op['fill'] else op['stroke_rgb']
         if op['fill'] and op.get('fill_grad'):
             fill, rgb = self._gradient(op, x0, y0, cx, cy)
@@ -514,7 +515,7 @@ class _Slide:
             w = sum(t.width(g) * op['size'] / 1000.0 + op['char_space'] for g in gids) + sum(
                 t.kern(g, h) * k for g, h in zip(gids, gids[1:]))
             start, end = min(start, op['x']), max(end, op['x'] + w)
-            runs.append((op, (op['y'] - base) / size if op['size'] < size else 0.0))
+            runs.append((op, (op['y'] - base) / size if op['size'] < size else 0.0, op['x'] + w))
         scale = math.hypot(m[0], m[1])
         rise = _ascent(ttf)
         # The box in the line's own frame, from the first baseline up by PowerPoint's ascent, as wide as the line
@@ -530,16 +531,24 @@ class _Slide:
             glow = '<a:effectLst><a:glow rad="%d">%s</a:glow></a:effectLst>' % (
                 round(halo / 2 * scale * self.k), self.theme.color(halo_rgb))
         body = []
-        for op, lift in runs:
-            bold = bool(op['ttf'].mac_style & 1)
+        for i, (op, lift, stop) in enumerate(runs):
+            # Bold and italic as the face says (its macStyle), or italic where an upright face leans
+            bold, italic = bool(op['ttf'].mac_style & 1), bool(op['ttf'].mac_style & 2 or op.get('slant'))
             sz = max(100, round((size if lift else op['size']) * scale * self.k / EMU * 100))
-            spacing = ' spc="%d"' % round(op['char_space'] * scale * self.k / EMU * 100) if op['char_space'] else ''
-            attrs = ' sz="%d"%s%s%s' % (sz, ' b="1"' if bold else '', ' i="1"' if op.get('slant') else '', spacing)
-            attrs += ' baseline="%d"' % round(lift * 100000) if lift else ''
-            body.append('<a:r><a:rPr lang="en-US"%s kern="0" dirty="0"><a:solidFill>%s</a:solidFill>%s'
-                        '<a:latin typeface=%s/><a:cs typeface=%s/></a:rPr><a:t>%s</a:t></a:r>'
-                        % (attrs, self.theme.color(op['fill_rgb'], op['fill_alpha'], 'glyph' in op), glow,
-                           quoteattr(_family(op['ttf'])), quoteattr(_family(op['ttf'])), escape(op['text'])))
+            # Space before the next run, such as math's around a relation, as spacing after this run's last character
+            gap = runs[i + 1][0]['x'] - stop if i + 1 < len(runs) else 0.0
+            parts = [(op['text'], op['char_space'])] if gap < 0.01 else [
+                (op['text'][:-1], op['char_space']), (op['text'][-1], op['char_space'] + gap)]
+            for t, space in parts:
+                if not t:
+                    continue
+                spacing = ' spc="%d"' % round(space * scale * self.k / EMU * 100) if space else ''
+                attrs = ' sz="%d"%s%s%s' % (sz, ' b="1"' if bold else '', ' i="1"' if italic else '', spacing)
+                attrs += ' baseline="%d"' % round(lift * 100000) if lift else ''
+                body.append('<a:r><a:rPr lang="en-US"%s kern="0" dirty="0"><a:solidFill>%s</a:solidFill>%s'
+                            '<a:latin typeface=%s/><a:cs typeface=%s/></a:rPr><a:t>%s</a:t></a:r>'
+                            % (attrs, self.theme.color(op['fill_rgb'], op['fill_alpha'], 'glyph' in op), glow,
+                               quoteattr(_family(op['ttf'])), quoteattr(_family(op['ttf'])), escape(t)))
         return ('<p:sp><p:nvSpPr><p:cNvPr id="%d" name=%s>%s</p:cNvPr><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>'
                 '<p:spPr><a:xfrm%s><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></a:xfrm><a:prstGeom prst="rect">'
                 '<a:avLst/></a:prstGeom><a:noFill/></p:spPr><p:txBody><a:bodyPr wrap="none" lIns="0" tIns="0" rIns="0" '

@@ -1229,6 +1229,8 @@ class Axes:
         # A curve of zeros stays flat
         curves = [y / (y.max(initial = 0.0) or 1.0) for y in heights]
         n = len(curves)
+        if labels is not None and len(labels) != n:
+            raise ValueError(f'ridgeline needs one label per curve, got {n} curves and {len(labels)} labels')
         self._add('ridges', 5, x = x, curves = curves, overlap = overlap, labels = labels)
         self.set_ylim(-0.1, n + overlap - 0.9)
         self.set_xlim(float(x.min()), float(x.max()))
@@ -1279,14 +1281,15 @@ class Axes:
         return self
 
     def annotate(self, s, xy, offset = (0.0, 0.0), size = None, color = 'ink', bold = None, ha = 'left', va = 'center',
-                 rotation = 0.0, halo = None, z = 20, svg_label = False, clip = False, spread = False,
+                 rotation = 0.0, halo = None, z = 20, svg_label = False, clip = True, spread = False,
                  linespacing = 1.25, glyph = None, y_fraction = False, vertical = False):
         """Text next to a data point, offset in points, with a halo of the page's color that keeps it readable over the
         marks. With svg_label = True, SVG output writes it the way matplotlib writes text, so that glycowork's
-        annotate_figure can replace it with a glycan drawing. With clip = True it shows only while its point is within
-        the limits. Labels with spread = True on one side of their points, such as names at the ends of lines, move
-        apart vertically as little as it takes for none to overlap, within the axes' height, each joined to its point
-        by a hairline where it had to move. Without a size it takes 8.6 points, and its halo 2.6, both scaled by the
+        annotate_figure can replace it with a glycan drawing. As in matplotlib, it shows only while its point is within
+        the limits, which a zoom or limits set by hand can leave behind, and with clip = False wherever its point lies.
+        Labels with spread = True on one side of their points, such as names at the ends of lines, move apart
+        vertically as little as it takes for none to overlap, within the axes' height, each joined to its point by a
+        hairline where it had to move. Without a size it takes 8.6 points, and its halo 2.6, both scaled by the
         palette's spacing. `glyph` draws the label instead, such as 'glycan' for its SNFG drawing (see tick_params), its
         root symbol level with the point, its box's edge there with va 'top' or 'bottom', over a die-cut halo of the
         page's color, or white as a sticker on a dark page. `y_fraction` reads y as a share of the axes' height, as in
@@ -1877,7 +1880,9 @@ class Axes:
         cats = self._cats[axis]
         lo, hi = sorted(getattr(self, axis + 'lim'))
         if ticks is None and cats:
-            ticks, labels = list(cats.values()), list(cats.keys())
+            # Categories that zooming or limits set by hand leave behind take no tick, as their labels would run off
+            shown = [(v, k) for k, v in cats.items() if lo - 1e-9 * (hi - lo) <= v <= hi + 1e-9 * (hi - lo)]
+            ticks, labels = [v for v, _ in shown], [k for _, k in shown]
         elif ticks is None and (self._xscale if axis == 'x' else self._yscale) == 'log':
             powers = range(int(math.floor(math.log10(lo))), int(math.ceil(math.log10(hi))) + 1)
             ticks = [10.0 ** e for e in powers if lo <= 10.0 ** e <= hi]
@@ -2106,7 +2111,8 @@ class Axes:
                     marks += [(u - x0, top - v, 3.0) for u in np.arange(l, r, 6.0) for v in np.arange(b, t, 6.0)]
             # Text already on the plot, such as a reference line's label, is no place for a label at all, nor right
             # beside it, where the two would read as one
-            for l, b, r, t in self._boxes({id(a) for a in self.artists if a['kind'] != 'text' or id(a) in own | spread}):
+            kept = {id(a) for a in self.artists if a['kind'] != 'text' or id(a) in own | spread}
+            for l, b, r, t in self._boxes(kept):
                 em = notes[0]['size']
                 marks += [(u - x0, top - v, 150.0) for u in np.arange(l - 2.0 * em, r + 2.0 * em + 3.0, 3.0)
                           for v in np.arange(b - 0.3 * em, t + 0.3 * em + 3.0, 3.0)]
@@ -3254,7 +3260,8 @@ class Axes:
         own, series = (self._own(a), self._series().get(id(a))) if hover else (None, None)
         across, along = ('y', 'x') if a['horizontal'] else ('x', 'y')
         for i, (x, b, v, w, rgb, free) in enumerate(zip(a['x'], a['b'], a['h'], a['w'], a['rgb'], room)):
-            if rgb is None or not pick[i] or not np.isfinite((x, b, v, w)).all():
+            # A base and height each finite can still add up past the largest float, which Python floats reach quietly
+            if rgb is None or not pick[i] or not np.isfinite((x, b, v, w, float(b) + float(v))).all():
                 continue
             rgb = self._paint(c, a, rgb, back)
             n = len(c.ops)
@@ -3780,12 +3787,15 @@ class Axes:
         for a in self.artists:
             if a['kind'] == 'ridges' and a['labels'] is not None:
                 n = len(a['curves'])
+                lo, hi = sorted(self.ylim)
                 for i, s in enumerate(self._ridge_labels):
+                    # A ridge that a zoom or a log axis leaves behind keeps its label off the page
+                    if not lo <= n - 1 - i <= hi:
+                        continue
                     t = text.spaced(pal, s)
                     tsize = 7.8 * pal.spacing if pal.caps else size + pal.spacing
                     text.draw(c, x0 - 8.0 * pal.spacing, float(self._ty(n - 1 - i)) + pal.spacing, t, tsize, ink,
-                              pal.text_bold,
-                              ha = 'right', tracking = track)
+                              pal.text_bold, ha = 'right', tracking = track)
         lo, hi = sorted(self.ylim)
         # A label held to a share of the height shows while its x is within the limits, as an image so held does
         texts = [a for a in sorted((r for r in self.artists if r['kind'] == 'text'), key = lambda r: r['order'])
@@ -3897,6 +3907,10 @@ class Axes:
             text.draw(c, px + a['_dx'], ty, a['s'], a['size'] or size, rgb, bold, ha = a['_ha'],
                       va = a['va'], rotation = a['rotation'], halo = a['halo'], halo_color = pal.color('paper'),
                       linespacing = a['linespacing'], tracking = a.get('tracking', 0.0))
+            # SNFG symbols in it keep their colors, so they recede as a glyph's do, all alike
+            for op in c.ops[n:] if receding else ():
+                if op.get('snfg'):
+                    op['fill_rgb'] = tuple(float(v) for v in pal.recede(np.array([[op['fill_rgb']]], float))[0, 0])
             # In an interactive SVG, it lights up what it names, and needs no hover text of its own
             if a.get('direct'):
                 marks.tag(c, n, series = self.legend_items[a['order'] - 10 ** 9][0], hover = ((), ()))

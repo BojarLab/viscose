@@ -196,7 +196,7 @@ class Palette:
     soft shadow that every mark casts in its own color. `caps` sets axis names in small spaced capitals. `paper` is the
     page's color, for a dark page with a light `ink`, where shades run from the strongest against the page to the
     faintest. `font` is a family as (name, regular file, bold file), found among the system's fonts, for a house or
-    journal style; without it, or where its files are missing, Century Gothic or the bundled Comfortaa. `spacing` scales
+    journal style; without it, or where its files are missing, Century Gothic or the bundled Pyranova. `spacing` scales
     the gaps, pads, legend rows, and color bars that the plot code sets itself, which suit type of about ten points, so
     that type of five or six points sits as close to its axes as a journal page wants. `minus` is the sign numbers on
     axes are written with, such as a true minus, '−', in a font that has one. `sequential` and `diverging` take stops
@@ -263,8 +263,9 @@ class Palette:
                                  f'got {getattr(self, setting)!r}')
         if len(self.a) != 4 or len(self.b) != 4:
             raise ValueError('A palette has two hues of four shades each, from dark to pale')
-        if self.font and len(self.font) != 3:
-            raise ValueError("A palette's font is (name, regular file, bold file)")
+        if self.font and len(self.font) not in (3, 5):
+            raise ValueError("A palette's font is (name, regular file, bold file), with an italic and a bold italic "
+                             "file after them where the family has them")
         if any(0 < len(v) < 2 for v in (self.sequential_stops, self.diverging_stops)):
             raise ValueError("A palette's own scale needs at least two stops")
 

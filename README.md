@@ -73,7 +73,8 @@ and SVG. Tick labels, annotations, legend entries, and clustermap rows all take 
 tick or beside its point. Tick drawings scale together to fit between their neighbors, crowded rows stagger into two
 columns, and the page grows before any label is left out. Annotations with `spread = True` find open room around their
 points, clear of the data and of each other, at the largest size that room allows, with a hairline where they stand apart.
-On a dark page they become die-cut stickers, and a glycan at heatmap size takes 1.5 kB of SVG.
+On a dark page they become die-cut stickers, and a glycan at heatmap size, linkages included, adds a quarter of a
+kilobyte to a PDF.
 
 ```python
 ax.barh(glycans, abundance)
@@ -85,6 +86,10 @@ vc.clustermap(table, glyphs = 'glycan')
 
 Labels that name no glycan, such as a sample, stay text. Any drawing can be a glyph: `vc.register_glyphs(name, maker)` takes
 a function that returns SVG for a label, for chemical structures, protein domains, or icons of your own.
+
+Glycans also set inline, as SNFG symbols within any text, such as a title, an axis name, or a tick label:
+`r'Sialylated $\snfg{Neu5Ac(a2-3)Gal(b1-4)Glc}$'` in IUPAC-condensed, or the characters of the bundled Pyranova SNFG font.
+Symbols keep SNFG's colors, bonds and outlines take the text's, and alt text and hover text read the sequence.
 
 <p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/glycans.png" alt="A volcano plot with SNFG glycan drawings beside its points, and a bar chart of colorectal N-glycans with their drawings as tick labels" width="100%"></p>
 
@@ -169,7 +174,7 @@ shade that falls short takes the nearest shade of its own hue that passes, and `
 
 Labels take math between dollar signs, as ported matplotlib code writes it: Greek, sub- and superscripts, fractions,
 roots, accents, upright function names and units, and TeX's spacing around relations and operators, with variables in
-italic, in the palette's own font, in every format, PowerPoint included, where italic stays italic and text stays
+italic in the italic face of the palette's own font, in every format, PowerPoint included, where italic stays italic and text stays
 editable. `\$` is a dollar sign.
 
 ```python
@@ -385,9 +390,9 @@ vc.register_palette(vc.Palette('midnight', ['#14213D', '#27477E', '#5C85C5', '#C
 fig, ax = vc.subplots(palette = 'midnight')
 ```
 
-A palette can also bring a house or journal font (`font = ('Arial', 'arial.ttf', 'arialbd.ttf')`), a true minus sign (`minus = '−'`), `spacing` that tightens every gap, pad, and legend row for six-point type, and color scales of its own (`sequential_stops`, `diverging_stops`), so a journal's figure style is one palette.
+A palette can also bring a house or journal font (`font = ('Arial', 'arial.ttf', 'arialbd.ttf')`, with its italic and bold italic files after them where the family has them), a true minus sign (`minus = '−'`), `spacing` that tightens every gap, pad, and legend row for six-point type, and color scales of its own (`sequential_stops`, `diverging_stops`), so a journal's figure style is one palette.
 
-Century Gothic is used where it is installed, and glycorender's bundled Comfortaa elsewhere.
+Century Gothic is used where it is installed, and elsewhere glycorender's bundled Pyranova, which has Century Gothic's metrics, so a figure lays out alike on every machine.
 
 ### Dark pages
 

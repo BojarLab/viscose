@@ -7,7 +7,7 @@ import re
 import threading
 from io import BytesIO
 from glycorender import pdfwrite
-from glycorender.pdfwrite import TTFont, pdfmetrics
+from glycorender.pdfwrite import TTFont, italic_of, pdfmetrics
 
 
 CAP_HEIGHT = 0.72
@@ -25,7 +25,8 @@ _missing = set()
 
 @contextlib.contextmanager
 def family(font, top = None, bottom = None):
-    """Text measured and drawn in a palette's (name, regular file, bold file) family while inside, or in the default
+    """Text measured and drawn in a palette's (name, regular file, bold file[, italic file, bold italic file]) family
+    while inside, or in the default
     family for an empty one; lines at most `top` points large and no run of them, sub- and superscripts included,
     under `bottom`, as a medium's type asks (see Figure.for_medium)."""
     before = getattr(_family, 'font', ()), getattr(_family, 'top', None), getattr(_family, 'bottom', None)
@@ -38,31 +39,70 @@ def family(font, top = None, bottom = None):
 
 def fonts():
     """Regular and bold font names, registered once: the current palette's family where this machine has it, else
-    Century Gothic, else glycorender's bundled Comfortaa."""
+    glycorender's house family, Century Gothic or its bundled Pyranova, which has Century Gothic's metrics, the same
+    family GlycoDraw sets its labels in, whichever is drawn first. Each comes with its own italic faces where they
+    are there ('X-Italic' and 'X-BoldItalic', which italic_of finds), so that italic never brings in another family;
+    a family without them leans its upright faces by SLANT."""
     font = getattr(_family, 'font', ())
     if font and font[0] not in _missing:
-        name, regular, bold = font
+        name, regular, bold, *italics = font
         if name + '-Bold' not in pdfmetrics.fonts:
             try:
                 pdfmetrics.registerFont(TTFont(name, regular))
                 pdfmetrics.registerFont(TTFont(name + '-Bold', bold))
             except FileNotFoundError:
                 _missing.add(name)
+            if name not in _missing and len(italics) == 2:
+                try:
+                    faces = TTFont(name + '-Italic', italics[0]), TTFont(name + '-BoldItalic', italics[1])
+                    pdfmetrics.registerFont(faces[0])
+                    pdfmetrics.registerFont(faces[1])
+                except FileNotFoundError:
+                    pass
         if name not in _missing:
             return name, name + '-Bold'
-    if 'CenturyGothic-Bold' in pdfmetrics.fonts:
-        return 'CenturyGothic', 'CenturyGothic-Bold'
-    if 'Comfortaa-Bold' in pdfmetrics.fonts:
-        return 'Comfortaa', 'Comfortaa-Bold'
-    try:
-        pdfmetrics.registerFont(TTFont('CenturyGothic', 'GOTHIC.TTF'))
-        pdfmetrics.registerFont(TTFont('CenturyGothic-Bold', 'GOTHICB.TTF'))
-        return 'CenturyGothic', 'CenturyGothic-Bold'
-    except FileNotFoundError:
-        root = os.path.join(os.path.dirname(pdfwrite.__file__), 'fonts')
-        pdfmetrics.registerFont(TTFont('Comfortaa', os.path.join(root, 'Comfortaa-Regular.ttf')))
-        pdfmetrics.registerFont(TTFont('Comfortaa-Bold', os.path.join(root, 'Comfortaa-Bold.ttf')))
-        return 'Comfortaa', 'Comfortaa-Bold'
+    # The house family, which glycorender registers once for GlycoDraw and viscose alike
+    name = pdfwrite.register_bundled_fonts()
+    return name, name + '-Bold'
+
+
+# glycorender's Pyranova SNFG: monosaccharides by name or by private-use character, and linkages, set as SNFG symbols
+# and bonds in color, inline in any text through $\snfg{...}$ or those characters
+_SYMBOL_CHARS = re.compile('[\ue000-\ue2ff]+')
+
+
+def snfg():
+    """The SNFG font's TrueType reader, registered once as 'PyranovaSNFG'."""
+    if 'PyranovaSNFG' not in pdfmetrics.fonts:
+        pdfmetrics.registerFont(TTFont('PyranovaSNFG', os.path.join(os.path.dirname(pdfwrite.__file__), 'fonts',
+                                                                    'PyranovaSNFG-Regular.ttf')))
+    return pdfmetrics.fonts['PyranovaSNFG'].ttf
+
+
+@functools.lru_cache(1)
+def _spellings():
+    """Each of the SNFG font's private-use characters as the name or linkage that sets it, the plainest where several
+    do (a bond's (a1-4) before its (α1-4))."""
+    ttf = snfg()
+    chars = {g: chr(c) for c, g in ttf.cmap.items()}
+    spelled = {}
+    for lig, parts in ttf.ligatures().items():
+        text = ''.join(chars.get(g, '') for g in parts)
+        if lig not in spelled or (not text.isascii(), len(text), text) < (not spelled[lig].isascii(),
+                                                                         len(spelled[lig]), spelled[lig]):
+            spelled[lig] = text
+    return {chr(c): spelled.get(g, chr(c)) for c, g in ttf.cmap.items() if 0xE000 <= c < 0xE300}
+
+
+@functools.lru_cache(4096)
+def _symbol(g):
+    """An SNFG glyph's ink box (x0, y0, x1, y1) and advance, per point of type, over all its layers."""
+    ttf = snfg()
+    points = [(a[i], a[i + 1]) for layer, _ in ttf.layers(g) or [(g, None)] for _, a in ttf.outline(layer)
+              for i in range(0, len(a), 2)]
+    em, xs, ys = ttf.units_per_em, [p[0] for p in points], [p[1] for p in points]
+    return ((min(xs) / em, min(ys) / em, max(xs) / em, max(ys) / em) if points else (0.0, 0.0, 0.0, 0.0),
+            ttf.width(g) / 1000.0)
 
 
 def runs(text):
@@ -70,6 +110,8 @@ def runs(text):
     reading: '$\\frac{a}{b}$' as 'a/b', which alt text, hover text, and names take."""
     out = []
     text = str(text)
+    if _SYMBOL_CHARS.search(text):
+        text = _SYMBOL_CHARS.sub(lambda m: ''.join(_spellings().get(ch, ch) for ch in m.group()), text)
     if '$' in text:
         text = ''.join(_reading(_parse(_tokens(v))) if i % 2 else v.replace('\\$', '$')
                        for i, v in enumerate(_MATH.split(text)))
@@ -79,6 +121,15 @@ def runs(text):
         else:
             out.append((piece, 0.0, 1.0))
     return out
+
+
+def reading(text):
+    """Text with its math and SNFG symbols as they read, as in runs, for shape names and hover text; anything else as
+    given, so that names without them stay as they were."""
+    text = str(text)
+    if '$' not in text and not _SYMBOL_CHARS.search(text):
+        return text
+    return ''.join(t for t, _, _ in runs(text))
 
 
 # Math between unescaped dollar signs, a TeX subset: Greek, symbols, sub- and superscripts, fractions, roots, accents,
@@ -91,7 +142,9 @@ _GREEK = dict(zip(
     'αβγδεεζηθθικλμνξοπρστυφφχψωΓΔΘΛΞΠΣΥΦΨΩ'))
 _SYMBOLS = {**_GREEK, 'cdot': '·', 'times': '×', 'pm': '±', 'leq': '≤', 'le': '≤', 'geq': '≥', 'ge': '≥', 'neq': '≠',
             'ne': '≠', 'approx': '≈', 'sim': '~', 'infty': '∞', 'partial': '∂', 'to': '→', 'rightarrow': '→',
-            'leftarrow': '←', 'leftrightarrow': '↔', 'circ': '°', 'degree': '°', 'prime': '′', 'ldots': '…',
+            'leftarrow': '←', 'gets': '←', 'leftrightarrow': '↔', 'uparrow': '↑', 'downarrow': '↓',
+            'updownarrow': '↕', 'equiv': '≡', 'div': '÷', 'bullet': '•', 'surd': '√', 'dagger': '†', 'ddagger': '‡',
+            'S': '§', 'P': '¶', 'circ': '°', 'degree': '°', 'prime': '′', 'ldots': '…',
             'dots': '…', 'cdots': '···', 'sum': '∑', 'prod': '∏', 'int': '∫', 'AA': 'Å', 'ell': 'ℓ', 'hbar': 'ħ',
             'cap': '∩', 'neg': '¬', 'lnot': '¬', '%': '%', '$': '$', '#': '#', '&': '&', '_': '_', '{': '{', '}': '}',
             '|': '||', 'langle': '<', 'rangle': '>', 'backslash': '\\'}
@@ -103,11 +156,13 @@ _SPACES = {',': 0.17, ':': 0.22, '>': 0.22, ';': 0.28, ' ': 0.25, 'quad': 1.0, '
 _ACCENTS = {'bar': ('rule', '̄'), 'overline': ('rule', '̅'), 'hat': ('ˆ', '̂'),
             'widehat': ('ˆ', '̂'), 'tilde': ('˜', '̃'), 'widetilde': ('˜', '̃'), 'dot': ('˙', '̇'),
             'ddot': ('¨', '̈'), 'vec': ('→', '⃗')}
-# How far italic slants, as a share of the height, about 11 degrees
-SLANT = 0.2
+# How far italic slants where a family has no italic face, as a share of the height: Century Gothic Italic's angle,
+# at which glycorender leans every
+# italic too, as Century Gothic's italic is its upright leaning so
+SLANT = math.tan(math.radians(7.6))
 # Signs that TeX sets as relations and as binary operators
-_RELATIONS = '=<>≤≥≠≈~→←↔'
-_OPERATORS = '+−±×·∩'
+_RELATIONS = '=<>≤≥≠≈≡~→←↔'
+_OPERATORS = '+−±×÷·•∩'
 
 
 def _styled(nodes, italic):
@@ -136,7 +191,8 @@ def _tokens(tex):
 
 def _parse(tokens, stop = None):
     """Math as nodes: ('t', text, italic), ('script', base, sub, sup), ('frac', num, den), ('sqrt', index, radicand),
-    ('accent', name, base), and ('space', ems), from tokens, which it takes from the front, up to `stop`."""
+    ('accent', name, base), ('snfg', glycan), and ('space', ems), from tokens, which it takes from the front, up to
+    `stop`."""
     out = []
     def group():
         # One argument: a braced group, or else the next single token
@@ -189,6 +245,8 @@ def _parse(tokens, stop = None):
                 node = ('accent', name, group())
             elif name in ('text', 'textrm', 'textbf', 'mbox'):
                 node = ('t', words(), False)
+            elif name == 'snfg':
+                node = ('snfg', words())
             elif name in ('mathrm', 'operatorname', 'mathbf', 'mathsf', 'mathit'):
                 # Math in one style throughout: upright, as units and names, or italic
                 node = ('group', _styled(group(), name == 'mathit'))
@@ -241,6 +299,8 @@ def _reading(nodes):
             out.append('√' + wrap(_reading(node[2])))
         elif kind == 'accent':
             out.append(_reading(node[2]) + _ACCENTS[node[1]][1])
+        elif kind == 'snfg':
+            out.append(''.join(_spellings().get(ch, ch) for ch in node[1]))
         else:
             out.append(' ' if node[1] > 0.1 else '')
     return ''.join(out)
@@ -254,43 +314,54 @@ def _ink(name, ch):
     return (min(ys) / ttf.units_per_em, max(ys) / ttf.units_per_em) if ys else (0.0, 0.0)
 
 
-def _set(nodes, name, size, x, rise, k, least):
-    """Math nodes laid out from x: (text, x, rise, scale, slant) pieces and rules (None, points, thickness), with rise
-    and points' heights in sizes of type and x in points, and how far it advances, its ink's top, and its bottom."""
-    pieces, top, bottom, start = [], 0.0, 0.0, x
+def _set(nodes, name, size, x, rise, k, fit):
+    """Math nodes laid out from x: (text, x, rise, scale, slant) pieces, SNFG glyphs as (glyph id, x, rise, scale, 0),
+    and rules (None, points, thickness), with rise and points' heights in sizes of type and x in points, and how far it
+    advances, its ink's top, and its bottom. `fit` is the least scale a run takes and the tracking its letters take,
+    as draw spaces them."""
+    (least, tracking), pieces, top, bottom = fit, [], 0.0, 0.0
     for node in nodes:
         kind = node[0]
         if kind == 't':
             if not node[1]:
                 continue
             k_ = max(k, least)
+            face = italic_of(name) or name if node[2] else name
             pieces.append((node[1], x, rise, k_, SLANT if node[2] else 0.0))
-            x += pdfmetrics.stringWidth(node[1], name, size * k_)
-            top = max([top] + [rise + k_ * _ink(name, ch)[1] for ch in node[1]])
-            bottom = min([bottom] + [rise + k_ * _ink(name, ch)[0] for ch in node[1]])
+            x += pdfmetrics.stringWidth(node[1], face, size * k_) + tracking * len(node[1])
+            top = max([top] + [rise + k_ * _ink(face, ch)[1] for ch in node[1]])
+            bottom = min([bottom] + [rise + k_ * _ink(face, ch)[0] for ch in node[1]])
             # An italic run leans past its advance, which upright text after it gives back
             x += 0.04 * size * k_ if node[2] else 0.0
+        elif kind == 'snfg':
+            # As a shaper sets the SNFG font: names and linkages become symbols and bonds, which join
+            k_ = max(k, least)
+            for g in snfg().shape(node[1]):
+                (_, y0, _, y1), advance = _symbol(g)
+                pieces.append((g, x, rise, k_, 0.0))
+                top, bottom = max(top, rise + k_ * y1), min(bottom, rise + k_ * y0)
+                x += advance * size * k_
         elif kind == 'group':
-            found, x, t, b = _set(node[1], name, size, x, rise, k, least)
+            found, x, t, b = _set(node[1], name, size, x, rise, k, fit)
             pieces += found
             top, bottom = max(top, t), min(bottom, b)
         elif kind == 'space':
             x += node[1] * size * k
         elif kind == 'script':
-            found, x, t, b = _set([node[1]], name, size, x, rise, k, least)
+            found, x, t, b = _set([node[1]], name, size, x, rise, k, fit)
             pieces += found
             ends = x
             for part, lift in ((node[2], -0.22 if node[3] is None else -0.28), (node[3], max(0.38, t - rise - 0.35))):
                 if part:
-                    got, end, t2, b2 = _set(part, name, size, x, rise + lift * k, k * 0.7, least)
+                    got, end, t2, b2 = _set(part, name, size, x, rise + lift * k, k * 0.7, fit)
                     pieces += got
                     ends, top, bottom = max(ends, end), max(top, t2), min(bottom, b2)
             x = ends
             top, bottom = max(top, t), min(bottom, b)
         elif kind == 'frac':
             small = max(0.5, k * 0.75)
-            num = _set(node[1], name, size, 0.0, 0.0, small, least)
-            den = _set(node[2], name, size, 0.0, 0.0, small, least)
+            num = _set(node[1], name, size, 0.0, 0.0, small, fit)
+            den = _set(node[2], name, size, 0.0, 0.0, small, fit)
             pad, wide = 0.12 * size * k, max(num[1], den[1])
             # The bar on the math axis, half the height of a lowercase letter, with each part clear of it
             axis = rise + 0.27 * k
@@ -304,7 +375,7 @@ def _set(nodes, name, size, x, rise, k, least):
             top, bottom = max(top, up + num[2]), min(bottom, down + den[3])
             x += 2 * pad + wide
         elif kind == 'sqrt':
-            got, end, t, b = _set(node[2], name, size, x + 0.5 * size * k, rise, k, least)
+            got, end, t, b = _set(node[2], name, size, x + 0.5 * size * k, rise, k, fit)
             t, b = max(t, rise + 0.5 * k), min(b, rise)
             over = t + 0.1 * k
             em = size * k
@@ -312,12 +383,12 @@ def _set(nodes, name, size, x, rise, k, least):
                                   (x + 0.24 * em, b - 0.04 * k), (x + 0.42 * em, over), (end + 0.06 * em, over)],
                            0.06 * k))
             if node[1]:
-                index = _set(node[1], name, size, x, rise + 0.45 * k, k * 0.5, least)
+                index = _set(node[1], name, size, x, rise + 0.45 * k, k * 0.5, fit)
                 pieces += index[0]
             pieces += got
             top, bottom, x = max(top, over + 0.03 * k), min(bottom, b - 0.04 * k), end + 0.12 * em
         elif kind == 'accent':
-            got, end, t, b = _set(node[2], name, size, x, rise, k, least)
+            got, end, t, b = _set(node[2], name, size, x, rise, k, fit)
             pieces += got
             mark = _ACCENTS[node[1]][0]
             if mark == 'rule':
@@ -376,23 +447,31 @@ def _pieces(line, name, size, tracking, tabular):
     end. Tabular figures each take the same cell, centered in it and never kerned, which takes a piece per character
     in a font whose figures differ."""
     least = (getattr(_family, 'bottom', None) or 0.0) / size if size else 0.0
+    if _SYMBOL_CHARS.search(line):
+        # SNFG characters become symbols, as math of their own in text and as a command within math
+        line = ''.join('$%s$' % _SYMBOL_CHARS.sub(lambda m: '\\snfg{%s}' % m.group(), part) if i % 2 else
+                       _SYMBOL_CHARS.sub(lambda m: '$\\snfg{%s}$' % m.group(), part)
+                       for i, part in enumerate(_MATH.split(line)))
     if _MATH.search(line):
         # Text and math in turn, math as its layout sets it, with rules (None, points, thickness) among the pieces
         pieces, pen = [], 0.0
         for i, part in enumerate(_MATH.split(line)):
             if i % 2:
-                found, pen, _, _ = _set(_parse(_tokens(part)), name, size, pen, 0.0, 1.0, least)
+                found, pen, _, _ = _set(_parse(_tokens(part)), name, size, pen, 0.0, 1.0, (least, tracking))
                 pieces += found
             elif part:
                 found, w, _ = _pieces(part, name, size, tracking, tabular)
                 pieces += [(p[0], p[1] + pen, *p[2:]) for p in found]
                 pen += w
-        inked = [p for p in pieces if p[0] is not None and p[0].strip()]
+        inked = [p for p in pieces if isinstance(p[0], int) or p[0] is not None and p[0].strip()]
         if not inked:
             return pieces, pen, (0.0, 0.0)
-        starts = [p[1] + _bearings(name, p[0][0])[0] * size * p[3] for p in inked]
-        ends = [p[1] + pdfmetrics.stringWidth(p[0], name, size * p[3]) - _bearings(name, p[0][-1])[1] * size * p[3]
-                for p in inked]
+        face = lambda p: italic_of(name) or name if p[4] else name
+        starts = [p[1] + (_symbol(p[0])[0][0] if isinstance(p[0], int) else
+                          _bearings(face(p), p[0][0])[0]) * size * p[3] for p in inked]
+        ends = [p[1] + (_symbol(p[0])[0][2] * size * p[3] if isinstance(p[0], int) else
+                        pdfmetrics.stringWidth(p[0], face(p), size * p[3]) + tracking * (len(p[0]) - 1) -
+                        _bearings(face(p), p[0][-1])[1] * size * p[3]) for p in inked]
         return pieces, pen, (min(starts), pen - max(ends))
     cell = _figures(name) if tabular else None
     pieces, pen, ends = [], 0.0, []
@@ -422,7 +501,7 @@ def width(text, size, bold = False, tracking = 0.0, tabular = False):
     if '\n' in str(text):
         return max(width(line, size, bold, tracking, tabular) for line in str(text).split('\n'))
     name = fonts()[1 if bold else 0]
-    if tabular and _figures(name) is not None or _MATH.search(str(text)):
+    if tabular and _figures(name) is not None or _MATH.search(str(text)) or _SYMBOL_CHARS.search(str(text)):
         return _pieces(str(text), name, size, tracking, tabular)[1]
     least = (getattr(_family, 'bottom', None) or 0.0) / size if size else 0.0
     return sum(pdfmetrics.stringWidth(t, name, size * max(k, least)) + tracking * len(t) for t, _, k in runs(text))
@@ -438,8 +517,9 @@ def decimal(labels):
 
 
 def outline(c, ttf, text, x, y, size, tracking = 0.0):
-    """A string's glyph outlines as one path, so that it can be stroked into a halo."""
-    p, pen, gids = c.beginPath(), x, [ttf.gid(ch) for ch in text]
+    """A string's glyph outlines as one path, so that it can be stroked into a halo, or filled, as an SNFG symbol's
+    layers are; `text` may also be glyph ids."""
+    p, pen, gids = c.beginPath(), x, [ttf.gid(ch) for ch in text] if isinstance(text, str) else text
     k = size / ttf.units_per_em
     for n, g in enumerate(gids):
         cur = (0.0, 0.0)
@@ -482,6 +562,7 @@ def draw(c, x, y, text, size, color, bold = False, ha = 'left', va = 'baseline',
                  size, color, bold, ha, va, rotation, tracking, halo, halo_color, tabular = tabular)
         return
     name = fonts()[1 if bold else 0]
+    italic = italic_of(name)
     pieces, w, (lead, tail) = _pieces(text, name, size, tracking, tabular)
     if tabular:
         lead = tail = 0.0
@@ -492,7 +573,8 @@ def draw(c, x, y, text, size, color, bold = False, ha = 'left', va = 'baseline',
     c.translate(x, y)
     if rotation:
         c.rotate(rotation)
-    texts, rules = [p for p in pieces if p[0] is not None], [p for p in pieces if p[0] is None]
+    texts, rules = [p for p in pieces if isinstance(p[0], str)], [p for p in pieces if p[0] is None]
+    symbols = [p for p in pieces if isinstance(p[0], int)]
     def ruled(width, rgb):
         # A fraction's bar, a root's sign, and an accent's rule, as strokes in the text's color
         for _, points, thick in rules:
@@ -513,18 +595,21 @@ def draw(c, x, y, text, size, color, bold = False, ha = 'left', va = 'baseline',
         c.setLineJoin(1)
         for t, at, rise, k, slant in texts:
             c.saveState()
-            if slant:
-                # Italic leans about its own baseline, which keeps its place in the line
+            if slant and not italic:
+                # Italic without an italic face leans about its own baseline, which keeps its place in the line
                 c.transform(1.0, 0.0, slant, 1.0, -slant * (dy + rise * size), 0.0)
-            c.drawPath(outline(c, pdfmetrics.fonts[name].ttf, t, dx + at, dy + rise * size, size * k, tracking),
-                       fill = 0, stroke = 1)
+            c.drawPath(outline(c, pdfmetrics.fonts[italic if slant and italic else name].ttf, t, dx + at,
+                               dy + rise * size, size * k, tracking), fill = 0, stroke = 1)
             c.restoreState()
+        for g, at, rise, k, _ in symbols:
+            for layer, _ in snfg().layers(g) or [(g, None)]:
+                c.drawPath(outline(c, snfg(), [layer], dx + at, dy + rise * size, size * k), fill = 0, stroke = 1)
         ruled(halo, halo_color)
         c.restoreState()
     c.setFillColorRGB(*color, alpha = 1.0)
     for t, at, rise, k, slant in texts:
-        c.setFont(name, size * k)
-        if slant:
+        c.setFont(italic if slant and italic else name, size * k)
+        if slant and not italic:
             c.saveState()
             c.transform(1.0, 0.0, slant, 1.0, -slant * (dy + rise * size), 0.0)
             c.drawString(dx + at, dy + rise * size, t, charSpace = tracking)
@@ -533,11 +618,20 @@ def draw(c, x, y, text, size, color, bold = False, ha = 'left', va = 'baseline',
             c.ops[-1]['slant'] = (slant, dy + rise * size)
         else:
             c.drawString(dx + at, dy + rise * size, t, charSpace = tracking)
+    # An SNFG symbol's layers as filled outlines, in the SNFG's colors, its outline and bonds in the text's
+    for g, at, rise, k, _ in symbols:
+        for layer, rgb in snfg().layers(g) or [(g, None)]:
+            c.setFillColorRGB(*(rgb or color), alpha = 1.0)
+            c.drawPath(outline(c, snfg(), [layer], dx + at, dy + rise * size, size * k), fill = 1, stroke = 0)
+            # SNFG's own colors, which a theme in PowerPoint keeps and a highlight recedes as a glyph's
+            if rgb:
+                c.ops[-1]['snfg'] = True
     ruled(0.0, color)
     c.restoreState()
     # PowerPoint sets the line's runs as one text box, aligned as asked, with its halo as a glow, where they follow one
     # another along it; a fraction, a root, or an accent sets each run in a box of its own, and draws its rules
-    if getattr(c, 'shapes', False) and not rules and all(b[1] >= a[1] for a, b in zip(texts, texts[1:])):
+    if getattr(c, 'shapes', False) and not rules and not symbols and all(b[1] >= a[1]
+                                                                         for a, b in zip(texts, texts[1:])):
         for op in c.ops[n:]:
             op['line'] = (n, ha, dy, ''.join(t for t, _, _ in runs(text)), halo, tuple(halo_color))
 
@@ -548,6 +642,7 @@ GLYPH_SYMBOL = 1.0
 GLYPH_MIN = 0.45
 # How far a die-cut layer reaches past the ink, in symbols, as GlycoDraw's own stickers do
 GLYPH_CUT = 0.18
+
 
 def _glycan(label, vertical):
     """A glycan's SNFG drawing from glycowork, or None for a label that names none. Imported here, as glycowork itself
@@ -663,7 +758,6 @@ def glyph(maker, label, vertical = False):
         end = min(s[along] for s in symbols) if vertical else max(s[along] for s in symbols)
         ends = [s for s in symbols if abs(s[along] - end) < 0.1 * unit]
         inward = 1.0 if vertical else -1.0
-
         def chain(s):
             n = 1
             while True:
@@ -672,7 +766,6 @@ def glyph(maker, label, vertical = False):
                 if s is None:
                     return n
                 n += 1
-
         root = max(ends, key = lambda s: (chain(s), sum(abs(t[across] - s[across]) < 0.1 * unit for t in symbols)))[1:]
     to_unit = (1.0 / unit, 0.0, 0.0, 1.0 / unit, -root[0] / unit, -root[1] / unit)
     # Shapes of one paint and transform become one path, each joining the latest such path that nothing drawn since

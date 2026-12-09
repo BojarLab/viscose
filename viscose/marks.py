@@ -145,7 +145,7 @@ def crowd(pal, parts, box):
         iy = np.clip(((by + bh - ys) / CROWD_CELL).astype(int), 0, gh - 1)
         depth = np.bincount(iy * gw + ix, weights = math.pi * rs * rs / CROWD_CELL ** 2,
                             minlength = gw * gh).reshape(gh, gw).astype(np.float32)
-        depth = raster._box_blur(depth, max(CROWD_SMOOTH, CROWD_SPREAD * float(np.median(rs))) / CROWD_CELL)
+        depth = raster.box_blur(depth, max(CROWD_SMOOTH, CROWD_SPREAD * float(np.median(rs))) / CROWD_CELL)
         if depth.max() < CROWD:
             out.append((None, np.ones(len(xs), bool), np.zeros(len(xs), bool)))
             continue

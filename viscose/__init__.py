@@ -11,7 +11,8 @@ from .text import register_glyphs
 
 
 def __getattr__(name):
-    # Loaded when first asked for: importlib.metadata, and drawingml and motion with the xml and urllib modules they pull in, cost more than half of importing viscose
+    # Loaded when first asked for: importlib.metadata, and drawingml and motion with the xml and urllib modules they
+    # pull in, cost more than half of importing viscose
     if name == '__version__':
         from importlib.metadata import version, PackageNotFoundError
         try:

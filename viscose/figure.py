@@ -20,6 +20,7 @@ from pathlib import Path
 from dataclasses import dataclass, fields, replace
 import numpy as np
 from glycorender import pdfwrite, raster
+from glycorender.ttf import TTF, subset_web
 from . import marks, text
 from .axes import Axes, LABEL_MIN, PLOT_SHARE_MARGINS, _listed, _plain
 from .palettes import (AURA, COUTURE, CVD_MIN, LC_LARGE, LC_MARK, LC_TEXT, LUMEN, POSTER, Palette, _darks, _from_oklch,
@@ -410,7 +411,7 @@ def _shadow_layer(ops, width, height, dpi, strength):
     # back in at the opposite edge, and at the given strength: a soft shadow is this darkening. A channel per thread,
     # each a plane of its own, whose loops run along rows
     def dark(i):
-        found = raster._box_blur((1.0 - BYTES[img[..., i]]) * alpha, radius)
+        found = raster.box_blur((1.0 - BYTES[img[..., i]]) * alpha, radius)
         moved = np.zeros_like(found)
         moved[dy:, dx:] = found[:found.shape[0] - dy, :found.shape[1] - dx]
         return moved * strength
@@ -519,7 +520,8 @@ def _hovered(svg, ops):
             names, said = hover if hover is not None else ((), (' · '.join(series), ))
             # A line, or a legend entry or label that names a series, stands for all of it; a tick label lights up
             # what it names, and keeps to no panel, as it never fades
-            table.append([[str(k) for k in names], [str(s) for s in said], series,
+            # The box says math and SNFG symbols as they read, while names stay as given, which other figures match
+            table.append([[str(k) for k in names], [text.reading(s) for s in said], series,
                           None if scope is None or op.get('tick') else int(scope[0][1:]),
                           int(hover is None or hover == ((), ()))])
         rows.append(found[key])
@@ -542,13 +544,27 @@ def _night(rules, dark_when = None):
     return rules(':is(%s) #%s' % (dark_when, THEME_PREFIX))
 
 
-def _hover_style(pal, dark = None, dark_when = None):
+def _hover_style(pal, dark = None, dark_when = None, said = ()):
     """An interactive SVG's rules, scoped to the drawing's id: how the rest of a panel fades, with the soft shadow, and
     the hover box in the page's colors, those of `dark` in a dark theme (see _night), and nothing of either in
-    print."""
-    scope = '#' + THEME_PREFIX
-    family = ', '.join("'%s'" % f for f in dict.fromkeys(([pal.font[0]] if pal.font else []) + [
-        'Century Gothic', 'CenturyGothic', 'Comfortaa'])) + ', sans-serif'
+    print. In the house font, the box is set in Century Gothic where the reader has it, else in Pyranova, carried as a
+    WOFF font of only the characters it says (`said`, a list per element, whose first line is bold), so it reads
+    alike on every machine."""
+    scope, faces = '#' + THEME_PREFIX, ''
+    root = os.path.join(os.path.dirname(pdfwrite.__file__), 'fonts')
+    regular, bold = ''.join(s for r in said for s in r[1:]), ''.join(r[0] for r in said if r)
+    subsets = [(weight, local, subset_web(TTF(os.path.join(root, 'Pyranova-%s.ttf' % style)), chars))
+               for weight, style, local, chars in (
+                   ('normal', 'Regular', "local('Century Gothic'),local('CenturyGothic')", regular),
+                   ('bold', 'Bold', "local('Century Gothic Bold'),local('CenturyGothic-Bold')", bold))
+               if chars.strip() and not pal.font]
+    # Named after both subsets, as an @font-face holds for the whole page, where figures of other names may meet
+    house = ['vc%08x' % zlib.crc32(b''.join(font for _, _, font in subsets))] if subsets else []
+    for weight, local, font in subsets:
+        faces += ("@font-face{font-family:%s;font-weight:%s;src:%s,url(data:font/woff;base64,%s) "
+                  "format('woff')}" % (house[0], weight, local, base64.b64encode(font).decode('ascii')))
+    family = ', '.join("'%s'" % f for f in dict.fromkeys(([pal.font[0]] if pal.font else []) + house + [
+        'Century Gothic', 'CenturyGothic', 'Pyranova'])) + ', sans-serif'
     box = lambda p, s = scope: ('{0} .vc-tip rect{{fill:{1};stroke:{2}}}{0} .vc-tip text{{fill:{3}}}'
                                 '{0} .vc-tip .vc-head{{fill:{4}}}{0} .vc-lasso{{fill:{4};stroke:{3}}}'
                                 .format(s, p.css('paper'), p.css('faint'), p.css('muted'), p.css('ink')))
@@ -563,7 +579,7 @@ def _hover_style(pal, dark = None, dark_when = None):
     night = _night(lambda s: box(dark, s), dark_when) if dark else ''
     paper = ('@media print{{{0} .vc-off,{0}.vc-lit .vc-shadow{{opacity:1}}{1}{{fill-opacity:0;stroke-opacity:0}}'
              '{0} .vc-tip,{0} .vc-lasso{{display:none}}}}'.format(scope, hit))
-    return '<style>%s%s%s%s</style>\n' % (rules, box(pal), night, paper)
+    return '<style>%s%s%s%s%s</style>\n' % (faces, rules, box(pal), night, paper)
 
 
 def _frozen(v):
@@ -589,12 +605,12 @@ def _paints(op):
 def _gradient_def(key, name):
     """A gradient as svgout.emit writes one, under its own name."""
     kind, geo, stops = key
-    inner = ''.join('<stop offset="%s" stop-color="%s" stop-opacity="%s" />' % (pdfwrite._fmt(o), _css(c[:3]),
-                                                                                 pdfwrite._fmt(c[3])) for o, c in stops)
+    inner = ''.join('<stop offset="%s" stop-color="%s" stop-opacity="%s" />' % (pdfwrite.fmt(o), _css(c[:3]),
+                                                                                 pdfwrite.fmt(c[3])) for o, c in stops)
     tag, axes = ('radialGradient', ('cx', 'cy', 'r')) if kind == 'radial' else ('linearGradient', ('x1', 'y1', 'x2',
                                                                                                    'y2'))
     return '<%s id="%s" gradientUnits="userSpaceOnUse" %s>%s</%s>' % (
-        tag, name, ' '.join('%s="%s"' % (a, pdfwrite._fmt(v)) for a, v in zip(axes, geo)), inner, tag)
+        tag, name, ' '.join('%s="%s"' % (a, pdfwrite.fmt(v)) for a, v in zip(axes, geo)), inner, tag)
 
 
 class _Themes:
@@ -632,7 +648,7 @@ class _Themes:
             else:
                 rule.append('%s:var(%s)' % (prop, self.colors.setdefault(new[0], '--c%d' % len(self.colors))))
             if new[1] != old[1]:
-                rule.append('%s-opacity:%s' % (prop, pdfwrite._fmt(new[1])))
+                rule.append('%s-opacity:%s' % (prop, pdfwrite.fmt(new[1])))
         return self.rules.setdefault(';'.join(rule), 'k%d' % len(self.rules)) if rule else None
 
     def style(self, dark_when = None):
@@ -872,8 +888,9 @@ class Figure:
         # How much larger the page prints than it is laid out, for a medium (see for_medium), and that medium's name
         self._zoom, self._medium = 1.0, None
         # Every text and mark meets APCA's contrast and every color of a plot stays apart for every reader, by shades
-        # adjusted where they fail, which `adjusted` lists as (was, is, why)
-        self.legible, self.adjusted = True, []
+        # adjusted where they fail, which `adjusted` lists as (was, is, why), and `_recolored` holds what each move
+        # replaced, which every layout puts back first, so that it starts from the colors as drawn
+        self.legible, self.adjusted, self._recolored = True, [], []
         # Glyphs take the room of a dark page's sticker cut on a light page too, as in an SVG of both themes
         self._stickers = False
 
@@ -1287,6 +1304,11 @@ class Figure:
         # Brackets stretch an axis shared by several, so all start over before any sets its limits
         for ax in self.axes:
             ax._lift, ax._lead, ax._merged = 1.0, 0.0, False
+        # Colors that the last layout made legible go back to what was drawn, as a moved color is no shade of its hue
+        # any more, and checked again it would move once more, so that a second save wrote other colors
+        for target, key, was in reversed(getattr(self, '_recolored', [])):
+            target[key] = was
+        self._recolored, self.adjusted = [], []
         # A composed panel's letter and heading take their room over the plots in the panel's top row, under those of
         # a panel holding it, which go first and lie higher by what they take (`_drops`)
         pal, self._drops = self.pal, {}
@@ -1342,6 +1364,8 @@ class Figure:
                      if apca(pal.color(c), page) < target}
             _legibles[id(pal)] = (pal, replace(pal, **fixed) if fixed else pal,
                                   [(_css(pal.color(texts[k][0])), v, 'contrast') for k, v in fixed.items()])
+            # The copy that the next layout starts from says what moved, too
+            _legibles.setdefault(id(_legibles[id(pal)][1]), _legibles[id(pal)])
         _, self.pal, notes = _legibles[id(pal)]
         self.adjusted += [n for n in notes if n not in self.adjusted]
         for ax in self.axes:
@@ -1437,10 +1461,16 @@ class Figure:
         for ax in self.axes:
             for a in ax.artists:
                 if isinstance(a.get('rgb'), (tuple, list)) and not a.get('mapped'):
+                    self._recolored.append((a, 'rgb', a['rgb']))
                     a['rgb'] = [recolor(v) for v in a['rgb']] if isinstance(a['rgb'], list) else recolor(a['rgb'])
                 if a.get('edge'):
+                    self._recolored.append((a, 'edge', a['edge']))
                     a['edge'] = (recolor(a['edge'][0]), a['edge'][1])
-            ax.legend_items = [(s, recolor(rgb), *rest) for s, rgb, *rest in ax.legend_items]
+            # Each entry in place, so that entries added after this layout stay
+            for i, (s, rgb, *rest) in enumerate(ax.legend_items):
+                if recolor(rgb) is not rgb:
+                    self._recolored.append((ax.legend_items, i, ax.legend_items[i]))
+                    ax.legend_items[i] = (s, recolor(rgb), *rest)
 
     def _place(self):
         """Rectangles for all axes. Labels that would take most of a cell, or run off the page, widen the figure instead
@@ -1948,7 +1978,7 @@ class Figure:
                 end = doc.index('>')
                 head = re.sub(r' width="[^"]*" height="[^"]*"', ' width="100%" height="100%"', doc[:end], count = 1)
                 nested.append(head + ' class="vcr%d"%s' % (i, ' display="none"' if i else '') + doc[end:])
-            size = tuple(pdfwrite._fmt(v) for v in (self.width * self._zoom, self.height * self._zoom, self.width,
+            size = tuple(pdfwrite.fmt(v) for v in (self.width * self._zoom, self.height * self._zoom, self.width,
                                                     self.height))
             svg = ('<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" id="%s" '
                    'width="%s" height="%s" viewBox="0 0 %s %s">\n<metadata>viscose</metadata>\n<style>%s</style>\n'
@@ -1982,7 +2012,8 @@ class Figure:
         # comment, as annotate_figure takes every comment and all that follows up to the next </g> for a label
         top = svg.index('\n', svg.index('<svg')) + 1
         svg = (svg[:top] + '<metadata>viscose</metadata>\n' + (theme.style(dark_when) if themes else '') +
-               (_hover_style(figure.pal, dark.pal if themes else None, dark_when) if table else '') + svg[top:])
+               (_hover_style(figure.pal, dark.pal if themes else None, dark_when,
+                             [row[1] for row in table]) if table else '') + svg[top:])
         if labels:
             svg = svg.replace('</svg>', _label_groups(c, labels, figure.height) + '\n</svg>')
         if table:
@@ -2006,7 +2037,7 @@ class Figure:
         # drawing keeps the page points that glycowork reads
         if self._zoom != 1.0:
             end = svg.index('>', svg.index('<svg'))
-            size = lambda z: ' width="%s" height="%s"' % tuple(pdfwrite._fmt(v * z) for v in (self.width, self.height))
+            size = lambda z: ' width="%s" height="%s"' % tuple(pdfwrite.fmt(v * z) for v in (self.width, self.height))
             svg = svg[:end].replace(size(1.0), size(self._zoom), 1) + svg[end:]
         return svg
 

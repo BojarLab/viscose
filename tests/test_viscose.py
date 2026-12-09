@@ -712,7 +712,7 @@ def test_text_runs_and_measure():
     assert runs('log_{2} x') == [('log', 0.0, 1.0), ('2', -0.22, 0.7), (' x', 0.0, 1.0)]
     assert runs('10^{3}')[1] == ('3', 0.38, 0.7)
     assert width('abc', 10, tracking = 1.0) == pytest.approx(width('abc', 10) + 3.0)
-    # 'abc' is as wide in Comfortaa Bold as in Comfortaa, and CI has no Century Gothic
+    # 'Title' is wider in bold, which 'abc' need not be
     assert width('Title', 10, True) != width('Title', 10)
 
 
@@ -1848,6 +1848,26 @@ def test_scalars_and_missing_values_draw_in_every_format(name):
         with warnings.catch_warnings():
             warnings.simplefilter('error')
             assert fig.to_png(36.0)[:4] == b'\x89PNG' and fig.to_pdf()[:4] == b'%PDF' and '<svg' in fig.to_svg()
+
+
+def test_zooming_leaves_no_label_off_the_page():
+    fig, ax = vc.subplots(figsize = (4, 3))
+    ax.bar(['a', 'b', 'c', 'd', 'e'], [3, 5, 2, 8, 6])
+    ax.annotate('far', (0, 3), (10, 10))
+    ax.annotate('kept', (0, 3), (10, 10), clip = False)
+    ax.annotate('near', (3, 8), (10, 10))
+    ax.set_xlim(1.5, 3.5)
+    shown = {op['text'] for op in fig._canvas().ops if op['kind'] == 'text'}
+    # Only the categories within the limits take ticks, and a label whose point left them goes, as in matplotlib
+    assert ax.xlabels == ['c', 'd'] and {'c', 'd', 'near', 'kept'} <= shown and not {'a', 'b', 'e', 'far'} & shown
+    # Heights that add up past the largest float, of which numpy warns, leave their bar out rather than reach
+    # glycorender
+    fig, ax = vc.subplots(figsize = (3, 2))
+    with np.errstate(over = 'ignore'):
+        ax.stacked_bar(['a', 'b'], [[1e308, 1e308], [1.0, 2.0]])
+        assert fig.to_png(36.0)[:4] == b'\x89PNG'
+    with pytest.raises(ValueError, match = 'one label per curve'):
+        vc.subplots()[1].ridgeline(np.arange(3.0), [], ['a', 'b'])
 
 
 def test_a_nan_breaks_a_line_and_a_band():
@@ -4098,25 +4118,22 @@ def test_a_color_scale_keeps_every_point():
     assert not any(op.get('even_odd') for op in fig.display_list())
 
 
-def _comfortaa():
-    root = os.path.join(os.path.dirname(pdfwrite.__file__), 'fonts')
-    pdfmetrics.registerFont(pdfwrite.TTFont('Comfortaa', os.path.join(root, 'Comfortaa-Regular.ttf')))
-    return 'Comfortaa'
-
-
-def test_tabular_figures_take_one_width_and_leave_tabular_fonts_alone():
-    name = _comfortaa()
-    cell = vc.text._figures(name)
-    pieces, w, _ = vc.text._pieces('11', name, 10, 0.0, True)
+def test_tabular_figures_take_one_width_and_leave_tabular_fonts_alone(tmp_path):
+    path = os.path.join(os.path.dirname(pdfwrite.__file__), 'fonts', 'Pyranova-Regular.ttf')
+    pdfmetrics.registerFont(pdfwrite.TTFont('Pyranova', path))
+    # Pyranova's figures are tabular, as Century Gothic's are, so its numbers stay one piece
+    assert vc.text._figures('Pyranova') is None
+    assert len(vc.text._pieces('10.5', 'Pyranova', 10, 0.0, True)[0]) == 1
+    # A copy whose 1 is narrower has figures of two widths
+    font, data = pdfmetrics.fonts['Pyranova'].ttf, bytearray(open(path, 'rb').read())
+    hmtx = font.tables['hmtx'][0] + 4 * font.gid('1')
+    data[hmtx:hmtx + 2] = struct.pack('>H', struct.unpack('>H', data[hmtx:hmtx + 2])[0] // 2)
+    (tmp_path / 'narrow.ttf').write_bytes(bytes(data))
+    pdfmetrics.registerFont(pdfwrite.TTFont('Narrow', str(tmp_path / 'narrow.ttf')))
+    cell = vc.text._figures('Narrow')
+    pieces, w, _ = vc.text._pieces('11', 'Narrow', 10, 0.0, True)
     assert cell and w == pytest.approx(2 * cell * 10) and len(pieces) == 2
-    assert vc.text._pieces('10', name, 10, 0.0, True)[1] == pytest.approx(w)
-    try:
-        pdfmetrics.registerFont(pdfwrite.TTFont('CenturyGothic', 'GOTHIC.TTF'))
-    except FileNotFoundError:
-        return
-    # Century Gothic's figures are tabular already, so its numbers stay one piece
-    assert vc.text._figures('CenturyGothic') is None
-    assert len(vc.text._pieces('10.5', 'CenturyGothic', 10, 0.0, True)[0]) == 1
+    assert vc.text._pieces('10', 'Narrow', 10, 0.0, True)[1] == pytest.approx(w)
 
 
 def test_numeric_y_labels_line_up_on_their_decimal_points():
@@ -4188,6 +4205,18 @@ def test_colors_of_different_hues_are_moved_apart_for_color_blind_readers():
     before = list(fig.adjusted)
     fig.layout()
     assert fig.adjusted == before
+    # Saving again writes the same file: each layout starts from the colors as drawn, as a moved color checked again
+    # had moved once more (the gallery's groups in Aura-dark wrote another median color the second time)
+    assert [a['rgb'] for a in ax.artists if a['kind'] == 'points'] == colors
+    fig, _ = vc.subplots(figsize = (6, 4), palette = 'poster-dark')
+    fig.axes[0].scatter(rng.normal(size = 80), rng.normal(size = 80), hue = np.repeat(list('ABCDEF'), 80 // 6 + 1)[:80])
+    first, notes = fig.to_svg(), list(fig.adjusted)
+    assert fig.adjusted and fig.to_svg() == first and fig.to_pptx() == fig.to_pptx()
+    # Every layout says all that moved, the palette's own text too, and a series added after a save keeps its entry
+    assert any(why == 'contrast' for *_, why in notes) and fig.adjusted == notes
+    fig.axes[0].plot([0, 1], [0, 1], color = '#CC3333', label = 'added')
+    fig.to_svg()
+    assert [e[0] for e in fig.axes[0].legend_items] == list('ABCDEF') + ['added'] and '1 more' in fig.alt_text
 
 
 def test_legibility_leaves_passing_colors_alone_and_can_be_switched_off():
@@ -5028,6 +5057,96 @@ def test_a_figure_describes_itself_in_every_format(tmp_path):
     assert fig.alt_text == said
 
 
+def test_snfg_symbols_set_inline_in_any_label_in_their_colors():
+    from viscose import text
+    # Names and linkages between \snfg{} braces, or the symbols' own characters, read as the glycan's sequence
+    plain = lambda s: ''.join(t for t, _, _ in text.runs(s))
+    assert plain(r'$\snfg{Neu5Ac(a2-3)Gal}$ in milk') == 'Neu5Ac(a2-3)Gal in milk' and plain('core ') == 'core Fuc'
+    # Two symbols and their bond, each a glyph of the SNFG font, and a symbol's character as wide as its name
+    pieces, w, _ = text._pieces(r'$\snfg{Neu5Ac(a2-3)Gal}$', text.fonts()[0], 10.0, 0.0, False)
+    assert len(pieces) == 3 and all(isinstance(p[0], int) for p in pieces) and w > 0
+    assert text.width('', 10.0) == text.width(r'$\snfg{Fuc}$', 10.0) > 0
+    fig, ax = vc.subplots(figsize = (4, 3), palette = 'aura')
+    ax.bar([r'$\snfg{Gal(b1-4)Glc}$', 'Fuc '], [1, 2])
+    ax.set_ylabel(r'Abundance of $\snfg{Gal}$')
+    fills = [tuple(round(v, 3) for v in o['fill_rgb']) for o in fig.display_list() if o['kind'] == 'path']
+    # Fills in SNFG's yellow, blue, and red, and outlines and bonds in the labels' own color
+    gal, glc, fuc = (0.988, 0.765, 0.149), (0.012, 0.522, 0.682), (0.761, 0.208, 0.216)
+    assert fills.count(gal) == 2 and fills.count(glc) == 1 and fills.count(fuc) == 1
+    assert tuple(round(v, 3) for v in fig.pal.color('muted')) in fills
+    assert 'x: Gal(b1-4)Glc and Fuc Fuc' in fig.alt_text
+    for out in (fig.to_png(72), fig.to_pdf(), fig.to_svg().encode(), fig.to_pptx()):
+        assert out
+
+
+def test_snfg_symbols_and_math_keep_their_colors_read_as_text_and_recede_with_their_label():
+    import io
+    import json
+    import zipfile
+    from viscose import text
+    name = text.fonts()[0]
+    # A symbol's character within math is a symbol too, never the command written out
+    pieces, _, _ = text._pieces('$ab$', name, 10.0, 0.0, False)
+    assert [type(p[0]) for p in pieces] == [str, int, str] and not any('snfg' in str(p[0]) for p in pieces)
+    # Tracked math advances as draw spaces its letters, so that no run sets over the next
+    pieces, _, _ = text._pieces('MASS $mass/charge$ RATIO', name, 10.0, 2.0, False)
+    for a, b in zip(pieces, pieces[1:]):
+        assert b[1] >= a[1] + text.pdfmetrics.stringWidth(a[0], name, 10.0 * a[3]) + 2.0 * (len(a[0]) - 1) - 1e-6
+    fig, ax = vc.subplots(figsize = (4, 3), palette = 'aura')
+    ax.scatter([1, 2], [1, 2], names = ['A', r'$\snfg{Neu5Ac}$'])
+    ax.annotate(r'B $\snfg{Fuc}$', (2, 2), (6, 6))
+    ax.set_title(r'Sialic acid $\snfg{Neu5Ac(a2-3)Gal}$')
+    # PowerPoint keeps SNFG's purple and red, which a theme must not recolor, and names shapes as they read
+    deck = zipfile.ZipFile(io.BytesIO(fig.to_pptx()))
+    slide = deck.read('ppt/slides/slide1.xml').decode()
+    assert 'A15989' in slide.upper() and 'C23537' in slide.upper() and '\\snfg' not in slide
+    # The hover box says the sequence, while the name stays as given, which other figures match on
+    svg = fig.to_svg(interactive = True)
+    texts, table = json.loads(re.search(r'var T = (.*?), word = ', svg).group(1))
+    said = [texts[k] for row in table for k in row[1]]
+    assert 'Neu5Ac' in said and not any('snfg' in t for t in said) and r'$\snfg{Neu5Ac}$' in texts
+    # Two figures saying different things carry fonts of different names, as an @font-face holds for the whole page
+    other, ax2 = vc.subplots(figsize = (4, 3), palette = 'aura')
+    ax2.scatter([1, 2], [1, 2], names = ['Xylose', 'Jump'])
+    family = lambda s: re.search(r'font-family:(vc[0-9a-f]{8})', s).group(1)
+    assert family(svg) != family(other.to_svg(interactive = True))
+    # A label that recedes takes its symbols along
+    fuc = (0.761, 0.208, 0.216)
+    red = lambda f: sum(tuple(round(v, 3) for v in o['fill_rgb']) == fuc for o in f.display_list()
+                        if o['kind'] == 'path')
+    assert red(fig) == 1
+    ax.highlight(['A'])
+    assert red(fig) == 0
+    # A palette brings italic files beside its regular and bold
+    dataclasses.replace(fig.pal, name = 'own', font = ('Own', 'own.ttf', 'ownb.ttf', 'owni.ttf', 'ownbi.ttf'))
+
+
+def test_an_interactive_svg_carries_the_house_font_for_its_hover_box():
+    import base64
+    import json
+    from glycorender import ttf
+    fig, ax = vc.subplots(figsize = (4, 3), palette = 'aura')
+    ax.scatter([1, 2], [2, 1], names = ['Tumor', 'Control'])
+    svg = fig.to_svg(interactive = True)
+    faces = re.findall(r"@font-face\{font-family:(vc[0-9a-f]{8});font-weight:(\w+);src:local\('Century Gothic[^)]*\),"
+                       r"local\('CenturyGothic[^)]*\),url\(data:font/woff;base64,([A-Za-z0-9+/=]+)\) "
+                       r"format\('woff'\)\}", svg)
+    # Century Gothic where the reader has it, else Pyranova of only what the box says, its first line in bold
+    assert [weight for _, weight, _ in faces] == ['normal', 'bold'] and faces[0][0] == faces[1][0]
+    assert "font-family:'%s', 'Century Gothic'" % faces[0][0] in svg
+    texts, table = json.loads(re.search(r'var T = (.*?), word = ', svg).group(1))
+    said = [[texts[k] for k in row[1]] for row in table]
+    folder = os.path.join(os.path.dirname(ttf.__file__), 'fonts')
+    for (_, _, data), style, chars in zip(faces, ('Regular', 'Bold'), (''.join(t for r in said for t in r[1:]),
+                                                                       ''.join(r[0] for r in said if r))):
+        assert base64.b64decode(data) == ttf.subset_web(ttf.TTF(os.path.join(folder, f'Pyranova-{style}.ttf')), chars)
+    assert 'Tumor' in ''.join(r[0] for r in said if r) and sum(len(data) for *_, data in faces) < 8000
+    # A palette with a font of its own sets its box in that font and carries none
+    otherwork = dataclasses.replace(fig.pal, name = 'own', font = ('Comic', 'comic.ttf', 'comicbd.ttf'))
+    assert '@font-face' not in vc.figure._hover_style(otherwork, said = [['Tumor', 'x 1']])
+    assert '@font-face' not in fig.to_svg()
+
+
 def test_math_between_dollar_signs_sets_as_a_typesetter_would():
     from viscose import text
     # Plain readings for alt text and names, with a literal dollar sign kept
@@ -5036,6 +5155,8 @@ def test_math_between_dollar_signs_sets_as_a_typesetter_would():
     assert plain(r'$\sqrt{x}$ and $\bar{x}$') == '√x and x̄' and plain(r'costs \$5') == 'costs $5'
     assert [r for _, r, _ in text.runs(r'$\log_2$ FC')] == [0.0, -0.22, 0.0]
     assert plain(r'$\mathrm{kJ\,mol^{-1}}$') == 'kJ mol−1' and plain(r'$\text{per mole}$') == 'per mole'
+    # Symbols that Century Gothic and Pyranova both hold, a relation and an operator taking their space
+    assert plain(r'$a \equiv b \div c$ $\uparrow$') == 'a ≡ b ÷ c ↑'
     name = text.fonts()[0]
     pieces, w, _ = text._pieces(r'$x = \frac{1}{2}$, $\sqrt[3]{y}$, $\hat{\beta}$', name, 10.0, 0.0, False)
     texts, rules = [p for p in pieces if p[0] is not None], [p for p in pieces if p[0] is None]
@@ -5050,17 +5171,29 @@ def test_math_between_dollar_signs_sets_as_a_typesetter_would():
     hat, beta = next(p for p in texts if p[0] == 'ˆ'), next(p for p in texts if p[0] == 'β')
     assert hat[2] + hat[3] * text._ink(name, 'ˆ')[0] > text._ink(name, 'β')[1]
     assert any(t == '3' and k == 0.5 for t, _, _, k, _ in texts)
-    # Drawn, an italic run carries its lean in its transform and notes it; a line with rules is runs of their own
+    # Drawn, an italic run is set in the italic face of its own family, Century Gothic's or Pyranova's, upright in its
+    # frame; a line with rules is runs of their own
     fig, ax = vc.subplots(figsize = (4, 3), palette = 'aura')
     ax.plot([0, 1], [0, 1], label = r'$\frac{V_{max}}{K_m}$')
     ax.set(xlabel = r'$t$ (h)', ylabel = r'$\log_2$ FC')
     ax.legend()
     ops = fig._shapes()
     t = next(o for o in ops if o['kind'] == 'text' and o['text'] == 't')
-    assert t['slant'][0] == text.SLANT and t['ctm'][2] != 0.0 and 'line' in t
+    assert t['font'] == name + '-Italic' and t['ttf'].mac_style & 2 and t['ctm'][2] == 0.0 and 'slant' not in t
+    assert 'line' in t and next(o for o in ops if o['kind'] == 'text' and o['text'].strip() == 'FC')['font'] == name
     assert not any('line' in o for o in ops if o['kind'] == 'text' and o['text'] in ('V', 'K'))
     import zipfile
     slide = zipfile.ZipFile(BytesIO(fig.to_pptx())).read('ppt/slides/slide1.xml').decode()
     assert ' i="1"' in slide and '<a:t>t</a:t>' in slide
     for out in (fig.to_png(72), fig.to_pdf(), fig.to_svg().encode(), fig.to_eps(72)):
         assert out
+    # A family without an italic face leans its upright face by Century Gothic Italic's angle and notes it, which
+    # PowerPoint undoes for the box and sets as italic
+    italic = text.pdfmetrics.fonts.pop(name + '-Italic')
+    try:
+        t = next(o for o in fig._shapes() if o['kind'] == 'text' and o['text'] == 't')
+        assert t['font'] == name and t['slant'][0] == text.SLANT == pytest.approx(math.tan(math.radians(7.6)))
+        assert t['ctm'][2] != 0.0 and ' i="1"' in zipfile.ZipFile(BytesIO(fig.to_pptx())).read(
+            'ppt/slides/slide1.xml').decode()
+    finally:
+        text.pdfmetrics.fonts[italic.name] = italic
