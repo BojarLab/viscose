@@ -95,11 +95,11 @@ def _plain(v):
 
 
 def _listed(items):
-    """Items as a sentence lists them, with the Oxford comma, up to LISTED and how many more."""
-    items = [_plain(v) for v in dict.fromkeys(items) if _plain(v)]
+    """Items as a sentence lists them, with the Oxford comma, up to LISTED and how many more; '' when none has text."""
+    items = [_plain(v) for v in dict.fromkeys(items or ()) if _plain(v)]
     more = len(items) - LISTED
     items = items[:LISTED] + (['{:,} more'.format(more)] if more > 0 else [])
-    return (items[0] if len(items) == 1 else ' and '.join(items) if len(items) == 2 else
+    return ('' if not items else items[0] if len(items) == 1 else ' and '.join(items) if len(items) == 2 else
             ', '.join(items[:-1]) + ', and ' + items[-1])
 
 
@@ -2890,7 +2890,7 @@ class Axes:
         said[0] = (_plain(self.title_text) + ': ' if self.title_text else '') + said[0][0].upper() + said[0][1:]
         if heat is not None:
             for what, found in (('Rows', heat['rows']), ('Columns', heat['columns'])):
-                if found:
+                if _listed(found):
                     said.append('%s: %s' % (what, _listed(found)))
             if self._cbar and self._cbar['label']:
                 said.append('Color: ' + _plain(self._cbar['label']))
@@ -2901,7 +2901,7 @@ class Axes:
             marked = [_plain(v) for v in getattr(self, axis + 'labels') if _plain(v)]
             ends = marked[0::len(marked) - 1] if len(marked) > 1 else [self._number(v) for v in
                                                                        sorted(getattr(self, axis + 'lim'))]
-            if cats:
+            if _listed(cats):
                 said.append('%s: %s' % (name or axis, _listed(cats)))
             elif axis == 'x' or not counts.get('ridges'):
                 said.append('%s: %sfrom %s to %s%s' % (axis, name + ', ' if name else '', *ends,
@@ -2909,7 +2909,7 @@ class Axes:
                                                         else ''))
         series = [label for i, (label, _, kind, _, _) in enumerate(self.legend_items) if kind != 'header'
                   and not self._veiled(i)]
-        if series:
+        if _listed(series):
             said.append('Series: ' + _listed(series))
         guides = [('x' if a['kind'] == 'vline' else 'y', a['v']) for a in shown if a['kind'] in ('hline', 'vline')]
         if guides:
@@ -2917,10 +2917,10 @@ class Axes:
                 '%s = %s' % (axis, _listed(self._number(v) for found, v in guides if found == axis))
                 for axis in ('x', 'y') if any(found == axis for found, _ in guides)))
         notes = [a['s'] for a in shown if a['kind'] == 'text' and not a.get('direct') and not a['frac']]
-        if notes:
+        if _listed(notes):
             said.append('Labeled: ' + _listed(notes))
         lit = self._lit()
-        if focus and lit:
+        if focus and _listed(lit):
             said.append('Highlighted: ' + _listed(sorted(lit, key = str)))
         return '. '.join(said) + '.'
 

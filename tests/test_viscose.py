@@ -5002,6 +5002,9 @@ def test_a_figure_describes_itself_in_every_format(tmp_path):
                              'dendrograms.')
     page = vc.compose([fig, tree])
     assert page.alt_text.startswith('Panel a. ') and 'Panel b. A heatmap' in page.alt_text
+    # Labels with no text of their own (blank row names) leave their sentence out
+    blank, _ = vc.clustermap(z, yticklabels = [''] * 8, palette = 'poster')
+    assert 'Rows:' not in blank.alt_text
     # Words of one's own go everywhere the figure goes, its source included, and None gives the figure's own back
     fig.alt_text = 'Three growth curves & a threshold <2>.'
     assert fig.in_palette('lumen').alt_text == fig.alt_text

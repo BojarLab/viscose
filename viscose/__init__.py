@@ -23,6 +23,9 @@ def __getattr__(name):
         from .motion import animate
         globals().update(deck = deck, animate = animate)
         return globals()[name]
+    if name in ('drawingml', 'motion'):
+        from importlib import import_module
+        return import_module('.' + name, __name__)
     raise AttributeError(f"module 'viscose' has no attribute {name!r}")
 
 

@@ -1006,7 +1006,7 @@ class Figure:
                 named.add(letter)
                 found = 'Panel %s. %s' % (letter, found)
             said.append(found)
-        if shared:
+        if _listed(shared):
             said.append('Highlighted: ' + _listed(sorted(shared, key = str)))
         return ' '.join(v if v.endswith('.') else v + '.' for v in said) or 'Figure.'
 
