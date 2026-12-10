@@ -5079,6 +5079,23 @@ def test_snfg_symbols_set_inline_in_any_label_in_their_colors():
         assert out
 
 
+def test_snfg_modifications_are_labels_centered_over_their_symbol():
+    from viscose import text
+    ttf = text.snfg()
+    if not hasattr(ttf, 'place'):
+        pytest.skip('glycorender places SNFG glyphs from 0.7.1')
+    name = text.fonts()[0]
+    # A modification takes no room on the line, and its label's middle is its symbol's
+    assert text.width(r'$\snfg{Neu5Ac9Ac(a2-3)Gal3S(b1-4)GlcNAc6S}$', 10.0) == text.width(
+        r'$\snfg{Neu5Ac(a2-3)Gal(b1-4)GlcNAc}$', 10.0)
+    (symbol, at, *_), *label = text._pieces(r'$\snfg{GlcNAc6S}$', name, 10.0, 0.0, False)[0]
+    middle = lambda g, x: x + sum(text._symbol(g)[0][::2]) / 2 * 10.0
+    ink = [(x + text._symbol(g)[0][0] * 10.0, x + text._symbol(g)[0][2] * 10.0) for g, x, *_ in label]
+    assert abs((ink[0][0] + ink[-1][1]) / 2 - middle(symbol, at)) < 0.15
+    # Above it, as GlycoDraw sets it
+    assert min(text._symbol(g)[0][1] for g, *_ in label) > text._symbol(symbol)[0][3] - 0.01
+
+
 def test_snfg_symbols_and_math_keep_their_colors_read_as_text_and_recede_with_their_label():
     import io
     import json

@@ -334,13 +334,18 @@ def _set(nodes, name, size, x, rise, k, fit):
             # An italic run leans past its advance, which upright text after it gives back
             x += 0.04 * size * k_ if node[2] else 0.0
         elif kind == 'snfg':
-            # As a shaper sets the SNFG font: names and linkages become symbols and bonds, which join
-            k_ = max(k, least)
-            for g in snfg().shape(node[1]):
-                (_, y0, _, y1), advance = _symbol(g)
-                pieces.append((g, x, rise, k_, 0.0))
+            # As a shaper sets the SNFG font: names and linkages become symbols and bonds, which join, and a
+            # modification its label, centered over its symbol by the font's positioning (glycorender 0.7.1 places
+            # glyphs; an older one sets each at its own advance)
+            k_, ttf = max(k, least), snfg()
+            em = ttf.units_per_em
+            placed = (ttf.place(node[1]) if hasattr(ttf, 'place') else
+                      [(g, 0, ttf.advances[g]) for g in ttf.shape(node[1])])
+            for g, shift, advance in placed:
+                (_, y0, _, y1), _ = _symbol(g)
+                pieces.append((g, x + shift / em * size * k_, rise, k_, 0.0))
                 top, bottom = max(top, rise + k_ * y1), min(bottom, rise + k_ * y0)
-                x += advance * size * k_
+                x += advance / em * size * k_
         elif kind == 'group':
             found, x, t, b = _set(node[1], name, size, x, rise, k, fit)
             pieces += found
