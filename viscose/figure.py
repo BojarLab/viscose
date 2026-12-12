@@ -29,9 +29,8 @@ from glycorender.ttf import TTF, subset_web
 from . import marks, text
 from .axes import Axes, LABEL_MIN, PLOT_SHARE_MARGINS, _keyset, _listed, _plain
 from .palettes import (AURA, COUTURE, CVD_MIN, LC_LARGE, LC_MARK, LC_TEXT, LUMEN, POSTER, Palette, _darks, _from_oklch,
-                       _hex, _named, _oklab, _oklch, apart, apca, cielab, dark_mode, delta_e, get_palette, legible,
+                       _hex, _light, _named, _oklab, _oklch, apart, apca, cielab, delta_e, get_palette, legible,
                        press as _press)
-from .palettes import palettes as _registry
 
 
 # Shadow offset and blur in points; a blur cannot stay vector, so the PDF and SVG carry it as an image at this
@@ -1357,7 +1356,7 @@ class Figure:
         written out where it is a lambda or a function of its own. Returns the script."""
         path = None if path is None else Path(path)
         used, hoisted, data, stored, defs, imports, functions = set(CODE_RESERVED), {}, [], {}, [], [], {}
-        names, panels = {}, []
+        names, panels, taken = {}, [], set()
         def fresh(hint):
             base = re.sub(r'\W+', '_', str(hint)).strip('_').lower() or 'v'
             base = 'v_' + base if base[0].isdigit() or keyword.iskeyword(base) else base
@@ -1399,12 +1398,14 @@ class Figure:
                     return repr(int(x)) if float(x).is_integer() and abs(x) < 1e15 else repr(float(x))
             return repr(float(guess))
         def size(base, units):
+            # Each size as written, its unit, and the page in points that the call computes from it, which can miss
+            # base by a bit where no number in the unit reaches it exactly
             found = []
             for unit in units:
                 k = UNITS[unit]
-                found.append((f'({exact(base[0], lambda x: x * k, base[0] / k)}, '
-                              f'{exact(base[1], lambda x: x * k, base[1] / k)})', unit))
-            return min(found, key = lambda v: len(v[0]))
+                said = [exact(v, lambda x: x * k, v / k) for v in base]
+                found.append((f'({said[0]}, {said[1]})', unit, (float(said[0]) * k, float(said[1]) * k)))
+            return min(found, key = lambda v: (v[2] != tuple(base), len(v[0])))
         def function(f):
             if id(f) in functions:
                 return functions[id(f)]
@@ -1448,23 +1449,41 @@ class Figure:
                         defs.append(textwrap.dedent(ast.get_source_segment(source, node, padded = True)))
                         found = f.__name__
                         break
-                # The modules it names, under the names it uses, but for numpy and pandas, which the script brings
+                # The names of its module it uses, under those names: modules imported, but for numpy, pandas, and
+                # viscose, which the script brings, functions written as functions are, and values as data
+                if found is not None:
+                    functions[id(f)] = found
                 for name in code.co_names if found is not None else ():
-                    held = f.__globals__.get(name)
-                    said = f'import {getattr(held, "__name__", "")}' + ('' if getattr(held, '__name__', '') == name
-                                                                         else f' as {name}')
-                    if inspect.ismodule(held) and name not in ('np', 'pd', 'vc') and said not in imports:
-                        imports.append(said)
-                        used.add(name)
+                    if name not in f.__globals__ or name in ('np', 'pd', 'vc') or name in taken:
+                        continue
+                    held, own = f.__globals__[name], name in used
+                    taken.add(name)
+                    if inspect.ismodule(held):
+                        said = f'import {held.__name__}' + ('' if held.__name__ == name else f' as {name}')
+                        if said not in imports:
+                            imports.append(said)
+                    else:
+                        said = function(held) if callable(held) and not isinstance(held, type) else lit(
+                            held, len(name) + 3, name)
+                        if said == name:
+                            continue
+                        if own:
+                            raise TypeError(f'to_code cannot write {qual}: it uses {name}, which the script names '
+                                            'other data; rename one of them')
+                        data.append(f'{name} = {said}')
+                    used.add(name)
             if found is None:
                 raise TypeError(f'to_code cannot write the function {module}.{qual}: define it in a module, or as a '
                                 'lambda or a function of its own that uses no names of the function around it')
             functions[id(f)] = found
             return found
         def palette(p):
+            # By name only the palettes viscose ships, as another package's, though registered here, is not where the
+            # script may run
             p = _asked(p)
-            base = _registry.get(p.name[:-5]) if p.name.endswith('-dark') else None
-            if _registry.get(p.name) == p or base is not None and base.dark() == p:
+            shipped = {v.name: v for v in (LUMEN, COUTURE, POSTER, AURA)}
+            base = shipped.get(p.name[:-5]) if p.name.endswith('-dark') else None
+            if shipped.get(p.name) == p or base is not None and base.dark() == p:
                 return repr(p.name)
             if base is not None and base.dark(p.paper) == p:
                 return f'vc.palettes[{base.name!r}].dark({p.paper!r})'
@@ -1576,7 +1595,7 @@ class Figure:
             return lit(v, col, hint)
         def build(fig, prefix, col):
             pal, made, out, start, texts = palette(fig.pal), fig._made, [], 0, fig._texts
-            asked = ('', '')
+            asked, written = ('', ''), fig._base
             if made and made[0] == 'clustermap':
                 _, given, start, labels = made
                 drawn = fig._calls[0][2][0]
@@ -1592,7 +1611,8 @@ class Figure:
                 parts = [table] + [f'{k} = {arg(v, k, col + len(head) + len(k) + 3)}' for k, v in given.items()
                                    if k != 'figsize']
                 if fig._base != (576.0, 576.0):
-                    parts.append(f'figsize = {size(fig._base, ("in", ))[0]}')
+                    text, _, written = size(fig._base, ('in', ))
+                    parts.append(f'figsize = {text}')
                 out.append(pack(head, parts + [f'palette = {pal}'], ')', col))
                 names.update({id(ax): 'ax' if i == 0 else f'fig.axes[{i}]' for i, ax in enumerate(fig.axes)})
                 asked = (given.get('title', ''), given.get('subtitle', ''))
@@ -1634,7 +1654,9 @@ class Figure:
                 parts += [f'{k} = {arg(v, k, col + len(head) + len(k) + 3)}' for k, v in given.items()
                           if k not in ('figsize', 'unit')]
                 if 'figsize' in given or fig._base != base:
-                    text, unit = size(fig._base, (given.get('unit', 'in'), ))
+                    text, unit, written = size(fig._base, (given.get('unit', 'in'), ))
+                    if written != fig._base:
+                        text, unit, written = size(fig._base, ('in', 'mm'))
                     parts += [f'figsize = {text}'] + ([f'unit = {unit!r}'] if unit != 'in' else [])
                 out.append(pack(head, parts + [f'palette = {pal}'], ')', col))
                 names.update({id(ax): f'fig.axes[{i}]' for i, ax in enumerate(fig.axes)})
@@ -1643,7 +1665,7 @@ class Figure:
                 grid = [ax for ax in fig.axes if ax._fixed is None]
                 if any(ax._fixed is None for ax in fig.axes[len(grid):]):
                     raise ValueError('to_code writes axes placed by add_axes after those of the grid, not among them')
-                text, unit = size(fig._base, ('in', 'mm'))
+                text, unit, written = size(fig._base, ('in', 'mm'))
                 tail = [f'figsize = {text}'] + ([f'unit = {unit!r}'] if unit != 'in' else []) + [f'palette = {pal}']
                 shared = any(len(ax._share[a]) > 1 for ax in grid for a in 'xy')
                 if grid:
@@ -1724,7 +1746,8 @@ class Figure:
                     f'{f.name} = {lit(getattr(m, f.name), col + 35 + len(f.name))}' for f in fields(Medium)], ')',
                     col + 22)
                 w = m.width * UNITS['mm'] / zoom
-                h = fig._base[1] * w / fig._base[0]
+                # The height that for_medium gives the page the script draws, which then says it where it falls short
+                h = written[1] * w / written[0]
                 h = min(h, m.height * UNITS['mm'] / zoom) if m.height else h
                 mm = UNITS['mm']
                 tall = [] if h == fig._base[1] else [
@@ -1931,6 +1954,9 @@ class Figure:
         if e.kind == 'text':
             t = self._texts[e.key]
             made = self._made if self._made and self._made[0] == 'compose' else None
+            # A letter or heading that compose set comes from its arguments, which an edit cannot reach
+            if made and e.key < made[6] and self._panel_text(e.key) is None:
+                return {}
             return {'text': t['s'], 'size': t['size'], **({'color': t['color']} if 'color' in t else {}),
                     **({'shown': True} if not made or e.key >= made[6] else {})}
         ax = self.axes[e.axes]
@@ -2019,6 +2045,16 @@ class Figure:
         # What a clustermap drew itself changes by calls after its own, which its arguments write again
         floor = self._made[2] if self._made and self._made[0] == 'clustermap' else 0
         setting = lambda *args, **kwargs: _setting(calls, *args, floor = floor, **kwargs)
+        # A clustermap's own highlight is its argument, and a composed panel's own text is its panel's, which to_code
+        # writes, so a change to either goes there too
+        given = dict(self._made[1]) if floor else None
+        panels = ([{**p, 'texts': [dict(t) for t in p['texts']]} for p in self._made[3]] if self._made and
+                  self._made[0] == 'compose' else None)
+        def highlit(j, keys):
+            _rebind(calls, j, highlight = keys)
+            if j < floor:
+                given.pop('highlight', None)
+                given.update({'highlight': keys} if keys is not None else {})
         ax = None if e.axes is None else self.axes[e.axes]
         for prop, value in changes.items():
             if e.kind == 'figure':
@@ -2037,12 +2073,14 @@ class Figure:
             elif e.kind == 'text':
                 if prop != 'shown':
                     texts[e.key][{'text': 's'}.get(prop, prop)] = value
+                    if (own := self._panel_text(e.key)) is not None:
+                        panels[own[0]]['texts'][own[1]][{'text': 's'}.get(prop, prop)] = value
                 elif not value:
                     drop.add(('text', e.key))
             elif prop == 'highlit':
                 # Into every highlight in force on the axes, or out of it, or into the axes' own where none is
                 keys, held = {str(k) for k in e.part or (e.key, )}, False
-                for j in range(floor, len(calls)):
+                for j in range(len(calls)):
                     a, method, args, kwargs = calls[j]
                     if a is not ax or method == 'highlight':
                         continue
@@ -2050,8 +2088,7 @@ class Figure:
                         'highlight')
                     if own is not None:
                         held = True
-                        _rebind(calls, j, highlight = sorted(_keyset(own) | keys if value else _keyset(own) - keys)
-                                or None)
+                        highlit(j, sorted(_keyset(own) | keys if value else _keyset(own) - keys) or None)
                 if value and not held or ax._focus is not None:
                     setting(ax, 'highlight', keys = sorted((ax._focus or set()) | keys if value else
                                                            (ax._focus or set()) - keys) or None)
@@ -2074,16 +2111,20 @@ class Figure:
                 # One label among its axis's: its emphasis, or every tick written out with it renamed or left out
                 axis, turn = e.kind[0], {'rotation': ax._xrot} if e.kind == 'xtick' else {}
                 emphasis = dict(ax._xemph if axis == 'x' else ax._yemph)
-                if prop == 'color':
-                    emphasis = {**{k: v for k, v in emphasis.items() if k != e.key},
-                                **({e.key: value} if value else {})}
-                    setting(ax, 'set_%sticks' % axis, emphasis = emphasis or None, **turn)
-                    continue
-                hand, given = (ax._xticks, ax._xtl) if axis == 'x' else (ax._yticks, ax._ytl)
+                hand, labels = (ax._xticks, ax._xtl) if axis == 'x' else (ax._yticks, ax._ytl)
                 cats = ax._cats[axis]
                 pairs = (sorted((v, str(k)) for k, v in cats.items()) if hand is None and cats else
-                         list(zip(hand, given)) if hand is not None and given is not None else
+                         list(zip(hand, labels)) if hand is not None and labels is not None else
                          list(zip(*ax._full[axis])))
+                if prop == 'color':
+                    # Ticks set by hand, or by a heatmap from its labels, are written out, as set_xticks without them
+                    # would make them automatic
+                    emphasis = {**{k: v for k, v in emphasis.items() if k != e.key},
+                                **({e.key: value} if value else {})}
+                    held = {} if hand is None else {'ticks': [float(v) for v, _ in pairs],
+                                                    'labels': [k for _, k in pairs]}
+                    setting(ax, 'set_%sticks' % axis, emphasis = emphasis or None, **held, **turn)
+                    continue
                 if prop == 'text':
                     pairs = [(v, value if k == e.key else k) for v, k in pairs]
                     emphasis = {value if k == e.key else k: v for k, v in emphasis.items()}
@@ -2117,13 +2158,14 @@ class Figure:
                 if not value:
                     drop.add(e.call)
             elif prop == 'highlight':
-                _rebind(calls, e.call, highlight = list(value) if value else None)
+                highlit(e.call, list(value) if value else None)
             else:
                 params = inspect.signature(getattr(Axes, calls[e.call][1])).parameters
                 own = {'text': 's' if e.kind == 'note' else 'text',
-                       'size': 'size' if e.kind == 'note' else next(p for p in SIZES if p in params)}
+                       'size': 'size' if e.kind == 'note' else next((p for p in SIZES if p in params), 'size')}
                 _rebind(calls, e.call, **{own.get(prop, prop): value})
-        made = self._made
+        made = (self._made[0], given, *self._made[2:]) if floor else (*self._made[:3], panels, *self._made[4:]) if (
+            panels is not None) else self._made
         for i in sorted((i for i in drop if isinstance(i, int)), reverse = True):
             calls.pop(i)
             if made and made[0] == 'compose' and i < made[2]:
@@ -2147,11 +2189,10 @@ class Figure:
                                                                                             legible, made)
         if size:
             self._base, self._held = (float(size[0]) * 72.0, float(size[1]) * 72.0), False
-        previous = dark_mode(False)
         try:
-            fig = self.in_palette(palette or _asked(self.pal))
+            with _light():
+                fig = self.in_palette(palette or _asked(self.pal))
         finally:
-            dark_mode(*previous)
             (self._calls, self._texts, self._title, self._subtitle, self.legible, self._made, self._base,
              self._held) = kept
         return fig.for_medium(medium or self._medium) if medium or palette and self._medium else fig
@@ -2164,11 +2205,13 @@ class Figure:
         is dropped: a corner inside the plot, right of it, or below it; and the page's own text. Like edit, it changes
         only the calls, so that the figure keeps the move wherever it goes."""
         e = element
-        if e.kind not in DRAGGABLE:
-            raise ValueError(f'{e.name or e.kind} does not move; what moves is {", ".join(DRAGGABLE)}')
+        if not self.moves(e):
+            raise ValueError(f'{e.name or e.kind} does not move; what moves is {", ".join(DRAGGABLE)}, but no letter '
+                             'or heading that compose set')
         found, hits = self._found()
         calls, texts = list(self._calls), [dict(t) for t in self._texts]
         ax = None if e.axes is None else self.axes[e.axes]
+        made = self._made
         if e.kind == 'text':
             t = texts[e.key]
             x0, y0, x1, y1 = (0.0, 0.0, self.width, self.height) if 'panel' not in t else (
@@ -2176,6 +2219,11 @@ class Figure:
                 max(a._room[0] + a._room[2] for a in t['panel']), max(a._room[1] + a._room[3] for a in t['panel']))
             t['x'], t['y'] = ((t['x'] + dx / UNITS['mm'], t['y'] - dy / UNITS['mm']) if t['unit'] == 'mm' else
                               (t['x'] + dx / float(x1 - x0), t['y'] + dy / float(y1 - y0)))
+            # A composed panel's own text moves on its panel too, as its region there is its page there
+            if (own := self._panel_text(e.key)) is not None:
+                panels = [{**p, 'texts': [dict(u) for u in p['texts']]} for p in made[3]]
+                panels[own[0]]['texts'][own[1]].update(x = t['x'], y = t['y'])
+                made = (*made[:3], panels, *made[4:])
         elif e.kind == 'legend':
             # Right of the plot or below it where dropped there, else inside at the corner nearest the drop
             x0, y0, w, h = ax.rect
@@ -2187,7 +2235,7 @@ class Figure:
             _setting(calls, ax, 'legend', loc = place)
         elif e.kind == 'label':
             was = ax._nudge.get(e.key, (0.0, 0.0))
-            _setting(calls, ax, 'legend', base = {'loc': ax._legend_opts or 'direct'},
+            _setting(calls, ax, 'legend', base = {'loc': ax._legend_opts or 'direct', 'rest': ax._legend_fallback},
                      nudge = {**ax._nudge, e.key: (was[0] + dx, was[1] + dy)})
         elif calls[e.call][1] == 'text':
             a = next(a for a in ax.artists if a['kind'] == 'text' and a.get('call') == e.call)
@@ -2220,7 +2268,29 @@ class Figure:
                         spread = False, pin = True)
             else:
                 _rebind(calls, e.call, offset = (float(a['_dx'] + dx), float(a['dy'] + dy)), ha = a['_ha'], pin = True)
-        return self._rebuilt(calls, texts, [self._title, self._subtitle], self.legible, self._made)
+        return self._rebuilt(calls, texts, [self._title, self._subtitle], self.legible, made)
+
+    def moves(self, element):
+        """Whether drag moves an Element: an annotation, a label naming a series, a legend, or a page text, but no
+        letter or heading that compose set, which it sets again from its arguments."""
+        e = element
+        return e.kind in DRAGGABLE and not (e.kind == 'text' and self._made and self._made[0] == 'compose' and
+                                            e.key < self._made[6] and self._panel_text(e.key) is None)
+
+    def _panel_text(self, key):
+        """For a page text of a composed figure that a panel brought, its panel's place and its place among that
+        panel's texts, which to_code writes it from; None for any other text, such as a letter compose set."""
+        made = self._made
+        if not made or made[0] != 'compose' or key >= made[6] or self._texts[key].get('lead'):
+            return None
+        # Compose adds every text a panel brings that is no letter, in order, and its letters and headings among them
+        before = sum(not t.get('lead') for t in self._texts[:key])
+        for k, p in enumerate(made[3]):
+            own = [j for j, t in enumerate(p['texts']) if not t.get('lead')]
+            if before < len(own):
+                return k, own[before]
+            before -= len(own)
+        return None
 
     def add_axes(self, rect, unit = 'fraction'):
         """Axes whose plot area is a fixed rectangle: (left, bottom, width, height) in figure fractions, or with
@@ -2921,13 +2991,10 @@ class Figure:
         if light is None:
             raise ValueError(f'An SVG in both themes needs the light palette that {pal.name!r} is the dark version '
                              'of, and this one was made by hand; draw the figure in a light palette instead')
-        previous = dark_mode(False)
-        try:
+        with _light():
             # A figure drawn dark keeps its own page, such as a console's surface, unless given another
             dark = pal if pal.is_dark and paper is None else light.dark(paper)
             pair = self.in_palette(light), self.in_palette(dark)
-        finally:
-            dark_mode(*previous)
         # One page for both, so the light one leaves the room of the dark one's sticker cuts too
         for fig in pair:
             fig._stickers = True

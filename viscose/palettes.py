@@ -2,6 +2,8 @@
 keeps them legible on screen and true in print."""
 import itertools
 import struct
+import threading
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 import numpy as np
@@ -484,6 +486,8 @@ palettes = {p.name: p for p in (LUMEN, COUTURE, POSTER, AURA)}
 _default = ['lumen', False]
 _library = ['lumen']
 _dark = [False, None]
+# Whether this thread draws light whatever dark mode says, as a figure drawn again in its own palette does
+_lit = threading.local()
 # Dark palettes made by Palette.dark, by (id of the light one, page color), each kept with its light one so that the id
 # stays its own
 _darks = {}
@@ -506,7 +510,7 @@ def get_palette(name = None, default = None):
     dark mode, every palette comes as its dark version."""
     name = default if name is None and not _default[1] else name
     pal = _named(_default[0] if name is None else name)
-    return pal.dark(_dark[1]) if _dark[0] else pal
+    return pal.dark(_dark[1]) if _dark[0] and not getattr(_lit, 'on', False) else pal
 
 
 palette = get_palette
@@ -532,6 +536,18 @@ def dark_mode(on = True, paper = None):
     previous = tuple(_dark)
     _dark[:] = (bool(on), paper if on else None)
     return previous
+
+
+@contextmanager
+def _light():
+    """Palettes as asked for on this thread while it lasts, whatever dark mode says, as dark mode is the process's and
+    a figure drawn again on a worker thread must leave it to every other thread."""
+    was = getattr(_lit, 'on', False)
+    _lit.on = True
+    try:
+        yield
+    finally:
+        _lit.on = was
 
 
 def register_palette(pal):

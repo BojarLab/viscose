@@ -5700,3 +5700,123 @@ def test_math_between_dollar_signs_sets_as_a_typesetter_would():
             'ppt/slides/slide1.xml').decode()
     finally:
         text.pdfmetrics.fonts[italic.name] = italic
+
+
+def _written_again(fig):
+    """The figure that the script to_code writes draws."""
+    found = {}
+    exec(compile(fig.to_code(), 'figure', 'exec'), found)
+    return found['fig']
+
+
+DIGITS = 3
+
+
+def test_every_edit_reaches_what_to_code_writes_and_saving_keeps(tmp_path):
+    def kept(fig):
+        fig.save(tmp_path / 'edited.png')
+        return fig.to_png(40) == _written_again(fig).to_png(40) == vc.open(tmp_path / 'edited.png').to_png(40)
+    def element(fig, kind, key = None, axes = 0):
+        return next(e for e in fig.elements() if e.kind == kind and (key is None or e.key == key) and e.axes == axes)
+    # A heatmap's labels stay when one of them takes a color
+    fig, ax = vc.subplots()
+    ax.heatmap(np.arange(15.0).reshape(5, 3), xticklabels = ['A', 'B', 'C'], yticklabels = list('vwxyz'))
+    fig.layout()
+    for kind, key in (('xtick', 'B'), ('ytick', 'x')):
+        edited = fig.edit(element(fig, kind, key), color = 'b1')
+        edited.layout()
+        assert (edited.axes[0]._xtl, edited.axes[0]._ytl) == (fig.axes[0]._xtl, fig.axes[0]._ytl) and kept(edited)
+    # A band takes a color, an alpha, and a label, though it has no size
+    fig, ax = vc.subplots()
+    ax.fill_between(np.linspace(0, 1, 20), np.linspace(0, 1, 20) ** 2, label = 'band')
+    band = element(fig, 'marks')
+    assert all(kept(fig.edit(band, **{k: v})) for k, v in (('color', 'b1'), ('alpha', 0.5), ('label', 'other')))
+    # A clustermap's own highlight is its argument, which to_code writes
+    rng = np.random.default_rng(1)
+    table = {'r%d' % i: rng.normal(size = 4) for i in range(6)}
+    rows = np.array(list(table.values()))
+    fig, _ = vc.clustermap(rows, yticklabels = list(table), highlight = ['r1'])
+    cleared = fig.edit(element(fig, 'ytick', 'r1'), highlit = False)
+    assert 'highlight' not in cleared._made[1] and kept(cleared)
+    added = fig.edit(element(fig, 'ytick', 'r3'), highlit = True)
+    assert added._made[1]['highlight'] == ['r1', 'r3'] and kept(added)
+    assert kept(fig.edit(element(fig, 'marks'), highlight = ['r2', 'r4']))
+    # A panel's own text is its panel's, while the letters compose sets stay as compose sets them
+    inner, ax = vc.subplots(figsize = (3, 3))
+    ax.plot([0, 1], [0, 1])
+    inner.text(0.5, 0.5, 'inner')
+    composed = vc.compose([inner, fig])
+    text = next(e for e in composed.elements() if e.kind == 'text' and composed._texts[e.key]['s'] == 'inner')
+    assert kept(composed.edit(text, text = 'changed')) and kept(composed.drag(text, 10, -5))
+    letter = vc.figure.Element('text', None, None, next(i for i, t in enumerate(composed._texts) if t.get('lead')))
+    assert composed.properties(letter) == {} and not composed.moves(letter)
+    with pytest.raises(ValueError, match = 'compose set'):
+        composed.drag(letter, 5, 5)
+    # Dragging a label keeps the legend of what has no label where the scatter put it
+    fig, ax = vc.subplots()
+    ax.scatter(rng.normal(size = 40), rng.normal(size = 40), hue = ['A', 'B'] * 20)
+    ax.axhline(0.5, label = 'cut')
+    fig.layout()
+    dragged = fig.drag(next(e for e in fig.elements() if e.kind == 'label'), 0, 0)
+    dragged.layout()
+    assert dragged.axes[0]._legend_loc == fig.axes[0]._legend_loc == 'right' and dragged.to_png(40) == fig.to_png(40)
+    with pytest.raises(ValueError, match = "'below' or 'right'"):
+        ax.legend(rest = 'above')
+
+
+def test_to_code_writes_what_a_function_uses_and_a_palette_wherever_it_runs(tmp_path):
+    # A function of its own, as a script defines one, uses a value of its module, which the script then holds
+    def three_places(v):
+        return f'{v:.{DIGITS}f}'
+    fig, ax = vc.subplots()
+    ax.plot([0, 1, 2], [1, 2, 3])
+    ax.set_xticks([0, 1, 2], fmt = three_places)
+    script = fig.to_code()
+    assert 'DIGITS = 3' in script and _written_again(fig).to_png(40) == fig.to_png(40)
+    # A palette registered here goes into the script whole, as the script may run where it is not
+    vc.register_palette(dataclasses.replace(vc.palettes['aura'], name = 'house'))
+    fig, ax = vc.subplots(palette = 'house')
+    ax.plot([0, 1], [0, 1])
+    fig.to_code(tmp_path / 'house.py')
+    ran = subprocess.run([sys.executable, '-I', str(tmp_path / 'house.py')], capture_output = True, text = True,
+                         env = {**os.environ, 'VISCOSE_NO_VIEWER': '1'})
+    assert ran.returncode == 0, ran.stderr
+    # A page no inch reaches exactly comes back exact through its medium's height
+    fig, ax = vc.subplots(figsize = (6.4, 4.8))
+    ax.plot([0, 1], [0, 1])
+    composed = vc.compose([fig], medium = 'acs-1')
+    again = _written_again(composed)
+    assert again._base == composed._base and again.to_png(40) == composed.to_png(40)
+
+
+def test_edge_data_draws_without_warnings_and_glyphs_keep_to_their_panel():
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        fig, ax = vc.subplots()
+        ax.errorbar([1, 2, 3], [1, np.inf, 3], [0.1, np.inf, 0.2])
+        ax.stacked_bar(['a', 'b', 'c'], [[np.inf, -np.inf], [1.0, 2.0], [-np.inf, np.inf]])
+        fig.to_png(40)
+        fig, ax = vc.subplots()
+        ax.ridgeline([], [[], []], labels = ['first', 'second'])
+        fig.to_png(40)
+        fig.to_pdf()
+    with pytest.raises(ValueError, match = 'one alpha'):
+        vc.subplots()[1].scatter([0, 1], [0, 1], alpha = [0.5, 1.0])
+    # Seventeen drawings beside a narrow plot stay over it, smaller, where the next panel would have taken them
+    rng = np.random.default_rng(4)
+    crowded, ax = vc.subplots(figsize = (6.4, 4.8))
+    x, y = rng.uniform(-20, 20, 17), rng.uniform(0, 4, 17)
+    ax.scatter(x, y)
+    for i, (u, v) in enumerate(zip(x, y)):
+        ax.annotate('abcde'[:2 + i % 4] + '|ab', (u, v), glyph = _beads, spread = True)
+    other, ax = vc.subplots(figsize = (6.4, 4.8))
+    ax.plot([0, 1], [0, 1])
+    page = vc.compose([crowded, other, other], medium = 'slide')
+    page.layout()
+    ax = page.axes[0]
+    x0, y0, w, h = ax.rect
+    for a in ax.artists:
+        if id(a) in ax._place_glyphs():
+            g, _, cut = ax._note(a)
+            gx, gy, _, pts = ax._place_glyphs()[id(a)]
+            assert gx + g.extent(pts, cut)[2] <= x0 + w + 1.0

@@ -20,7 +20,7 @@ except ImportError as error:
     raise ImportError('viscose.qt needs PySide6, which comes with: pip install "viscose[qt]"') from error
 from . import text
 from .axes import LEGEND_SPOTS
-from .figure import DRAGGABLE, Element, Figure, _asked, compose, media, open as open_figure
+from .figure import Element, Figure, _asked, compose, media, open as open_figure
 from .palettes import _darks, palettes
 
 
@@ -707,14 +707,14 @@ class Sheet(QWidget):
         if self.press is not None:
             start, element = self.press
             shift = (position.x() - start.x(), position.y() - start.y())
-            if element.kind in DRAGGABLE and (self.shift is not None or math.hypot(*shift) >= DRAG_START):
+            if self.figure.moves(element) and (self.shift is not None or math.hypot(*shift) >= DRAG_START):
                 self.shift = shift
                 self.update()
             return
         found = self.find(position)
         if found != self.hover:
             self.hover = found
-            self.setCursor(Qt.SizeAllCursor if found.kind in DRAGGABLE else Qt.ArrowCursor)
+            self.setCursor(Qt.SizeAllCursor if self.figure.moves(found) else Qt.ArrowCursor)
             self.update()
 
     def mousePressEvent(self, event):
@@ -877,7 +877,7 @@ class FigureEditor(QWidget):
             self.apply(lambda f: f.edit(element, shown = False))
 
     def nudge(self, dx, dy):
-        if self.selection is not None and self.selection.kind in DRAGGABLE:
+        if self.selection is not None and self.figure.moves(self.selection):
             element = self.selection
             self.apply(lambda f: f.drag(element, dx, dy))
 
@@ -955,6 +955,9 @@ class FigureEditor(QWidget):
                     box.valueChanged.connect(lambda _, sides = sides: self.change('size', tuple(
                         b.value() for b in sides)))
                 caption = 'Page'
+            elif prop in ('size', 'alpha', 'rotation') and np.ndim(value):
+                # One value per point, from the data, which a single number would replace
+                field = QLabel('one per point')
             elif prop in ('size', 'alpha', 'rotation'):
                 field = QDoubleSpinBox()
                 field.setRange(*{'alpha': (0.0, 1.0), 'rotation': (-90.0, 90.0)}.get(prop, (0.0, 999.0)))
@@ -1060,7 +1063,11 @@ def edit(figure, parent = None, done = 'Done'):
     layout.addWidget(buttons)
     screen = (parent.screen() if parent is not None else app.primaryScreen()).availableGeometry()
     dialog.resize(min(1200, round(screen.width() * 0.85)), min(800, round(screen.height() * 0.85)))
-    return editor.figure if dialog.exec() == QDialog.Accepted else None
+    # The dialog goes once closed, with all it holds, as its parent would otherwise keep it for good
+    try:
+        return editor.figure if dialog.exec() == QDialog.Accepted else None
+    finally:
+        dialog.deleteLater()
 
 
 class _Drafted(QRunnable):
@@ -1367,4 +1374,8 @@ def build(figures, parent = None, done = 'Done'):
     layout.addWidget(buttons)
     screen = (parent.screen() if parent is not None else app.primaryScreen()).availableGeometry()
     dialog.resize(min(1200, round(screen.width() * 0.85)), min(800, round(screen.height() * 0.85)))
-    return builder.figure if dialog.exec() == QDialog.Accepted else None
+    # The dialog goes once closed, with all it holds, as its parent would otherwise keep it for good
+    try:
+        return builder.figure if dialog.exec() == QDialog.Accepted else None
+    finally:
+        dialog.deleteLater()

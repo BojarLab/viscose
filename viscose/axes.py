@@ -50,6 +50,8 @@ PLOT_SHARE_MARGINS = 0.55
 BRACKET_LIFT_MAX = 4.0
 # The sizes, as shares of their type's, that spread glyph annotations may take, from the largest that fits
 GLYPH_SIZES = (1.75, 1.5, 1.3, 1.15, 1.0, 0.9, 0.8, 0.72, 0.65, 0.58, 0.52, 0.46, 0.4)
+# Shares of the smallest of GLYPH_SIZES that spread drawings take only while one lies past the plot's right
+GLYPH_BEYOND = (0.88, 0.76, 0.64, 0.5)
 
 
 def nice_ticks(lo, hi, n = 6, steps = (1, 2, 5, 10)):
@@ -648,6 +650,9 @@ class Axes:
             if names.shape != x.shape:
                 raise ValueError(f'names has to hold one label per point, got {names.size} for {x.size} points')
         _check_marker(marker)
+        if np.ndim(alpha):
+            raise ValueError('scatter takes one alpha for all its points; draw points of another alpha in a scatter '
+                             'call of their own')
         edge = None if edge is None else (self.pal.color(edge[0]), edge[1])
         # The resolution, and the call's first artist, which draws the image for all of them
         raster = (300.0 if rasterized is True else float(rasterized), len(self.artists)) if rasterized else None
@@ -753,6 +758,8 @@ class Axes:
             raise ValueError(f'bar needs one height per bar, got {x.size} bars and {np.size(height)} heights')
         h = np.broadcast_to(np.asarray(height, dtype = float), x.shape)
         b = np.broadcast_to(np.asarray(bottom, dtype = float), x.shape)
+        # A bar running from one infinity to the other has no end, and is left out as a missing one is
+        h = np.where(np.isinf(b) & np.isinf(h) & (np.sign(b) != np.sign(h)), np.nan, h)
         width = np.broadcast_to(np.asarray(self.pal.bar_width if width is None else width, dtype = float), x.shape)
         cols = [self.pal.color(k) for k in color] if isinstance(color, list) else [self._next_color(color)] * len(x)
         self._add('bars', z, x = x, h = h, b = b, w = width, rgb = cols, alpha = alpha, horizontal = False,
@@ -769,6 +776,7 @@ class Axes:
             raise ValueError(f'barh needs one width per bar, got {y.size} bars and {np.size(width)} widths')
         w = np.broadcast_to(np.asarray(width, dtype = float), y.shape)
         b = np.broadcast_to(np.asarray(left, dtype = float), y.shape)
+        w = np.where(np.isinf(b) & np.isinf(w) & (np.sign(b) != np.sign(w)), np.nan, w)
         height = np.broadcast_to(np.asarray(self.pal.bar_width if height is None else height, dtype = float), y.shape)
         cols = [self.pal.color(k) for k in color] if isinstance(color, list) else [self._next_color(color)] * len(y)
         self._add('bars', z, x = y, h = w, b = b, w = height, rgb = cols, alpha = alpha, horizontal = True,
@@ -791,7 +799,9 @@ class Axes:
         for j in range(values.shape[1]):
             self.bar(x, values[:, j], bottom = base, color = colors[j], width = width,
                      label = labels[j] if labels is not None else None, stacked = True, highlight = highlight)
-            base = base + values[:, j]
+            # Infinities of both signs leave no base for what lies above, which then draws nothing, without a warning
+            with np.errstate(invalid = 'ignore'):
+                base = base + values[:, j]
         return self
 
     def hist(self, x, bins = 20, color = None, label = None, density = False, alpha = 1.0, frequency = False):
@@ -841,9 +851,11 @@ class Axes:
         x, y = np.atleast_1d(self._pos(x, 'x')), np.atleast_1d(np.asarray(y, dtype = float))
         _check_lengths(x, y)
         below, above = yerr if np.ndim(yerr) == 2 else (yerr, yerr)
-        self._add('errors', z, x = x, lo = y - np.broadcast_to(np.asarray(below, dtype = float), y.shape),
-                  hi = y + np.broadcast_to(np.asarray(above, dtype = float), y.shape), rgb = self.pal.color(color),
-                  lw = lw, cap = capsize)
+        # An infinite value and error give no bar, as a missing one does, without a warning
+        with np.errstate(invalid = 'ignore'):
+            lo, hi = (y - np.broadcast_to(np.asarray(below, dtype = float), y.shape),
+                      y + np.broadcast_to(np.asarray(above, dtype = float), y.shape))
+        self._add('errors', z, x = x, lo = lo, hi = hi, rgb = self.pal.color(color), lw = lw, cap = capsize)
         return self
 
     def _groups(self, data, x, y, hue, names, order, hue_order, orient, positions, labels, colors, whis, width, kind,
@@ -1253,7 +1265,9 @@ class Axes:
             raise ValueError(f'ridgeline needs one label per curve, got {n} curves and {len(labels)} labels')
         self._add('ridges', 5, x = x, curves = curves, overlap = overlap, labels = labels)
         self.set_ylim(-0.1, n + overlap - 0.9)
-        self.set_xlim(float(x.min()), float(x.max()))
+        # Curves without points leave x to the rest of the axes
+        if x.size:
+            self.set_xlim(float(x.min()), float(x.max()))
         self._yticks = []
         self._hidden.add('left')
         self.grid_on = False
@@ -1496,20 +1510,23 @@ class Axes:
         self.grid_on = on
         return self
 
-    def legend(self, loc = 'direct', glyphs = None, nudge = None):
+    def legend(self, loc = 'direct', glyphs = None, nudge = None, rest = 'below'):
         """Name what the plot shows. By default directly, each label in its series' color beside what it names: at a
         line's or a band's right end, moving apart as little as it takes, with a hairline to each one that moved; at
         the middle of a group of points, wherever the groups hold together, on the free spot nearest it; over a
         histogram's highest bar; at the right of stacked bars; and along reference lines. Whatever has no such place
-        goes into a legend below the axes. A place, below or right of the axes, or inside at upper left, upper right,
-        lower left, or lower right, puts everything into one legend there. `glyphs` draws the entries' names as glyphs
-        where it can, such as 'glycan' (see tick_params), in a legend. `nudge` moves labels that name series directly
-        from where they are placed, as {label: (right, up)} in points, as a figure editor does with one dragged."""
+        goes into a legend below the axes, or right of them with rest = 'right', as scatter's legend has it. A place,
+        below or right of the axes, or inside at upper left, upper right, lower left, or lower right, puts everything
+        into one legend there. `glyphs` draws the entries' names as glyphs where it can, such as 'glycan' (see
+        tick_params), in a legend. `nudge` moves labels that name series directly from where they are placed, as
+        {label: (right, up)} in points, as a figure editor does with one dragged."""
         # Any other name would quietly land at the lower left
         if loc not in LEGEND_SPOTS:
             raise ValueError(f"A legend's place has to be one of {', '.join(LEGEND_SPOTS)}, got {loc!r}")
+        if rest not in ('below', 'right'):
+            raise ValueError(f"What a legend cannot name directly goes 'below' or 'right', got {rest!r}")
         self._legend_opts, self._legend_glyphs = loc, text.check_glyphs(glyphs)
-        self._legend_fallback, self._nudge = 'below', {str(k): (float(v[0]), float(v[1])) for k, v in (nudge or
+        self._legend_fallback, self._nudge = rest, {str(k): (float(v[0]), float(v[1])) for k, v in (nudge or
                                                                                                       {}).items()}
         return self
 
@@ -2081,8 +2098,13 @@ class Axes:
             reach = [max([(r - l) / 2 for l, b, r, t in drawn if l <= px <= r and b <= py <= t and r - l <= 24.0],
                          default = 0.0) for px, py in points]
             sizes = [v for v in GLYPH_SIZES if v <= 1.0 or all(a.get('grow') for a in notes)]
+            # Past the smallest, down to half of it, only while a drawing finds room only past the plot's right, which
+            # on a composed page is the next panel's
+            sizes += [sizes[-1] * f for f in GLYPH_BEYOND]
             best = None
             for share in sizes:
+                if share < GLYPH_SIZES[-1] and not best[4]:
+                    break
                 placements, ports, shapes = [], [], []
                 for a, (px, py), radius in zip(notes, points, reach):
                     g, pts, cut = self._note(a)
@@ -2095,15 +2117,16 @@ class Axes:
                     ports.append([(u * pts - left, top_ - v * pts, r * pts) for u, v, r in g.symbols])
                     shapes.append((left, top_, pts))
                 # More ink than a fifth of the axes leaves no way through for leaders
-                if share != sizes[-1] and sum(p[2] * p[3] for p in placements) > 0.2 * w * h:
+                if share > GLYPH_SIZES[-1] and sum(p[2] * p[3] for p in placements) > 0.2 * w * h:
                     continue
                 corners, leaders, tangles = _spread_glyphs(placements, (w, h), marks, ports, pad = gap, radii = reach)
-                if best is None or tangles < best[0]:
-                    best = (tangles, corners, leaders, shapes)
+                past = any(c[0] + p[2] > w + 0.5 for c, p in zip(corners, placements))
+                if best is None or tangles < best[0] or best[4] and not past:
+                    best = (tangles, corners, leaders, shapes, past)
                 # A stray crossing among many drawings is not worth smaller ones
-                if tangles <= len(notes) // 25:
+                if tangles <= len(notes) // 25 and not best[4]:
                     break
-            _, corners, leaders, shapes = best
+            _, corners, leaders, shapes, _ = best
             for a, (px, py), (cx, cy), line, (left, top_, pts) in zip(notes, points, corners, leaders, shapes):
                 leader = None
                 if line is not None:
@@ -3653,6 +3676,9 @@ class Axes:
         n = len(a['curves'])
         tx = self._tx(x)
         for i, y in enumerate(a['curves']):
+            # A curve without points has nothing to draw, its name still standing at its place
+            if not len(y):
+                continue
             base = n - 1 - i
             t = 0.12 + 0.88 * i / max(n - 1, 1)
             rgb = tuple(pal.sequential(t))
