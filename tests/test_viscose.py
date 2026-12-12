@@ -2643,6 +2643,51 @@ def test_add_subplot_lays_out_a_window_page_so_nothing_leaves_it():
     fig = free()
     first = fig.to_pdf()
     assert fig.to_pdf() == first and free().in_palette('lumen').to_pdf() == first
+    # Axes that share an axis and rows of their own heights, made in any order, draw as subplots draws them, and the
+    # page comes back from its code
+    def shared(made):
+        if made:
+            fig = vc.Figure(5, 4, 'aura')
+            top = fig.add_subplot(2, 1, 1, height_ratios = [1, 3])
+            ax = fig.add_subplot(2, 1, 2, sharex = top)
+        else:
+            fig, (top, ax) = vc.subplots(2, 1, figsize = (5, 4), palette = 'aura', height_ratios = [1, 3],
+                                         sharex = True)
+        top.plot([1, 2, 3], [0, 5, 1])
+        top.set_ylabel('Signal')
+        ax.scatter([1, 2, 3], [400, 900, 650], c = [1, 2, 3])
+        ax.colorbar('Runs')
+        ax.set_xlabel('Time')
+        return fig
+    fig = shared(True)
+    assert fig.to_png(72.0) == shared(False).to_png(72.0)
+    fig.layout()
+    top, ax = fig.axes
+    assert top._outer['x'] and not ax._outer['x'] and top.rect[0] == ax.rect[0] and top.rect[2] == ax.rect[2]
+    assert top.rect[3] < ax.rect[3] / 2
+    exec(fig.to_code(), ns := {})
+    assert ns['fig'].to_png(72.0) == fig.to_png(72.0)
+    with pytest.raises(ValueError):
+        fig.add_subplot(2, 1, 1, height_ratios = [1, 2, 3])
+    # A title too long for a page held to a window wraps at its words, and a glycan, one word, after its brackets and
+    # hyphens; a page that can grow keeps it on one line, and the alt text and the editor read it as given
+    glycan = 'Fuc(a1-3)[GalNAc(b1-4)]GlcNAc(b1-2)Man(a1-3/6)[Gal(b1-4)GlcNAc(b1-2)Man(a1-3/6)]Man(b1-4)GlcNAc'
+    def titled(held):
+        fig = vc.Figure(4, 2.2, 'lumen')
+        if held:
+            fig.set_size(4, 2.2)
+        ax = fig.add_subplot()
+        ax.boxplot({'A': [1.0, 2.0, 3.0], 'B': [2.0, 3.0, 5.0]})
+        ax.set_title(glycan, size = 8)
+        fig.layout()
+        return fig, ax
+    fig, ax = titled(True)
+    assert '\n' in ax.title_text and ax.title_text.replace('\n', '') == glycan
+    title = next(e for e in fig.elements() if e.kind == 'title')
+    assert title.box[2] <= fig.width and title.box[3] <= fig.height
+    assert fig.properties(title)['text'] == glycan and glycan in fig.alt_text
+    fig, ax = titled(False)
+    assert ax.title_text == glycan and fig.width > 4 * 72
 
 
 def test_a_narrow_window_keeps_its_labels_and_legend_on_the_page():

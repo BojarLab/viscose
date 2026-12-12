@@ -2,6 +2,7 @@
 import functools
 import math
 import numbers
+import re
 from io import BytesIO
 import numpy as np
 from glycorender import pdfwrite, raster
@@ -168,11 +169,26 @@ def _extra_lines(s):
 
 def _wrap_words(s, size, bold, room, tracking = 0.0):
     """The text with each of its lines broken at spaces so that none runs wider than `room` points where its words
-    allow; a word wider than the room stays whole on its own line."""
+    allow; a word wider than the room breaks after its brackets, hyphens, underscores, and slashes where it has them
+    (a glycan in IUPAC-condensed, a file name), else stays whole on its own line."""
     out = []
     for line in str(s).split('\n'):
         current = ''
+        words = []
         for word in line.split(' '):
+            # A word too wide alone goes as its pieces, each joining the line before it without a space
+            pieces = re.findall(r'[^)\]\-_/]*[)\]\-_/]*', word)[:-1] or [word]
+            wide = len(pieces) > 1 and text.width(word, size, bold, tracking) > room
+            words += [(p, k > 0) for k, p in enumerate(pieces)] if wide else [(word, False)]
+        for word, joined in words:
+            if joined:
+                trial = current + word
+                if text.width(trial, size, bold, tracking) > room:
+                    out.append(current)
+                    current = word
+                else:
+                    current = trial
+                continue
             trial = f'{current} {word}' if current else word
             if current and text.width(trial, size, bold, tracking) > room:
                 out.append(current)
@@ -480,7 +496,7 @@ class Axes:
         self._legend_loc, self._legend_keep, self._direct_room, self._direct_spots = None, [], 0.0, (None, {})
         self._xlim, self._ylim = None, None
         self.xlabel, self.ylabel, self.title_text = '', '', ''
-        self._title_fixed, self._title_pad = None, None
+        self._title_fixed, self._title_pad, self._title_raw = None, None, ''
         self._xticks, self._yticks, self._xtl, self._ytl = None, None, None, None
         self._tick_size = None
         self._xfmt, self._yfmt = None, None
@@ -1369,7 +1385,7 @@ class Axes:
     def set_title(self, s, size = None, pad = None):
         """The axes' title; without a size it takes 15 points, less where it would not fit. `pad` is the points from the
         axes to its baseline, eight scaled by the palette's spacing unless given."""
-        self.title_text, self._title_fixed, self._title_pad = s, size, pad
+        self.title_text, self._title_fixed, self._title_pad, self._title_raw = s, size, pad, s
         return self
 
     def set_xlim(self, lo, hi):
@@ -1780,6 +1796,7 @@ class Axes:
         # What fitting the labels turned or moved last time starts over, as limits or a size may have changed
         self.xrot = self._xrot
         self._gscale, self._gcols, self._tick_shrink = {'x': 1.0, 'y': 1.0}, 1, 1.0
+        self.title_text = self._title_raw
         for a in self.artists:
             if a['kind'] == 'text':
                 a['_ha'], a['_dx'] = a['ha'], a['dx']
@@ -1968,7 +1985,7 @@ class Axes:
         if self._title_fixed is not None:
             return self._title_fixed
         k = self.pal.spacing
-        wide = text.width(self.title_text, 15.0 * k, self.pal.title_bold) or 1.0
+        wide = text.width(self._title_raw, 15.0 * k, self.pal.title_bold) or 1.0
         right = min(self.figure._base[0] - 3.0 * k, math.inf if self._title_room is None else self._title_room)
         return max(9.0 * k, min(15.0 * k, 15.0 * k * (right - self.rect[0]) / wide))
 
@@ -2540,6 +2557,15 @@ class Axes:
             edge = self._room[0] + self._room[2]
             changed = self._title_room is None or abs(edge - self._title_room) > 0.5
             self._title_room = edge
+        # On a page that cannot grow across (held to a window, or axes placed by hand), a title too long for it wraps
+        # at its words, as a note above the plot does
+        if self._title_raw and (self.figure._held or self._fixed is not None):
+            right = min(self.figure.width - 3.0 * pal.spacing, math.inf if self._title_room is None else
+                        self._title_room)
+            wrapped = _wrap_words(self._title_raw, self._title_size(), pal.title_bold, right - self.rect[0])
+            if wrapped != self.title_text:
+                self.title_text = wrapped
+                changed = True
         sx, sy = self._tick_sizes()
         glyphs = {axis: bool(self._tick_opts[axis].get('glyphs')) for axis in 'xy'}
         for axis in (axis for axis in 'xy' if glyphs[axis]):
@@ -2908,7 +2934,7 @@ class Axes:
             kinds.insert(0, 'a heatmap of {:,} rows by {:,} columns{}'.format(
                 r, c, ', in the order of hierarchical clustering, with dendrograms' if trees else ''))
         said = [' and '.join(kinds)]
-        said[0] = (_plain(self.title_text) + ': ' if self.title_text else '') + said[0][0].upper() + said[0][1:]
+        said[0] = (_plain(self._title_raw) + ': ' if self._title_raw else '') + said[0][0].upper() + said[0][1:]
         if heat is not None:
             for what, found in (('Rows', heat['rows']), ('Columns', heat['columns'])):
                 if _listed(found):

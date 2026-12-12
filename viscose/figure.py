@@ -1946,7 +1946,7 @@ class Figure:
         if e.kind in ('xname', 'yname'):
             return {'text': ax.xlabel if e.kind == 'xname' else ax.ylabel, 'size': ax._label_size[e.kind[0]]}
         if e.kind == 'title':
-            return {'text': ax.title_text, 'size': ax._title_fixed}
+            return {'text': ax._title_raw, 'size': ax._title_fixed}
         if e.kind in ('xticks', 'yticks', 'xtick', 'ytick'):
             axis = e.kind[0]
             one = {'text': e.key, 'color': (ax._xemph if axis == 'x' else ax._yemph).get(e.key), **highlit,
@@ -2231,19 +2231,37 @@ class Figure:
         self.axes.append(ax)
         return ax
 
-    def add_subplot(self, nrows = 1, ncols = 1, index = 1):
+    def add_subplot(self, nrows = 1, ncols = 1, index = 1, sharex = None, sharey = None, width_ratios = None,
+                    height_ratios = None):
         """Axes in cell `index` (from 1, row by row) of an nrows x ncols grid of the page, as in matplotlib, laid out
         as `subplots` lays out its axes: its tick labels, names, title, and legend take exactly the room they need
-        and the plot keeps the rest. Every call on one figure names the same grid."""
+        and the plot keeps the rest. Every call on one figure names the same grid, whose columns and rows take the
+        width and height ratios given last. `sharex` and `sharey` are axes of the page whose limits, scale, ticks,
+        and categories these share, as in subplots: the plot areas line up, and only the lowest of a column shows
+        x's tick labels and name, only the first of a row y's."""
         if self._grid is not None and tuple(self._grid[:2]) != (nrows, ncols):
             raise ValueError(f'This figure is a {self._grid[0]} x {self._grid[1]} grid, not {nrows} x {ncols}')
         if not 1 <= index <= nrows * ncols:
             raise ValueError(f'A {nrows} x {ncols} grid has cells 1 to {nrows * ncols}, got {index}')
-        if self._grid is None:
-            self._grid = (nrows, ncols, [1] * ncols, [1] * nrows)
+        for ratios, n, name in ((width_ratios, ncols, 'width_ratios'), (height_ratios, nrows, 'height_ratios')):
+            if ratios is not None and len(ratios) != n:
+                raise ValueError(f'{name} needs {n} values, got {len(ratios)}')
+        grid = self._grid or (nrows, ncols, [1] * ncols, [1] * nrows)
+        self._grid = (nrows, ncols, list(width_ratios or grid[2]), list(height_ratios or grid[3]))
         ax = Axes(self, self.pal)
         ax._cell = divmod(index - 1, ncols)
         self.axes.append(ax)
+        for axis, other in (('x', sharex), ('y', sharey)):
+            if other is None:
+                continue
+            if other not in self.axes or other._fixed is not None:
+                raise ValueError(f'share{axis} takes axes of this figure\'s grid')
+            group = sorted(other._share[axis] + [ax], key = self.axes.index)
+            for a in group:
+                a._share[axis], a._cats[axis] = group, group[0]._cats[axis]
+                # As subplots labels them: x below the lowest of a column, y beside the first of a row
+                a._outer[axis] = any((b._cell[1] == a._cell[1] and b._cell[0] > a._cell[0]) if axis == 'x' else
+                                     (b._cell[0] == a._cell[0] and b._cell[1] < a._cell[1]) for b in group)
         return ax
 
     def text(self, x, y, s, size = None, color = 'ink', bold = None, ha = 'left', va = 'baseline', rotation = 0.0,
