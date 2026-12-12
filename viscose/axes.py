@@ -1615,7 +1615,10 @@ class Axes:
                 # A glyph as drawn: where spreading put it, or beside its point
                 left, bottom, right, top = box
                 if a['spread']:
-                    px, py, _, pts = self._place_glyphs()[id(a)]
+                    # One whose point a zoom left outside the limits is not drawn
+                    if id(a) not in (spots := self._place_glyphs()):
+                        continue
+                    px, py, _, pts = spots[id(a)]
                     g, _, cut = self._note(a)
                     left, bottom, right, top = g.extent(pts, cut)
                 else:
@@ -2045,11 +2048,12 @@ class Axes:
         if self._glyph_spots[0] == key:
             return self._glyph_spots[1]
         points = [(float(self._tx(a['x'])), float(self._ty(a['y']))) for a in notes]
-        settled = self._glyph_settled
-        if getattr(self.figure, '_draft', False) and notes and settled[0] == key[3]:
+        # Those a zoom keeps within the limits move too, as their placement in full holds them
+        settled = dict(zip(self._glyph_settled[0], self._glyph_settled[1])), self._glyph_settled[2]
+        if getattr(self.figure, '_draft', False) and notes and all(id(a) in settled[0] for a in notes):
             moved = {}
-            for a, (px, py), (qx, qy) in zip(notes, points, settled[1]):
-                gx, gy, leader, pts = settled[2][id(a)]
+            for a, (px, py), (qx, qy) in zip(notes, points, (settled[0][id(a)] for a in notes)):
+                gx, gy, leader, pts = settled[1][id(a)]
                 dx, dy = px - qx, py - qy
                 moved[id(a)] = (gx + dx, gy + dy, None if leader is None else (
                     leader[0] + dx, leader[1] + dy, leader[2] + dx, leader[3] + dy), pts)
@@ -2060,7 +2064,10 @@ class Axes:
             gap = 4.0 * k
             # Spreading works from the axes' top left with y running down, and what the axes draw weighs as
             # annotate_figure weighed it: a point 12, a line 3 every 6 points
-            marks, drawn = [], self._boxes({id(a) for a in notes})
+            # Every spread drawing is left out, also those that zooming hid, which are not drawn, and placing them here
+            # again would never end; a label its maker cannot draw stays text, which counts as any text does
+            marks, drawn = [], self._boxes({id(a) for a in self.artists if a['kind'] == 'text' and a['spread'] and
+                                            a.get('glyph') and self._note(a)[0] is not None})
             for l, b, r, t in drawn:
                 if r - l > 3.0 and t - b > 3.0 and max(r - l, t - b) <= 24.0:
                     marks.append(((l + r) / 2 - x0, top - (b + t) / 2, 12.0))

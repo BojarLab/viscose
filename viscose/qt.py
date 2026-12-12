@@ -1,6 +1,7 @@
 """Viscose figures in Qt widgets, with the mouse handling that plotting itself leaves to whoever shows a figure. Needs
 the qt extra and is imported on its own, so that `import viscose` never loads Qt."""
 import math
+import os
 from functools import lru_cache
 from typing import NamedTuple
 import numpy as np
@@ -8,17 +9,19 @@ from glycorender import pdfwrite
 try:
     from PySide6.QtCore import QEvent, QObject, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal
     from PySide6.QtGui import (QAction, QBrush, QColor, QIcon, QImage, QKeySequence, QLinearGradient, QPainter,
-                               QPainterPath, QPalette, QPen, QPixmap, QRadialGradient, QShortcut, QTransform)
-    from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
-                                   QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QLabel,
-                                   QLineEdit, QPushButton, QScrollArea, QSplitter, QStyle, QToolBar, QToolButton,
-                                   QVBoxLayout, QWidget)
+                               QCursor, QPainterPath, QPalette, QPen, QPixmap, QRadialGradient, QShortcut,
+                               QTransform)
+    from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColorDialog, QComboBox, QDialog,
+                                   QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout,
+                                   QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QScrollArea, QSpinBox, QSplitter,
+                                   QStyle, QToolBar, QToolButton, QToolTip, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
+                                   QWidget)
 except ImportError as error:
     raise ImportError('viscose.qt needs PySide6, which comes with: pip install "viscose[qt]"') from error
 from . import text
 from .axes import LEGEND_SPOTS
-from .figure import DRAGGABLE, Element, Figure, _asked, media
-from .palettes import palettes
+from .figure import DRAGGABLE, Element, Figure, _asked, compose, media, open as open_figure
+from .palettes import _darks, palettes
 
 
 # Widget pixels per inch of a figure, as figures follow their widget's size in inches
@@ -29,15 +32,41 @@ SETTLE_MS = 200
 # The figure editor: how far a press moves before it drags and the ground around the page, in widget pixels, how near
 # a click finds what is drawn, in screen pixels, and the inspector's least width
 DRAG_START, SHEET_MARGIN, PICK_PIXELS, INSPECTOR_WIDTH = 4, 16, 4, 260
-# What the inspector calls each property, the shades it offers as swatches, the scales an axis takes, and the formats
-# Save as writes
+# The figure builder: how long its settings must rest before the page is built again, in milliseconds, and the most
+# columns it offers
+BUILD_MS, BUILD_COLUMNS = 150, 6
+# What the inspector calls each property, the shades it offers as swatches, and the scales an axis takes
 CAPTIONS = {'xlim': 'x limits', 'ylim': 'y limits', 'xscale': 'x scale', 'yscale': 'y scale', 'legible': 'Legible',
             'spines': 'Axis lines', 'highlit': 'Highlighted'}
 SHADES = ('a0', 'a1', 'a2', 'a3', 'ink', 'b0', 'b1', 'b2', 'b3', 'muted')
 SCALES = ('linear', 'log', 'sqrt')
 # The arrow keys' nudges, a point at a time, ten with Shift
 NUDGES = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0), Qt.Key_Up: (0, 1), Qt.Key_Down: (0, -1)}
-SAVE_FILTER = 'PDF (*.pdf);;PNG (*.png);;SVG (*.svg);;TIFF (*.tif);;EPS (*.eps);;PowerPoint (*.pptx)'
+# Every format a figure saves as, for save dialogs: the file type and what save takes for it, the first the default,
+# PowerPoint as a slide of named shapes that Morph carries into the next, and an SVG with hover text and linked
+# highlighting for web pages and notebooks
+SAVE_FORMATS = (('PDF (*.pdf)', {}), ('PNG (*.png)', {}), ('SVG (*.svg)', {}),
+                ('SVG with hover text (*.svg)', {'interactive': True}), ('TIFF (*.tif)', {}), ('EPS (*.eps)', {}),
+                ('PowerPoint (*.pptx)', {}))
+SAVE_FILTER = ';;'.join(kind for kind, _ in SAVE_FORMATS)
+
+
+def save_dialog(parent, title, path):
+    """Asks where to save a figure, in any format it saves as (SAVE_FORMATS), starting at `path`, whose suffix picks
+    the file type offered first. Gives the path and what save takes for the file type chosen, so that
+    figure.save(path, **how) writes it: an SVG with hover text gives {'interactive': True}, a name typed without a
+    suffix takes the file type's, and one typed with another suffix is saved as that suffix says; (None, None) when
+    cancelled."""
+    path = str(path)
+    first = next((k for k, _ in SAVE_FORMATS if k.endswith(f'(*{os.path.splitext(path)[1].lower()})')),
+                 SAVE_FORMATS[0][0])
+    path, chosen = QFileDialog.getSaveFileName(parent, title, path, SAVE_FILTER, first)
+    if not path:
+        return None, None
+    suffix, typed = chosen[chosen.rfind('*') + 1:-1], os.path.splitext(path)[1].lower()
+    if not typed:
+        path, typed = path + suffix, suffix
+    return path, dict(SAVE_FORMATS).get(chosen, {}) if typed == suffix else {}
 
 
 def _path(ops):
@@ -217,7 +246,9 @@ class Canvas(QWidget):
 
     def event_at(self, event, step = 0.0):
         position = event.position()
-        left = event.buttons() & Qt.LeftButton or event.button() == Qt.LeftButton
+        # A press or release is its own button's, a move whichever is held
+        button = event.button()
+        left = button == Qt.LeftButton or button == Qt.NoButton and bool(event.buttons() & Qt.LeftButton)
         return ChartEvent(position.x() * 72 / DPI, self.figure.height - position.y() * 72 / DPI, 1 if left else 3, step)
 
     def to_widget(self, x, y):
@@ -268,7 +299,8 @@ class Canvas(QWidget):
                 self.toolbar.begin()
                 self.pan_from = at, ax.xlim, ax.ylim
             return
-        if not mode:
+        # The left button picks; the right one opens the view's menu (ChartView) or an app's own
+        if not mode and at.button == 1:
             self.pressed.emit(at)
 
     def mouseDoubleClickEvent(self, event):
@@ -412,15 +444,35 @@ class Toolbar(QToolBar):
 
 
 class ChartView(QWidget):
-    """A canvas with a new figure for each thing it shows, of the widget's size, in a palette or the current default."""
+    """A canvas with a new figure for each thing it shows, of the widget's size, in a palette or the current default.
+    A right click offers Save chart… and Edit chart…, which save the chart in any format or open it in the figure
+    editor first (see save); `export`, a function giving the figure a file draws, stands in for for_file where an app
+    draws its files otherwise than its window, and `file`, a function giving the path the dialog starts at, for
+    chart.pdf in the home folder. show_figure shows a finished figure instead, such as one a library drew, which then
+    saves as it is, is edited in place (edit_figure, which emits edited), and names what the mouse is over, such as a
+    point's sample or glycan, in a tooltip."""
+    edited = Signal(object)
 
     def __init__(self, height = 3.0, palette = None):
         super().__init__()
-        self.palette = palette
+        self.palette, self.export, self.file, self.finished = palette, None, None, None
         self.canvas = Canvas(Figure(6, height, palette))
+        self.canvas.moved.connect(self.name_under)
+        self.canvas.left.connect(QToolTip.hideText)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.canvas)
+
+    def name_under(self, event):
+        # Only a finished figure: an app's own charts answer the mouse themselves
+        if self.finished is None:
+            return
+        found = self.figure.find(event.x, event.y, 4.0)
+        names = ', '.join(map(str, found.part or ())) if found.kind == 'marks' else ''
+        if names:
+            QToolTip.showText(QCursor.pos(), names, self.canvas)
+        else:
+            QToolTip.hideText()
 
     @property
     def figure(self):
@@ -431,9 +483,85 @@ class ChartView(QWidget):
         # since a window has no room beyond its edge
         figure = Figure(self.figure.width / 72, self.figure.height / 72, self.palette)
         figure.set_size(figure.width / 72, figure.height / 72)
-        self.canvas.figure, self.canvas.span, self.canvas.rings = figure, None, []
+        self.finished, self.canvas.figure, self.canvas.span, self.canvas.rings = None, figure, None, []
         self.canvas.draw_idle()
         return figure
+
+    def show_figure(self, figure):
+        """Shows a finished figure, such as one a library drew or vc.open brought back from its file, drawn again on
+        the page the view holds, in the view's palette where one is set, else its own; its files draw it as it is, at
+        its own size, unless `export` says otherwise. Gives the figure shown."""
+        f = figure
+        shown = f._rebuilt(f._calls, f._texts, (f._title, f._subtitle), f.legible, f._made, self.palette,
+                           size = (self.figure.width / 72, self.figure.height / 72))
+        shown.set_size(shown.width / 72, shown.height / 72)
+        self.finished, self.canvas.figure, self.canvas.span, self.canvas.rings = figure, shown, None, []
+        self.canvas.draw_idle()
+        return shown
+
+    def edit_figure(self):
+        """Opens the finished figure shown in the figure editor, and shows what comes back in its place, which edited
+        gives; None when the editor is closed, or when the view shows no finished figure."""
+        figure = edit(self.finished, self, 'Done') if self.finished is not None else None
+        if figure is not None:
+            self.show_figure(figure)
+            self.edited.emit(figure)
+        return figure
+
+    def set_palette(self, palette):
+        """Shows the chart in another palette, such as the dark version of its own when an app's window turns dark: the
+        figure shown is drawn again in it on the page the view holds, and every figure after it takes it."""
+        self.palette, self.canvas.figure = palette, self.figure.in_palette(palette)
+        self.canvas.draw_idle()
+
+    def for_file(self):
+        """The figure shown, drawn again as a file draws it: in the light palette that a dark window's is the dark
+        version of, on a page of the view's size that no window holds, where labels take their room as in any figure
+        saved."""
+        f = self.figure
+        pal = _asked(f.pal)
+        light = next((was for was, made in _darks.values() if made is pal), pal) if pal.is_dark else pal
+        return f._rebuilt(f._calls, f._texts, (f._title, f._subtitle), f.legible, f._made, light,
+                          size = (f.width / 72, f.height / 72))
+
+    def save(self, path = None, editing = False):
+        """Saves the chart as a file draws it (export, else for_file) to `path`, or where a save dialog offering every
+        format says (save_dialog), first opened in the figure editor with editing = True, which can also save it
+        itself; gives the path written, or None when cancelled or failed, which a message box then says."""
+        try:
+            figure = (self.export or ((lambda: self.finished) if self.finished is not None else self.for_file))()
+        except Exception as error:
+            QMessageBox.critical(self, 'Save chart', f'Could not draw the chart:\n{error}')
+            return None
+        figure = edit(figure, self, 'Save…') if editing else figure
+        how = {}
+        if figure is not None and path is None:
+            path, how = save_dialog(self, 'Save chart', self.file() if self.file else os.path.join(
+                os.path.expanduser('~'), 'chart.pdf'))
+        if figure is None or not path:
+            return None
+        try:
+            figure.save(path, **how)
+        except Exception as error:
+            QMessageBox.critical(self, 'Save chart', f'Could not write {path}:\n{error}')
+            return None
+        return path
+
+    def contextMenuEvent(self, event):
+        # The canvas leaves its right click to the view, unless an app gives the canvas a menu of its own; a view that
+        # only says something, such as that nothing is chosen, has no chart to save
+        if not any(a['kind'] != 'text' for ax in self.figure.axes for a in ax.artists):
+            return
+        menu = QMenu(self)
+        menu.addAction('Save chart…', self.save).setToolTip('The chart as PDF, PNG, SVG, TIFF, EPS, or PowerPoint')
+        if self.finished is not None:
+            menu.addAction('Edit chart…', self.edit_figure).setToolTip(
+                'The chart in the figure editor: its text, colors, labels, and palette changed by pointing')
+        else:
+            menu.addAction('Edit chart…', lambda: self.save(editing = True)).setToolTip(
+                'The chart in the figure editor: its text, colors, labels, and palette changed by pointing, then saved')
+        menu.setToolTipsVisible(True)
+        menu.exec(event.globalPos())
 
 
 class _Rendered(QObject):
@@ -900,10 +1028,10 @@ class FigureEditor(QWidget):
         self.change(prop, None if value == (None, None) else value)
 
     def save_as(self):
-        path, _ = QFileDialog.getSaveFileName(self, 'Save figure', 'figure.pdf', SAVE_FILTER)
+        path, how = save_dialog(self, 'Save figure', 'figure.pdf')
         if path:
             try:
-                self.figure.save(path)
+                self.figure.save(path, **how)
                 self.status.setText('Saved ' + path)
             except Exception as error:
                 self.status.setText(str(error))
@@ -933,3 +1061,310 @@ def edit(figure, parent = None, done = 'Done'):
     screen = (parent.screen() if parent is not None else app.primaryScreen()).availableGeometry()
     dialog.resize(min(1200, round(screen.width() * 0.85)), min(800, round(screen.height() * 0.85)))
     return editor.figure if dialog.exec() == QDialog.Accepted else None
+
+
+class _Drafted(QRunnable):
+    """A page laid out and drawn on a worker thread from a copy of the figure that nothing else lays out: painted by Qt
+    first, then as the files draw it, soft shadow and all, unless a newer page has been asked for meanwhile."""
+
+    def __init__(self, figure, size, ratio, generation, preview):
+        super().__init__()
+        self.figure, self.size, self.ratio, self.generation, self.preview = figure, size, ratio, generation, preview
+
+    def run(self):
+        f = self.figure
+        twin = f._rebuilt(f._calls, f._texts, [f._title, f._subtitle], f.legible, f._made)
+        twin.layout()
+        k = max(min((self.size[0] - 2 * SHEET_MARGIN) / twin.width, (self.size[1] - 2 * SHEET_MARGIN) / twin.height),
+                0.05)
+        dpi = 72.0 * k * self.ratio
+        for draw in (lambda: paint_page(twin, dpi, False), lambda: twin.to_rgba(dpi / twin._zoom)):
+            if self.generation != self.preview.generation:
+                return
+            image = draw()
+            if not isinstance(image, QImage):
+                h, w = image.shape[:2]
+                image = QImage(np.ascontiguousarray(image).data, w, h, 4 * w, QImage.Format_RGBA8888).copy()
+            self.preview.sink.done.emit(self.generation, image)
+
+
+class _Preview(QWidget):
+    """A figure's page as it saves, scaled to fit on a neutral ground, laid out and drawn on a worker thread, so that
+    a page whose drawings take seconds to place never holds the window up; the page shown stays until the next is
+    drawn."""
+
+    def __init__(self):
+        super().__init__()
+        self.figure, self.image, self.generation = None, None, 0
+        self.pool = QThreadPool(self)
+        self.pool.setMaxThreadCount(1)
+        self.sink = _Rendered()
+        self.sink.done.connect(self.rendered)
+        self.again = QTimer(self)
+        self.again.setSingleShot(True)
+        self.again.setInterval(SETTLE_MS)
+        self.again.timeout.connect(lambda: self.figure is not None and self.show_figure(self.figure))
+        self.setMinimumSize(240, 180)
+
+    def show_figure(self, figure):
+        # Drawn only while shown, as showing it draws it
+        self.figure = figure
+        self.generation += 1
+        self.pool.clear()
+        if self.isVisible():
+            self.pool.start(_Drafted(figure, (self.width(), self.height()), self.devicePixelRatioF(), self.generation,
+                                     self))
+
+    def rendered(self, generation, image):
+        if generation == self.generation:
+            self.image = image
+            self.update()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.again.start()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.figure is not None:
+            self.show_figure(self.figure)
+
+    def hideEvent(self, event):
+        # a page still drawing as the window closes would outlive it, and at an app's end the interpreter
+        self.again.stop()
+        self.generation += 1
+        self.pool.clear()
+        self.pool.waitForDone()
+        super().hideEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), self.palette().color(QPalette.Window).darker(112))
+        if self.image is not None:
+            k = min((self.width() - 2 * SHEET_MARGIN) / self.image.width(),
+                    (self.height() - 2 * SHEET_MARGIN) / self.image.height())
+            w, h = self.image.width() * k, self.image.height() * k
+            painter.setRenderHint(QPainter.SmoothPixmapTransform)
+            painter.drawImage(QRectF((self.width() - w) / 2, (self.height() - h) / 2, w, h), self.image)
+        painter.end()
+
+
+class FigureBuilder(QWidget):
+    """Builds one figure of finished ones (compose), such as a paper's figure of the plots an app made: the figures on
+    offer are listed by name, and those ticked become its panels in the list's order, row by row in as many columns as
+    set, while one marked whole row takes a row of its own; each row's panels span the page's width. The page is laid
+    out in one palette, with panel letters, for where it is seen (a journal's column, a slide, a poster) or at the
+    panels' own sizes, and shows as it saves. Edit… opens it in the figure editor and Save… saves it in any format. A
+    figure on offer is a Figure or a file viscose saved, opened when first ticked; `file`, a function giving the path
+    the save dialog starts at, stands in for figure.pdf in the home folder, and `built` gives each figure built or
+    edited."""
+    built = Signal(object)
+
+    def __init__(self, figures = None, parent = None):
+        super().__init__(parent)
+        self.offered, self.opened, self.figure, self.file = {}, {}, None, None
+        self.panels = QTreeWidget()
+        self.panels.setHeaderLabels(['Panel', 'Whole row'])
+        self.panels.setRootIsDecorated(False)
+        self.panels.setDragDropMode(QAbstractItemView.InternalMove)
+        self.panels.itemChanged.connect(self.rebuild)
+        self.panels.model().rowsInserted.connect(self.rebuild)
+        up, down = QPushButton('Up'), QPushButton('Down')
+        up.clicked.connect(lambda: self.move(-1))
+        down.clicked.connect(lambda: self.move(1))
+        self.columns = QSpinBox()
+        self.columns.setRange(1, BUILD_COLUMNS)
+        self.columns.setValue(2)
+        self.medium = QComboBox()
+        self.medium.addItem('The panels\' own size', None)
+        for name, medium in media.items():
+            self.medium.addItem(f'{name} ({medium.width:g} mm)', name)
+        self.colors = QComboBox()
+        self.colors.addItem('The first panel\'s', None)
+        for name in palettes:
+            self.colors.addItem(name, name)
+        self.letters, self.title = QCheckBox('Panel letters'), QLineEdit()
+        self.letters.setChecked(True)
+        self.title.setPlaceholderText('None')
+        for signal in (self.columns.valueChanged, self.medium.currentIndexChanged, self.colors.currentIndexChanged,
+                       self.letters.toggled, self.title.textChanged):
+            signal.connect(self.rebuild)
+        form = QFormLayout()
+        form.addRow('Columns', self.columns)
+        form.addRow('For', self.medium)
+        form.addRow('Palette', self.colors)
+        form.addRow('Title', self.title)
+        form.addRow('', self.letters)
+        moves = QHBoxLayout()
+        moves.addWidget(up)
+        moves.addWidget(down)
+        moves.addStretch(1)
+        side = QWidget()
+        column = QVBoxLayout(side)
+        column.addWidget(QLabel('Tick the figures that make its panels, in the order they read'))
+        column.addWidget(self.panels, 1)
+        column.addLayout(moves)
+        column.addLayout(form)
+        self.hint = QLabel('Its panels show here once ticked')
+        self.hint.setAlignment(Qt.AlignCenter)
+        self.sheet = _Preview()
+        self.sheet.hide()
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        self.edit_button, self.save_button = QPushButton('Edit…'), QPushButton('Save…')
+        self.edit_button.setToolTip('The figure in the figure editor: its text, colors, labels, and palette changed by '
+                                    'pointing; changing the panels or their layout here starts again from them')
+        self.save_button.setToolTip('The figure as PDF, PNG, SVG, TIFF, EPS, or PowerPoint')
+        self.edit_button.clicked.connect(self.edit_figure)
+        self.save_button.clicked.connect(lambda: self.save())
+        buttons = QHBoxLayout()
+        buttons.addWidget(self.status, 1)
+        buttons.addWidget(self.edit_button)
+        buttons.addWidget(self.save_button)
+        page = QWidget()
+        right = QVBoxLayout(page)
+        right.addWidget(self.hint, 1)
+        right.addWidget(self.sheet, 1)
+        right.addLayout(buttons)
+        split = QSplitter()
+        split.addWidget(side)
+        split.addWidget(page)
+        # The page takes two thirds, as long names would otherwise widen the list to half the window
+        split.setStretchFactor(0, 0)
+        split.setStretchFactor(1, 1)
+        split.setSizes([300, 600])
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(split)
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.setInterval(BUILD_MS)
+        self.timer.timeout.connect(self.build)
+        self.set_figures(figures or {})
+
+    def set_figures(self, figures):
+        """Offers `figures` by name: a name still offered keeps its place, tick, and row, and new ones join the list's
+        end unticked."""
+        items = [self.panels.topLevelItem(i) for i in range(self.panels.topLevelItemCount())]
+        was = {item.text(0): (item.checkState(0), item.checkState(1)) for item in items}
+        self.offered = dict(figures)
+        # A figure stays open while the same one, or a file by the same path, is offered under its name
+        self.opened = {k: v for k, v in self.opened.items() if k in self.offered and (
+            v[0] is self.offered[k] or not isinstance(v[0], Figure) and str(v[0]) == str(self.offered[k]))}
+        self.panels.blockSignals(True)
+        self.panels.clear()
+        for name in [n for n in was if n in self.offered] + [n for n in self.offered if n not in was]:
+            item = QTreeWidgetItem([name, ''])
+            item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsUserCheckable | Qt.ItemIsDragEnabled)
+            ticked, whole = was.get(name, (Qt.Unchecked, Qt.Unchecked))
+            item.setCheckState(0, ticked)
+            item.setCheckState(1, whole)
+            self.panels.addTopLevelItem(item)
+        self.panels.blockSignals(False)
+        self.panels.resizeColumnToContents(0)
+        self.rebuild()
+
+    def tick(self, names, whole = ()):
+        """Ticks the figures named, and those in `whole` as whole rows, as clicks would, and unticks the rest."""
+        for i in range(self.panels.topLevelItemCount()):
+            item = self.panels.topLevelItem(i)
+            item.setCheckState(0, Qt.Checked if item.text(0) in names else Qt.Unchecked)
+            item.setCheckState(1, Qt.Checked if item.text(0) in whole else Qt.Unchecked)
+
+    def move(self, way):
+        """Moves the current panel up the list (way -1) or down (1), so that it reads earlier or later."""
+        item = self.panels.currentItem()
+        at = self.panels.indexOfTopLevelItem(item) if item is not None else -1
+        if at >= 0 and 0 <= at + way < self.panels.topLevelItemCount():
+            self.panels.insertTopLevelItem(at + way, self.panels.takeTopLevelItem(at))
+            self.panels.setCurrentItem(item)
+
+    def rebuild(self):
+        self.timer.start()
+
+    def mosaic(self):
+        """The ticked panels as compose's mosaic: rows of as many panels as there are columns, a whole row's panel on
+        its own, and each row's panels spanning the page's width, over as many columns as every row divides."""
+        rows, row = [], []
+        for i in range(self.panels.topLevelItemCount()):
+            item = self.panels.topLevelItem(i)
+            if item.checkState(0) != Qt.Checked:
+                continue
+            name = item.text(0)
+            if name not in self.opened:
+                given = self.offered[name]
+                self.opened[name] = (given, given if isinstance(given, Figure) else open_figure(given))
+            if item.checkState(1) == Qt.Checked:
+                rows += [row, [self.opened[name][1]]] if row else [[self.opened[name][1]]]
+                row = []
+            else:
+                row.append(self.opened[name][1])
+                if len(row) == self.columns.value():
+                    rows.append(row)
+                    row = []
+        rows += [row] if row else []
+        width = math.lcm(*map(len, rows)) if rows else 0
+        return [[f for f in r for _ in range(width // len(r))] for r in rows]
+
+    def build(self):
+        """The figure of the ticked panels, built again as the settings now say, which drops edits made to the last."""
+        try:
+            mosaic = self.mosaic()
+            figure = compose(mosaic, palette = self.colors.currentData(), letters = self.letters.isChecked(),
+                             title = self.title.text(), medium = self.medium.currentData()) if mosaic else None
+        except Exception as error:
+            self.status.setText(str(error))
+            return
+        self.status.setText('')
+        self.show_built(figure)
+
+    def show_built(self, figure):
+        self.figure = figure
+        self.hint.setVisible(figure is None)
+        self.sheet.setVisible(figure is not None)
+        self.edit_button.setEnabled(figure is not None)
+        self.save_button.setEnabled(figure is not None)
+        if figure is not None:
+            self.sheet.show_figure(figure)
+            self.built.emit(figure)
+
+    def edit_figure(self):
+        edited = edit(self.figure, self, 'Done') if self.figure is not None else None
+        if edited is not None:
+            self.show_built(edited)
+
+    def save(self, path = None):
+        """Saves the figure shown to `path`, or where a save dialog offering every format says; gives the path written,
+        or None when cancelled or failed, which the status line then says."""
+        how = {}
+        if self.figure is not None and path is None:
+            path, how = save_dialog(self, 'Save figure', self.file() if self.file else os.path.join(
+                os.path.expanduser('~'), 'figure.pdf'))
+        if self.figure is None or not path:
+            return None
+        try:
+            self.figure.save(path, **how)
+        except Exception as error:
+            self.status.setText(f'Could not write {path}: {error}')
+            return None
+        self.status.setText('Saved ' + path)
+        return path
+
+
+def build(figures, parent = None, done = 'Done'):
+    """Opens the figure builder (FigureBuilder) on `figures`, by name, in a window of its own and gives the figure built
+    once the button named `done` is pressed, or None if the window is closed without or nothing was ticked."""
+    app = QApplication.instance() or QApplication([])
+    dialog = QDialog(parent)
+    dialog.setWindowTitle('Build a figure')
+    builder = FigureBuilder(figures, dialog)
+    buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+    buttons.button(QDialogButtonBox.Ok).setText(done)
+    buttons.accepted.connect(dialog.accept)
+    buttons.rejected.connect(dialog.reject)
+    layout = QVBoxLayout(dialog)
+    layout.addWidget(builder)
+    layout.addWidget(buttons)
+    screen = (parent.screen() if parent is not None else app.primaryScreen()).availableGeometry()
+    dialog.resize(min(1200, round(screen.width() * 0.85)), min(800, round(screen.height() * 0.85)))
+    return builder.figure if dialog.exec() == QDialog.Accepted else None

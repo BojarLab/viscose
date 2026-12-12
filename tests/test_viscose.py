@@ -7,6 +7,7 @@ import struct
 import sys
 import warnings
 from io import BytesIO
+from pathlib import Path
 from unittest.mock import patch
 import numpy as np
 import pytest
@@ -300,6 +301,25 @@ def test_a_canvas_drafts_while_redraws_come_and_settles_after(qt):
     assert canvas.drafting and canvas.settle.isActive() and not fig._draft
     canvas.settled()
     assert not canvas.drafting and not fig._draft
+    # A zoom that leaves a drawing's point outside the limits draws the others, moved with their points while it drafts
+    # and placed in full after, where looking for that drawing's place had recursed without end
+    ax.annotate('de', (1.0, 1.0), glyph = _beads, spread = True)
+    canvas.settled()
+    qt.paint_page(fig, 72, False)
+    kept = next(a for a in ax.artists if a.get('s') == 'de')
+    before, at = ax._place_glyphs()[id(kept)], ax.page(1.0, 1.0)
+    ax.set_xlim(0.5, 1.5)
+    canvas.draw_idle()
+    fig._draft = True
+    try:
+        drafted = ax._place_glyphs()
+        qt.paint_page(fig, 72, False)
+    finally:
+        fig._draft = False
+    shift = np.subtract(ax.page(1.0, 1.0), at)
+    assert list(drafted) == [id(kept)] and np.allclose(drafted[id(kept)][:2], np.add(before[:2], shift))
+    canvas.settled()
+    assert list(ax._place_glyphs()) == [id(kept)] and qt.paint_page(fig, 72, False).width() > 0
 
 
 def test_qt_paints_what_the_rasterizer_draws(qt):
@@ -462,6 +482,202 @@ def test_the_figure_editor_selects_drags_types_removes_and_undoes(qt):
     exec(editor.figure.to_code(), ns := {})
     assert ns['fig'].to_png(72.0) == editor.figure.to_png(72.0)
     editor.close()
+
+
+def test_the_figure_builder_composes_the_ticked_figures_for_where_they_are_seen(qt, tmp_path, monkeypatch):
+    import time
+    from PySide6.QtWidgets import QDialog, QFileDialog
+    def made(kind, title):
+        fig, ax = vc.subplots(figsize = (4, 3), palette = 'aura')
+        if kind == 'points':
+            ax.scatter([1, 2, 3, 4], [2, 4, 1, 3], hue = ['a', 'a', 'b', 'b'], names = ['p', 'q', 'r', 's'])
+        else:
+            ax.bar(['x', 'y', 'z'], [3.0, 1.0, 2.0])
+        ax.set_title(title)
+        return fig
+    first, second, third = made('points', 'Points'), made('bars', 'Bars'), made('bars', 'More bars')
+    # A file viscose saved is offered as it is, and opens once ticked
+    second.save(str(tmp_path / 'second.png'))
+    builder = qt.FigureBuilder({'first': first, 'second': str(tmp_path / 'second.png'), 'third': third})
+    shown = []
+    builder.built.connect(shown.append)
+    builder.build()
+    assert builder.figure is None and not builder.save_button.isEnabled()
+    # The ticked figures in the list's order, rows of two, and one marked whole row on a row of its own across both
+    builder.tick(['first', 'second', 'third'], whole = ['third'])
+    builder.build()
+    mosaic = builder.mosaic()
+    assert [len(r) for r in mosaic] == [2, 2] and mosaic[0][0] is first and mosaic[1][0] is mosaic[1][1] is third
+    opened = mosaic[0][1]
+    assert builder.figure.to_pdf() == vc.compose([[first, opened], [third, third]]).to_pdf()
+    assert shown[-1] is builder.figure
+    # Rows of other lengths span the page alike, over as many columns as every row divides
+    builder.tick(['first', 'second', 'third'])
+    builder.columns.setValue(2)
+    assert [len(r) for r in builder.mosaic()] == [2, 2] and builder.mosaic()[1] == [third, third]
+    builder.columns.setValue(3)
+    assert builder.mosaic() == [[first, opened, third]]
+    # Up and Down change the order panels read in
+    builder.panels.setCurrentItem(builder.panels.topLevelItem(2))
+    builder.move(-1)
+    assert builder.mosaic() == [[first, third, opened]]
+    # For a journal's column, in another palette, without letters, with a title
+    builder.medium.setCurrentIndex(builder.medium.findData('nature-2'))
+    builder.colors.setCurrentIndex(builder.colors.findData('poster'))
+    builder.letters.setChecked(False)
+    builder.title.setText('Three panels')
+    builder.build()
+    f = builder.figure
+    assert f._medium.name == 'nature-2' and f._title == 'Three panels'
+    assert f.width * f._zoom == pytest.approx(183 / 25.4 * 72)
+    assert f.to_pdf() == vc.compose([[first, third, opened]], palette = 'poster', letters = False,
+                                    title = 'Three panels', medium = 'nature-2').to_pdf()
+    # New figures join unticked at the end, and those still offered keep their place and tick
+    builder.set_figures({'second': str(tmp_path / 'second.png'), 'first': first, 'third': third,
+                         'fourth': made('bars', '4')})
+    items = [builder.panels.topLevelItem(i) for i in range(builder.panels.topLevelItemCount())]
+    assert [item.text(0) for item in items] == ['first', 'third', 'second', 'fourth']
+    assert items[3].checkState(0) == qt.Qt.Unchecked
+    builder.build()
+    assert builder.mosaic() == [[first, third, opened]]
+    # Saved in any format, through the dialog's file types too
+    assert builder.save(str(tmp_path / 'built.pdf')) == str(tmp_path / 'built.pdf')
+    assert vc.open(str(tmp_path / 'built.pdf'))._title == 'Three panels'
+    monkeypatch.setattr(QFileDialog, 'getSaveFileName',
+                        lambda *args: (str(tmp_path / 'hover'), 'SVG with hover text (*.svg)'))
+    builder.save()
+    assert 'data-h' in (tmp_path / 'hover.svg').read_text(encoding = 'utf-8')
+    # Edited in the figure editor, which a rebuild then starts again from the panels
+    monkeypatch.setattr(qt, 'edit',
+                        lambda figure, parent, done: figure.edit(figure.find(1, figure.height - 1), title = 'Edited'))
+    builder.edit_figure()
+    assert builder.figure._title == 'Edited' and shown[-1] is builder.figure
+    builder.build()
+    assert builder.figure._title == 'Three panels'
+    # A chart view shows a finished figure on the page it holds, saves it as it is, edits it in place, and names what
+    # the mouse is over
+    view = qt.ChartView()
+    view.resize(600, 400)
+    view.grab()
+    shown = view.show_figure(first)
+    assert view.figure is shown and shown._held and view.finished is first
+    view.save(str(tmp_path / 'first.pdf'))
+    assert vc.open(str(tmp_path / 'first.pdf')).to_pdf() == first.to_pdf()
+    edits = []
+    view.edited.connect(edits.append)
+    assert view.edit_figure()._title == 'Edited' and view.finished is edits[-1] and view.figure._title == 'Edited'
+    tips = []
+    monkeypatch.setattr(qt.QToolTip, 'showText', lambda position, text, widget: tips.append(text))
+    view.grab()
+    ax = view.figure.axes[0]
+    a = next(a for a in ax.artists if a['kind'] == 'points')
+    view.name_under(qt.ChartEvent(*map(float, ax.page(a['x'][0], a['y'][0]))))
+    assert tips == [a['names'][0]]
+    # The page shows as it saves, laid out and drawn on a worker thread while the window goes on
+    builder.resize(900, 600)
+    builder.show()
+    end = time.time() + 60
+    while builder.sheet.image is None and time.time() < end:
+        qt.QApplication.processEvents()
+        time.sleep(0.02)
+    assert builder.sheet.image is not None and not builder.sheet.image.isNull()
+    builder.hide()
+    # A dialog of its own gives the figure built, or None when closed
+    class Closed(QDialog):
+        def exec(self):
+            return QDialog.Rejected
+    monkeypatch.setattr(qt, 'QDialog', Closed)
+    assert qt.build({'first': first}) is None
+
+
+def test_a_chart_saves_and_edits_in_every_format_from_its_view(qt, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog, QMenu, QMessageBox
+    # A failure says so in a message box, which offscreen would wait for a click forever
+    failures = []
+    monkeypatch.setattr(QMessageBox, 'critical', lambda parent, title, message: failures.append(message))
+    view = qt.ChartView(2.5, 'poster')
+    view.resize(500, 250)
+    view.grab()
+    ax = view.new_figure().add_subplot()
+    ax.bar(['a long first category', 'b', 'c'], [3.0, 1.0, 2.0])
+    ax.set_title('Counts per category, with a title long enough to wrap in a window')
+    # A file draws the chart as drawing it on a page of its size does, which no window holds, light while dark mode is
+    # on for the window
+    fresh = vc.Figure(view.figure.width / 72, view.figure.height / 72, 'poster')
+    fresh_ax = fresh.add_subplot()
+    fresh_ax.bar(['a long first category', 'b', 'c'], [3.0, 1.0, 2.0])
+    fresh_ax.set_title('Counts per category, with a title long enough to wrap in a window')
+    assert view.figure._held and not view.for_file()._held
+    assert view.for_file().to_png(dpi = 72) == fresh.to_png(dpi = 72)
+    previous = vc.dark_mode(True)
+    try:
+        assert not view.for_file().pal.is_dark
+    finally:
+        vc.dark_mode(*previous)
+    # A window turning dark draws the chart shown again in the dark palette, on the page the view holds
+    shown = view.figure
+    view.set_palette('poster-dark')
+    assert view.figure is not shown and view.figure.pal.is_dark and view.figure._held and view.palette == 'poster-dark'
+    assert (view.figure.width, view.figure.height) == (shown.width, shown.height)
+    assert view.for_file().to_png(dpi = 72) == fresh.to_png(dpi = 72)
+    view.set_palette('poster')
+    night = qt.ChartView(2.5, 'poster-dark')
+    night.new_figure().add_subplot().bar(['a long first category', 'b', 'c'], [3.0, 1.0, 2.0])
+    assert night.figure.pal.is_dark and night.for_file().pal.name == 'poster'
+    # The dialog offers every format, opens on the type of the path it starts at, adds a type's suffix to a name typed
+    # without one, and gives hover text for that SVG
+    asked = []
+    def answer(name, kind):
+        def dialog(parent, title, path, types, first):
+            asked.append((path, types, first))
+            return name, kind
+        return dialog
+    for kind, how in qt.SAVE_FORMATS:
+        suffix = kind[kind.rfind('*') + 1:-1]
+        monkeypatch.setattr(QFileDialog, 'getSaveFileName', answer(str(tmp_path / ('chart ' + kind[:3])), kind))
+        view.file = lambda: str(tmp_path / 'chart.svg')
+        path = view.save()
+        assert path == str(tmp_path / ('chart ' + kind[:3])) + suffix and Path(path).stat().st_size > 0
+        assert asked[-1][2] == 'SVG (*.svg)' and asked[-1][1].count(';;') == 6
+        assert ('data-h' in Path(path).read_text(encoding = 'utf-8')) == bool(how) if suffix == '.svg' else True
+    monkeypatch.setattr(QFileDialog, 'getSaveFileName', answer(str(tmp_path / 'typed.png'), 'PDF (*.pdf)'))
+    assert qt.save_dialog(None, 'Save', 'x.pdf') == (str(tmp_path / 'typed.png'), {})
+    monkeypatch.setattr(QFileDialog, 'getSaveFileName', answer('', ''))
+    assert qt.save_dialog(None, 'Save', 'x.pdf') == (None, None) and view.save() is None
+    # Edit chart… saves what the editor gives back, and nothing when it is closed; export stands in for the window's
+    edited = []
+    monkeypatch.setattr(qt, 'edit', lambda figure, parent, done: edited.append(figure) or figure.edit(title = 'Edited'))
+    target = tmp_path / 'edited.pdf'
+    assert view.save(str(target), editing = True) == str(target) and vc.open(target)._title == 'Edited'
+    monkeypatch.setattr(qt, 'edit', lambda figure, parent, done: None)
+    assert view.save(str(tmp_path / 'closed.pdf'), editing = True) is None and not (tmp_path / 'closed.pdf').exists()
+    view.export = lambda: fresh
+    fresh.save(tmp_path / 'fresh.png')
+    assert view.save(str(tmp_path / 'export.png')) and (tmp_path / 'export.png').read_bytes() == (
+        tmp_path / 'fresh.png').read_bytes()
+    # Its right click offers both, and nothing on a view that only says something
+    shown = []
+    class Menu(QMenu):
+        def exec(self, at):
+            shown.append([a.text() for a in self.actions()])
+    monkeypatch.setattr(qt, 'QMenu', Menu)
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QContextMenuEvent
+    # A right click opens the menu and picks nothing
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    pressed = []
+    view.canvas.pressed.connect(pressed.append)
+    QTest.mouseClick(view.canvas, Qt.RightButton, pos = QPoint(100, 100))
+    QTest.mouseClick(view.canvas, Qt.LeftButton, pos = QPoint(100, 100))
+    assert [e.button for e in pressed] == [1]
+    click = QContextMenuEvent(QContextMenuEvent.Mouse, QPoint(5, 5), QPoint(5, 5))
+    view.contextMenuEvent(click)
+    assert shown == [['Save chart…', 'Edit chart…']]
+    empty = qt.ChartView()
+    empty.new_figure().add_axes([0.0, 0.0, 1.0, 1.0]).off().text(0.5, 0.5, 'Nothing chosen', axes_fraction = True)
+    empty.contextMenuEvent(click)
+    assert len(shown) == 1 and not failures
 
 
 def test_a_canvas_answers_the_mouse_and_its_toolbar_keeps_views(qt):
