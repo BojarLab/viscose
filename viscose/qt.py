@@ -13,9 +13,9 @@ try:
                                QTransform)
     from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColorDialog, QComboBox, QDialog,
                                    QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout,
-                                   QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QScrollArea, QSpinBox, QSplitter,
-                                   QStyle, QToolBar, QToolButton, QToolTip, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
-                                   QWidget)
+                                   QLabel, QLineEdit, QMenu, QMessageBox, QProxyStyle, QPushButton, QScrollArea,
+                                   QSpinBox, QSplitter, QStyle, QToolBar, QToolButton, QToolTip, QTreeWidget,
+                                   QTreeWidgetItem, QVBoxLayout, QWidget)
 except ImportError as error:
     raise ImportError('viscose.qt needs PySide6, which comes with: pip install "viscose[qt]"') from error
 from . import text
@@ -49,6 +49,24 @@ SAVE_FORMATS = (('PDF (*.pdf)', {}), ('PNG (*.png)', {}), ('SVG (*.svg)', {}),
                 ('SVG with hover text (*.svg)', {'interactive': True}), ('TIFF (*.tif)', {}), ('EPS (*.eps)', {}),
                 ('PowerPoint (*.pptx)', {}))
 SAVE_FILTER = ';;'.join(kind for kind, _ in SAVE_FORMATS)
+
+
+class _DropDown(QProxyStyle):
+    """A combo box's list drops down below it (above, where the screen has no room), at most its maxVisibleItems
+    tall and with a scrollbar, as on Windows: Fusion opens a long list as a popup as tall as the screen with the current
+    item on the box, which put the first items above the screen's top edge with no scrollbar to reach them"""
+
+    def styleHint(self, hint, option = None, widget = None, data = None):
+        return 0 if hint == QStyle.SH_ComboBox_Popup else super().styleHint(hint, option, widget, data)
+
+
+def _combo_box():
+    """A QComboBox whose list drops down within the screen in any style, drawn exactly as the application's own"""
+    box = QComboBox()
+    style = _DropDown()
+    style.setParent(box)
+    box.setStyle(style)
+    return box
 
 
 def save_dialog(parent, title, path):
@@ -1005,7 +1023,7 @@ class FigureEditor(QWidget):
                 field.clicked.connect(self.remove)
                 caption = ''
             else:
-                field = QComboBox()
+                field = _combo_box()
                 choices = {'place': LEGEND_SPOTS, 'xscale': SCALES, 'yscale': SCALES,
                            'palette': list(dict.fromkeys([*self.own, *(n for name in palettes
                                                                        for n in (name, name + '-dark'))])),
@@ -1182,11 +1200,11 @@ class FigureBuilder(QWidget):
         self.columns = QSpinBox()
         self.columns.setRange(1, BUILD_COLUMNS)
         self.columns.setValue(2)
-        self.medium = QComboBox()
+        self.medium = _combo_box()
         self.medium.addItem('The panels\' own size', None)
         for name, medium in media.items():
             self.medium.addItem(f'{name} ({medium.width:g} mm)', name)
-        self.colors = QComboBox()
+        self.colors = _combo_box()
         self.colors.addItem('The first panel\'s', None)
         for name in palettes:
             self.colors.addItem(name, name)

@@ -484,6 +484,31 @@ def test_the_figure_editor_selects_drags_types_removes_and_undoes(qt):
     editor.close()
 
 
+def test_a_combo_box_list_drops_down_within_the_screen_with_every_item_in_reach(qt):
+    from PySide6.QtWidgets import QApplication, QStyle, QStyleOptionComboBox
+    app = QApplication.instance()
+    previous = app.style().name()
+    app.setStyle('Fusion')
+    builder = qt.FigureBuilder()
+    box = builder.medium
+    assert box.count() > box.maxVisibleItems()
+    option = QStyleOptionComboBox()
+    box.initStyleOption(option)
+    assert box.style().styleHint(QStyle.SH_ComboBox_Popup, option, box) == 0
+    # Fusion's popup put the list over the whole screen with the last item on the box, the first ones above its top
+    box.setCurrentIndex(box.count() - 1)
+    box.showPopup()
+    screen, shown = box.screen().availableGeometry(), box.view().window().geometry()
+    bar = box.view().verticalScrollBar()
+    assert screen.contains(shown) and shown.height() < screen.height() / 2
+    assert bar.maximum() > 0 and bar.value() == bar.maximum()
+    bar.setValue(0)
+    first = box.view().visualRect(box.model().index(0, 0))
+    assert box.view().viewport().rect().contains(first)
+    box.hidePopup()
+    app.setStyle(previous)
+
+
 def test_the_figure_builder_composes_the_ticked_figures_for_where_they_are_seen(qt, tmp_path, monkeypatch):
     import time
     from PySide6.QtWidgets import QDialog, QFileDialog
