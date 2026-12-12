@@ -3,7 +3,10 @@ import base64
 import builtins
 import difflib
 import functools
+import ast
 import importlib
+import inspect
+import keyword
 import json
 import math
 import numbers
@@ -13,6 +16,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import textwrap
 import warnings
 import zlib
 from io import BytesIO
@@ -26,6 +30,7 @@ from .axes import Axes, LABEL_MIN, PLOT_SHARE_MARGINS, _listed, _plain
 from .palettes import (AURA, COUTURE, CVD_MIN, LC_LARGE, LC_MARK, LC_TEXT, LUMEN, POSTER, Palette, _darks, _from_oklch,
                        _hex, _named, _oklab, _oklch, apart, apca, cielab, dark_mode, delta_e, get_palette, legible,
                        press as _press)
+from .palettes import palettes as _registry
 
 
 # Shadow offset and blur in points; a blur cannot stay vector, so the PDF and SVG carry it as an image at this
@@ -138,6 +143,10 @@ SOURCE_JSON, SOURCE_FLOOR = 10000, 1 << 16
 # start, which PostScript passes over
 SOURCE_TAG, SOURCE_EPS = 65024, '%viscose-source '
 SOURCE_ABOUT = 'The calls and data that drew this figure, which viscose.open brings back as a figure'
+# Code that Figure.to_code writes: lines up to this width, data longer than this written as a variable at the top, and
+# names the script itself takes
+CODE_WIDTH, CODE_INLINE = 120, 60
+CODE_RESERVED = ('fig', 'ax', 'axes', 'np', 'pd', 'vc', 'Path', 'arrays', 'range', 'set', 'frozenset')
 # An SVG in both themes: what of an op's state is its paint, the classes of what only one theme draws, and what the
 # drawing's id, which scopes its rules, and its own gradients' ids start with until its text is known
 THEME_PAINT = ('fill_rgb', 'fill_alpha', 'fill_grad', 'stroke_rgb', 'stroke_alpha')
@@ -698,6 +707,13 @@ def _unit(unit, allowed):
     return unit
 
 
+def _pandas(v):
+    """What pandas table or column v is, by the pandas class it is or derives from, such as glycowork's DataFrame of
+    glycans, else None."""
+    return next((c.__name__ for c in type(v).__mro__ if c.__module__.startswith('pandas') and c.__name__ in (
+        'Series', 'DataFrame', 'Index', 'RangeIndex', 'Categorical')), None)
+
+
 def _encode(v, ctx):
     """An argument of a plot call as JSON: numbers, text, lists, and dicts with text keys as they are, everything else
     as a dict tagged by a key that starts with '$'. Arrays of numbers go into ctx's table once each, by content. Raises
@@ -728,9 +744,8 @@ def _encode(v, ctx):
         return {'$d': [[enc(k), enc(u)] for k, u in v.items()]}
     if isinstance(v, Palette):
         return {'$pal': v.name}
-    kind = type(v).__name__
-    if type(v).__module__.startswith('pandas') and kind in ('Series', 'DataFrame', 'Index', 'RangeIndex',
-                                                              'Categorical'):
+    kind = _pandas(v) or type(v).__name__
+    if _pandas(v):
         # A default index, 0 to n - 1, goes without saying
         plain = lambda index: (type(index).__name__ == 'RangeIndex' and index.start == 0 and index.step == 1)
         if kind == 'DataFrame':
@@ -893,6 +908,9 @@ class Figure:
         self.legible, self.adjusted, self._recolored = True, [], []
         # Glyphs take the room of a dark page's sticker cut on a light page too, as in an SVG of both themes
         self._stickers = False
+        # The figure-level call that made the figure, clustermap or compose, with what to_code needs to write it again
+        # as that call: its arguments as given and how many of the figure's calls it made (see to_code)
+        self._made = None
 
     def suptitle(self, title, subtitle = ''):
         """The figure's title in the palette's manner, with an optional line under it."""
@@ -906,7 +924,7 @@ class Figure:
         fig._base, fig.width, fig.height = self._base, *self._base
         fig._title, fig._subtitle, fig._grid, fig._held = self._title, self._subtitle, self._grid, self._held
         fig.legible, fig._panels, fig._zoom, fig._medium = self.legible, self._panels, self._zoom, self._medium
-        fig._alt = self._alt
+        fig._alt, fig._made = self._alt, self._made
         twins = self._replay(fig)
         # A composed panel's texts go with its axes
         fig._texts = [{k: [twins[id(a)] for a in v] if k == 'panel' else v for k, v in t.items()} for t in self._texts]
@@ -1226,6 +1244,8 @@ class Figure:
             head['figure']['panels'] = True
         if self._alt:
             head['figure']['alt'] = self._alt
+        if self._made:
+            head['figure']['made'] = enc(self._made)
         if self._medium:
             head['figure']['medium'] = [{f.name: getattr(self._medium, f.name) for f in fields(Medium)}, self._zoom]
         if hasattr(self, 'row_order'):
@@ -1236,6 +1256,409 @@ class Figure:
         raw += b'\n' + b''.join(ctx['tail']) if ctx['tail'] else b''
         # Level 1 packs a megabyte of floats 1% less tightly in half the time, and level 9 gains nothing over 6
         return raw, zlib.compress(raw, 6 if len(raw) < 1 << 20 else 1)
+
+    def to_code(self, path = None):
+        """The Python that draws this figure again: its data first, then the calls that made it, so that running the
+        script gives the same figure, byte for byte in every format, which ends in `fig`. Any figure gives it, one that
+        vc.open brings back from a file too, so a figure that glycowork or another library drew, or any file viscose
+        saved, becomes a script of one's own to change. Colors stay the palette's shade names, such as 'a3', so that the
+        script draws in any palette, a clustermap comes back as vc.clustermap of its data, and a composed figure as
+        vc.compose of its panels, each drawn by a function of its own. With `path`, the script is also written there,
+        and arrays of more than 10,000 numbers go into an .npz of the same name beside it, which the script loads;
+        without, every array is written into the script. A function a call took is imported from its module, or
+        written out where it is a lambda or a function of its own. Returns the script."""
+        path = None if path is None else Path(path)
+        used, hoisted, data, stored, defs, imports, functions = set(CODE_RESERVED), {}, [], {}, [], [], {}
+        names, panels = {}, []
+        def fresh(hint):
+            base = re.sub(r'\W+', '_', str(hint)).strip('_').lower() or 'v'
+            base = 'v_' + base if base[0].isdigit() or keyword.iskeyword(base) else base
+            name, k = base, 1
+            while name in used:
+                k += 1
+                name = f'{base}_{k}'
+            used.add(name)
+            return name
+        def pack(head, items, close, col):
+            # On one line where it fits, else items filled into lines up to CODE_WIDTH under the first, and an item of
+            # several lines on lines of its own
+            one = head + ', '.join(items) + close
+            if '\n' not in one and col + len(one) <= CODE_WIDTH:
+                return one
+            pad, lines, alone = ' ' * (col + len(head)), [head], False
+            for k, item in enumerate(items):
+                item += ',' if k + 1 < len(items) else close
+                start = col if len(lines) == 1 else 0
+                empty = lines[-1] in (head, pad)
+                if not empty and (alone or '\n' in item or start + len(lines[-1]) + 1 + len(item) > CODE_WIDTH):
+                    lines.append(pad)
+                    empty = True
+                lines[-1] += item if empty else ' ' + item
+                alone = '\n' in item
+                if alone:
+                    lines[-1:] = lines[-1].split('\n')
+            return '\n'.join(lines)
+        def exact(target, forward, guess):
+            # The shortest number near guess that forward takes to target exactly, as the call computes it
+            near = [guess]
+            for way in (np.inf, -np.inf):
+                x = guess
+                for _ in range(4):
+                    x = float(np.nextafter(x, way))
+                    near.append(x)
+            for x in [round(guess, d) for d in range(16)] + near:
+                if forward(x) == target:
+                    return repr(int(x)) if float(x).is_integer() and abs(x) < 1e15 else repr(float(x))
+            return repr(float(guess))
+        def size(base, units):
+            found = []
+            for unit in units:
+                k = UNITS[unit]
+                found.append((f'({exact(base[0], lambda x: x * k, base[0] / k)}, '
+                              f'{exact(base[1], lambda x: x * k, base[1] / k)})', unit))
+            return min(found, key = lambda v: len(v[0]))
+        def function(f):
+            if id(f) in functions:
+                return functions[id(f)]
+            module = getattr(f, '__module__', None)
+            qual = getattr(f, '__qualname__', getattr(f, '__name__', ''))
+            found = qual if module == 'builtins' and getattr(builtins, qual, None) is f else None
+            if found is None and module and module != '__main__' and '<' not in qual:
+                try:
+                    obj = importlib.import_module(module)
+                    for part in qual.split('.'):
+                        obj = getattr(obj, part)
+                except (ImportError, AttributeError):
+                    obj = None
+                if obj is f:
+                    top = qual.split('.')[0]
+                    alias = fresh(top)
+                    imports.append(f'from {module} import {top}' + ('' if alias == top else f' as {alias}'))
+                    found = alias + qual[len(top):]
+            code = getattr(f, '__code__', None)
+            if found is None and code is not None and not code.co_freevars:
+                # Found in the syntax of its file: a lambda as the innermost one around the columns its code was
+                # compiled from, as a line can hold several, and a function by its name and line
+                try:
+                    source = ''.join(inspect.findsource(f)[0])
+                    tree = ast.parse(source)
+                except (OSError, TypeError, SyntaxError):
+                    tree = None
+                # What the code's instructions were compiled from, leaving out the empty span its start takes
+                spots = [(a, c, b, d) for a, b, c, d in code.co_positions() if None not in (a, b, c, d) and
+                         (a, c) < (b, d)]
+                if tree is not None and f.__name__ == '<lambda>' and spots:
+                    lo, hi = min(v[:2] for v in spots), max(v[2:] for v in spots)
+                    around = [n for n in ast.walk(tree) if isinstance(n, ast.Lambda) and (n.lineno, n.col_offset) <= lo
+                              and hi <= (n.end_lineno, n.end_col_offset)]
+                    if around:
+                        found = ast.get_source_segment(source, max(around, key = lambda n: (n.lineno, n.col_offset)))
+                for node in ast.walk(tree) if tree is not None and f.__name__ != '<lambda>' else ():
+                    if isinstance(node, ast.FunctionDef) and node.name == f.__name__ and not node.decorator_list and (
+                            node.lineno == code.co_firstlineno and f.__name__ not in used):
+                        used.add(f.__name__)
+                        defs.append(textwrap.dedent(ast.get_source_segment(source, node, padded = True)))
+                        found = f.__name__
+                        break
+                # The modules it names, under the names it uses, but for numpy and pandas, which the script brings
+                for name in code.co_names if found is not None else ():
+                    held = f.__globals__.get(name)
+                    said = f'import {getattr(held, "__name__", "")}' + ('' if getattr(held, '__name__', '') == name
+                                                                         else f' as {name}')
+                    if inspect.ismodule(held) and name not in ('np', 'pd', 'vc') and said not in imports:
+                        imports.append(said)
+                        used.add(name)
+            if found is None:
+                raise TypeError(f'to_code cannot write the function {module}.{qual}: define it in a module, or as a '
+                                'lambda or a function of its own that uses no names of the function around it')
+            functions[id(f)] = found
+            return found
+        def palette(p):
+            p = _asked(p)
+            base = _registry.get(p.name[:-5]) if p.name.endswith('-dark') else None
+            if _registry.get(p.name) == p or base is not None and base.dark() == p:
+                return repr(p.name)
+            if base is not None and base.dark(p.paper) == p:
+                return f'vc.palettes[{base.name!r}].dark({p.paper!r})'
+            return hoist('palette', lambda c: pack('vc.Palette(', [
+                f'{f.name} = {lit(getattr(p, f.name), c + 14 + len(f.name), f.name)}' for f in fields(Palette)
+                if f.init], ')', c))
+        def hoist(hint, make):
+            key = make(0)
+            if key not in hoisted:
+                name = hoisted[key] = fresh(hint)
+                data.append(f'{name} = {make(len(name) + 3)}')
+            return hoisted[key]
+        def lit(v, col, hint = 'v'):
+            if v is None or isinstance(v, (bool, np.bool_)):
+                return repr(None if v is None else bool(v))
+            if isinstance(v, str):
+                # Text too long for its line goes on lines of its own, broken after its words
+                said = repr(str(v))
+                if col + len(said) <= CODE_WIDTH or ' ' not in v.strip():
+                    return said
+                pieces = ['']
+                for word in re.findall(r'\S+\s*|\s+', str(v)):
+                    if pieces[-1] and col + 1 + len(repr(pieces[-1] + word)) > CODE_WIDTH:
+                        pieces.append('')
+                    pieces[-1] += word
+                return '(' + ('\n' + ' ' * (col + 1)).join(map(repr, pieces)) + ')'
+            if isinstance(v, numbers.Integral):
+                return repr(int(v))
+            if isinstance(v, numbers.Real):
+                v = float(v)
+                return repr(v) if math.isfinite(v) else 'np.nan' if v != v else 'np.inf' if v > 0 else '-np.inf'
+            if isinstance(v, Axes):
+                if id(v) not in names:
+                    raise TypeError('to_code can write only the axes of the figure itself')
+                return names[id(v)]
+            if isinstance(v, Palette):
+                return palette(v)
+            if isinstance(v, tuple):
+                return pack('(', [lit(u, col + 1, hint) for u in v], ',)' if len(v) == 1 else ')', col)
+            if isinstance(v, list):
+                return pack('[', [lit(u, col + 1, hint) for u in v], ']', col)
+            if isinstance(v, range):
+                return repr(v)
+            if isinstance(v, (set, frozenset)):
+                items = [lit(u, col + 1, hint) for u in sorted(v, key = repr)]
+                found = pack('{', items, '}', col) if items else 'set()'
+                return f'frozenset({found})' if isinstance(v, frozenset) else found
+            if isinstance(v, dict):
+                keys = [lit(k, col + 1) for k in v]
+                return pack('{', [f'{k}: {lit(u, col + 3 + len(k), hint)}' for k, u in zip(keys, v.values())], '}',
+                            col)
+            kind = _pandas(v) or type(v).__name__
+            if _pandas(v):
+                # As the source writes and open reads them, so that the script's tables hold what the file's do
+                plain = lambda index: type(index).__name__ == 'RangeIndex' and index.start == 0 and index.step == 1
+                index = [] if kind in ('Index', 'RangeIndex', 'Categorical') or plain(v.index) else [
+                    'index = ' + lit(v.index, col + 8, 'index')]
+                if kind == 'DataFrame':
+                    # Columns as their values, which a DataFrame takes by place, where Series would be aligned on the
+                    # index, as the source sets the index after them
+                    head = 'pd.DataFrame('
+                    return pack(head, [lit({c: v[c].values if str(v[c].dtype) == 'category' else v[c].to_numpy()
+                                            for c in v.columns}, col + len(head), hint)] + index, ')', col)
+                if kind in ('Index', 'RangeIndex'):
+                    return pack('pd.Index(', [lit(np.asarray(v), col + 9, hint)] + (
+                        [] if v.name is None else [f'name = {lit(v.name, 0)}']), ')', col)
+                cat = v if kind == 'Categorical' else v.cat if str(v.dtype) == 'category' else None
+                values = lit(np.asarray(v, dtype = object) if cat is not None else v.to_numpy(), col + 15, hint)
+                if cat is not None:
+                    values = pack('pd.Categorical(', [values, 'categories = ' + lit(list(cat.categories), 0),
+                                                      f'ordered = {bool(cat.ordered)}'], ')', col + 10)
+                if kind == 'Categorical':
+                    return values
+                return pack('pd.Series(', [values] + index + ([] if v.name is None else [
+                    f'name = {lit(v.name, 0)}']), ')', col)
+            if isinstance(v, np.ndarray):
+                if v.dtype.kind not in 'biufOUS':
+                    raise TypeError(f'to_code cannot write an array of {v.dtype}')
+                if v.dtype.kind in 'biuf' and v.size > SOURCE_JSON and path is not None:
+                    key = (v.dtype.str, v.shape, v.tobytes())
+                    if key not in stored:
+                        # Named in the .npz apart from the script's own names, so the variable can take the same
+                        base, k = re.sub(r'\W+', '_', str(hint)).strip('_') or 'v', 1
+                        while any(name == (base if k == 1 else f'{base}_{k}') for name, _ in stored.values()):
+                            k += 1
+                        stored[key] = (base if k == 1 else f'{base}_{k}', v)
+                    return f'arrays[{stored[key][0]!r}]'
+                if v.size == 0:
+                    return f'np.empty({v.shape!r}, dtype = {v.dtype.str!r})'
+                values = v.tolist()
+                if v.dtype.kind == 'O':
+                    if v.ndim != 1 or any(isinstance(u, (list, tuple, np.ndarray)) for u in values):
+                        raise TypeError('to_code writes an array of objects only as one row of plain values')
+                    dtype = ['dtype = object']
+                else:
+                    dtype = [] if np.array(values).dtype == v.dtype else [f'dtype = {v.dtype.str!r}']
+                return pack('np.array(', [lit(values, col + 9, hint)] + dtype, ')', col)
+            if callable(v):
+                return function(v)
+            raise TypeError(f'to_code cannot write a {type(v).__module__}.{kind}')
+        def arg(v, hint, col):
+            # Data goes to the top as a variable named after what it is given as, once for all who take it
+            table = isinstance(v, np.ndarray) or _pandas(v)
+            if table or isinstance(v, (list, tuple, dict, set)) and not any(isinstance(u, Axes) for u in v):
+                found = lit(v, col, hint)
+                if table or len(found) > CODE_INLINE or '\n' in found:
+                    return hoist(hint, lambda c: lit(v, c, hint))
+                return found
+            return lit(v, col, hint)
+        def build(fig, prefix, col):
+            pal, made, out, start, texts = palette(fig.pal), fig._made, [], 0, fig._texts
+            asked = ('', '')
+            if made and made[0] == 'clustermap':
+                _, given, start, labels = made
+                drawn = fig._calls[0][2][0]
+                values = np.empty_like(drawn)
+                values[np.ix_(fig.row_order, fig.col_order)] = drawn
+                if labels is None:
+                    table = arg(values, 'data', 0)
+                else:
+                    table = hoist('data', lambda c: pack('pd.DataFrame(', [
+                        arg(values, 'values', 0), 'index = ' + lit(list(labels[0]), c + 21, 'rows'),
+                        'columns = ' + lit(list(labels[1]), c + 23, 'columns')], ')', c))
+                head = 'fig, ax = vc.clustermap('
+                parts = [table] + [f'{k} = {arg(v, k, col + len(head) + len(k) + 3)}' for k, v in given.items()
+                                   if k != 'figsize']
+                if fig._base != (576.0, 576.0):
+                    parts.append(f'figsize = {size(fig._base, ("in", ))[0]}')
+                out.append(pack(head, parts + [f'palette = {pal}'], ')', col))
+                names.update({id(ax): 'ax' if i == 0 else f'fig.axes[{i}]' for i, ax in enumerate(fig.axes)})
+                asked = (given.get('title', ''), given.get('subtitle', ''))
+            elif made and made[0] == 'compose':
+                _, given, start, found, (nrows, ncols), base, ntexts = made
+                texts = fig._texts[ntexts:]
+                mosaic, made_by, at_axes, at_calls = [[None] * ncols for _ in range(nrows)], [], 0, 0
+                for k, p in enumerate(found):
+                    # The figure the panel was, from what compose kept of it and the calls it brought
+                    stub, axes = Figure.__new__(Figure), [Axes.__new__(Axes) for _ in p['layout']]
+                    for ax, h in zip(axes, p['layout']):
+                        ax._cell, ax._span, ax._fixed = h['cell'], h['span'], h['fixed']
+                        ax._share = {u: [axes[i] for i in g] for u, g in h['share'].items()}
+                        ax._align = {u: axes[i] for u, i in h['align'].items()}
+                    twins = {id(a): b for a, b in zip(fig.axes[at_axes:at_axes + p['axes']], axes)}
+                    swap = lambda v: twins.get(id(v), v) if isinstance(v, Axes) else v
+                    stub.axes, stub.pal, stub._medium, stub._zoom = axes, fig.pal, None, 1.0
+                    stub._calls = [(twins[id(ax)], name, tuple(map(swap, args)), {u: swap(v) for u, v in kw.items()})
+                                   for ax, name, args, kw in fig._calls[at_calls:at_calls + p['calls']]]
+                    stub._base, stub._grid, stub._held, stub.legible = p['size'], p['grid'], p['held'], p['legible']
+                    stub._title, stub._subtitle, stub._alt, stub._made = p['title'], p['subtitle'], p['alt'], p['made']
+                    stub._texts = [{u: [axes[i] for i in v] if u == 'panel' else v for u, v in t.items()}
+                                   for t in p['texts']]
+                    if p['order']:
+                        stub.row_order, stub.col_order = p['order']
+                    at_axes, at_calls = at_axes + p['axes'], at_calls + p['calls']
+                    letter = prefix + (chr(ord('a') + k) if k < 26 else str(k))
+                    maker = fresh('panel_' + letter)
+                    body = build(stub, letter + '_', 4)
+                    panels.append(f'def {maker}():\n' + '\n'.join('    ' + line for line in body) + '\n    return fig')
+                    made_by.append((fresh(letter), maker))
+                    (r0, c0), (rs, cs) = p['cell'], p['span']
+                    for r in range(r0, r0 + rs):
+                        mosaic[r][c0:c0 + cs] = [made_by[-1][0]] * cs
+                out.append(', '.join(v for v, _ in made_by) + ' = ' + ', '.join(f + '()' for _, f in made_by))
+                head = 'fig = vc.compose('
+                rows = [pack('[', [v or 'None' for v in row], ']', col + len(head) + 1) for row in mosaic]
+                parts = [rows[0] if nrows == 1 else pack('[', rows, ']', col + len(head))]
+                parts += [f'{k} = {arg(v, k, col + len(head) + len(k) + 3)}' for k, v in given.items()
+                          if k not in ('figsize', 'unit')]
+                if 'figsize' in given or fig._base != base:
+                    text, unit = size(fig._base, (given.get('unit', 'in'), ))
+                    parts += [f'figsize = {text}'] + ([f'unit = {unit!r}'] if unit != 'in' else [])
+                out.append(pack(head, parts + [f'palette = {pal}'], ')', col))
+                names.update({id(ax): f'fig.axes[{i}]' for i, ax in enumerate(fig.axes)})
+                asked = (given.get('title', ''), given.get('subtitle', ''))
+            else:
+                grid = [ax for ax in fig.axes if ax._fixed is None]
+                if any(ax._fixed is None for ax in fig.axes[len(grid):]):
+                    raise ValueError('to_code writes axes placed by add_axes after those of the grid, not among them')
+                text, unit = size(fig._base, ('in', 'mm'))
+                tail = [f'figsize = {text}'] + ([f'unit = {unit!r}'] if unit != 'in' else []) + [f'palette = {pal}']
+                shared = any(len(ax._share[a]) > 1 for ax in grid for a in 'xy')
+                if grid:
+                    nrows, ncols, wr, hr = fig._grid
+                    ratios = ([f'width_ratios = {lit(wr, 0)}'] if any(v != 1 for v in wr) else []) + (
+                        [f'height_ratios = {lit(hr, 0)}'] if any(v != 1 for v in hr) else [])
+                    full = [ax._cell for ax in grid] == [(r, c) for r in range(nrows) for c in range(ncols)] and all(
+                        tuple(ax._span) == (1, 1) for ax in grid)
+                    if full:
+                        share = []
+                        for axis in 'xy':
+                            kinds = {False: lambda i: [i], True: lambda i: range(len(grid)),
+                                     'row': lambda i: range(i - i % ncols, i - i % ncols + ncols),
+                                     'col': lambda i: range(i % ncols, len(grid), ncols)}
+                            kind = next((k for k, group in kinds.items() if all(
+                                [id(a) for a in ax._share[axis]] == [id(grid[j]) for j in group(i)]
+                                for i, ax in enumerate(grid))), None)
+                            if kind is None:
+                                raise ValueError(f'to_code writes axes that share {axis} as subplots shares it')
+                            share += [f'share{axis} = {kind!r}'] if kind else []
+                        many = nrows * ncols > 1
+                        head = 'fig, axes = vc.subplots(' if many else 'fig, ax = vc.subplots('
+                        out.append(pack(head, ([f'{nrows}', f'{ncols}'] if many else []) + tail[:-1] + ratios + share
+                                        + tail[-1:], ')', col))
+                        names.update({id(ax): ('ax' if not many else f'axes[{i}]' if 1 in (nrows, ncols) else
+                                               f'axes[{i // ncols}, {i % ncols}]') for i, ax in enumerate(grid)})
+                    else:
+                        if shared or [ax._cell for ax in grid] != sorted(tuple(ax._cell) for ax in grid):
+                            raise ValueError('to_code writes axes on a grid as subplots or subplot_mosaic makes them')
+                        cells = [['.'] * ncols for _ in range(nrows)]
+                        for i, ax in enumerate(grid):
+                            label = chr(ord('a') + i) if i < 26 else f'p{i}'
+                            names[id(ax)] = f'axes[{label!r}]'
+                            for r in range(ax._cell[0], ax._cell[0] + ax._span[0]):
+                                cells[r][ax._cell[1]:ax._cell[1] + ax._span[1]] = [label] * ax._span[1]
+                        head = 'fig, axes = vc.subplot_mosaic('
+                        out.append(pack(head, [lit(cells, col + len(head))] + tail[:-1] + ratios + tail[-1:], ')',
+                                        col))
+                else:
+                    w, h = text[1:-1].split(', ')
+                    out.append(pack('fig = vc.Figure(', [w, h, tail[-1]] + tail[1:-1], ')', col))
+                for i, ax in enumerate(fig.axes[len(grid):], len(grid)):
+                    lone = len(fig.axes) == 1
+                    names[id(ax)] = 'ax' if lone else f'fig.axes[{i}]'
+                    unit = [] if ax._fixed[4] == 'fraction' else [f'unit = {ax._fixed[4]!r}']
+                    out.append(pack('ax = fig.add_axes(' if lone else 'fig.add_axes(',
+                                    [lit(tuple(ax._fixed[:4]), 0)] + unit, ')', col))
+            if (fig._title, fig._subtitle) != asked:
+                out.append(pack('fig.suptitle(', [lit(v, col + 13) for v in (fig._title, fig._subtitle)[
+                    :1 + bool(fig._subtitle)]], ')', col))
+            for ax, name, args, kwargs in fig._calls[start:]:
+                head = f'{names[id(ax)]}.{name}('
+                params = [p.name for p in inspect.signature(getattr(Axes, name)).parameters.values()
+                          if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)][1:]
+                parts = [arg(v, params[i] if i < len(params) else 'v', col + len(head)) for i, v in enumerate(args)]
+                parts += [f'{k} = {arg(v, k, col + len(head) + len(k) + 3)}' for k, v in kwargs.items()]
+                out.append(pack(head, parts, ')', col))
+            for t in texts:
+                if 'panel' in t:
+                    raise ValueError("to_code writes a composed figure's texts as compose sets them")
+                method = Figure.text if t['title'] is None else Figure.letter
+                params = list(inspect.signature(method).parameters.values())[1:]
+                said = [(p, t['s'] if p.name in ('s', 'char') else t[p.name]) for p in params]
+                head = f'fig.{method.__name__}('
+                out.append(pack(head, [lit(v, col + len(head)) for p, v in said[:3]] + [
+                    f'{p.name} = {lit(v, col + len(head) + len(p.name) + 3)}' for p, v in said[3:] if v != p.default],
+                    ')', col))
+            if not fig.legible:
+                out.append('fig.legible = False')
+            if fig._alt:
+                out.append(f'fig.alt_text = {lit(fig._alt, col + 15)}')
+            if fig._held is True:
+                out.append(f'fig.set_size({exact(fig._base[0], lambda x: x * 72.0, fig._base[0] / 72.0)}, '
+                           f'{exact(fig._base[1], lambda x: x * 72.0, fig._base[1] / 72.0)})')
+            if fig._medium is not None:
+                m, zoom = fig._medium, fig._zoom
+                said = repr(m.name) if media.get(m.name) == m else pack('vc.Medium(', [
+                    f'{f.name} = {lit(getattr(m, f.name), col + 35 + len(f.name))}' for f in fields(Medium)], ')',
+                    col + 22)
+                w = m.width * UNITS['mm'] / zoom
+                h = fig._base[1] * w / fig._base[0]
+                h = min(h, m.height * UNITS['mm'] / zoom) if m.height else h
+                mm = UNITS['mm']
+                tall = [] if h == fig._base[1] else [
+                    'height = ' + exact(fig._base[1], lambda x: x * mm / zoom, fig._base[1] * zoom / mm)]
+                out.append(pack('fig = fig.for_medium(', [said] + tall, ')', col))
+            return out
+        main = build(self, '', 0)
+        # Blocks apart by an empty line, and functions by two, as PEP 8 has them
+        blocks = [(v, True) for v in defs] + ([('\n'.join(data), False)] if data else []) + [
+            (v, True) for v in panels] + [('\n'.join(main), False)]
+        if stored:
+            blocks.insert(0, (f"arrays = np.load(Path(__file__).with_name({path.with_suffix('.npz').name!r}))", False))
+        text = ''.join(('\n\n\n' if was or now else '\n\n') + block for (_, was), (block, now) in
+                       zip([(None, False)] + blocks, blocks))
+        head = [line for mod, line in (('np', 'import numpy as np'), ('pd', 'import pandas as pd'),
+                                       ('Path', 'from pathlib import Path')) if re.search(rf'\b{mod}\b[.(]', text)]
+        code = '\n'.join(head + ['import viscose as vc'] + imports) + text + '\n'
+        if path is not None:
+            path.write_text(code, encoding = 'utf-8')
+            if stored:
+                np.savez_compressed(path.with_suffix('.npz'), **{name: v for name, v in stored.values()})
+        return code
 
     def add_axes(self, rect, unit = 'fraction'):
         """Axes whose plot area is a fixed rectangle: (left, bottom, width, height) in figure fractions, or with
@@ -2230,6 +2653,8 @@ def compose(mosaic, figures = None, figsize = None, palette = None, unit = 'in',
     names one; colors a caller took from a figure's palette follow, as in Figure.in_palette. Figures with axes placed by
     add_axes have no grid to fit and raise. A `medium` lays the page out for where it is seen, such as 'nature-2', a
     journal's two columns (see Figure.for_medium)."""
+    given = {k: v for k, v in locals().items() if k not in ('mosaic', 'figures', 'palette', 'medium') and
+             v is not inspect.signature(compose).parameters[k].default}
     labeled = figures is not None or isinstance(mosaic, str)
     if isinstance(mosaic, str):
         rows = [list(r) for r in mosaic.split(';')]
@@ -2313,11 +2738,25 @@ def compose(mosaic, figures = None, figsize = None, palette = None, unit = 'in',
                  [float(v) for v in np.diff(lines[1])])
     fig._title, fig._subtitle = title, subtitle
     fig.legible, fig._panels = all(f.legible for f, _, _ in panels), True
-    for (f, _, _), (xs, ys), found in zip(panels, own, inner):
+    # Each panel as to_code writes it again: its place in the mosaic, how many axes and calls it brought, and what the
+    # figure that drew it held besides its calls, with its axes by their place among its own
+    made = []
+    for (f, cell, span), (xs, ys), found in zip(panels, own, inner):
         def place(ax):
             (row, col), (rs, cs) = ax._cell, ax._span
             c0, r0 = at(0, xs[col]), at(1, ys[row])
             return (r0, c0), (at(1, ys[row + rs]) - r0, at(0, xs[col + cs]) - c0)
+        at_axes = {id(ax): i for i, ax in enumerate(f.axes)}
+        made.append(dict(cell = cell, span = span, axes = len(f.axes), calls = len(f._calls), size = f._base,
+                         title = f._title, subtitle = f._subtitle, grid = f._grid, held = f._held,
+                         legible = f.legible, alt = f._alt, made = f._made,
+                         order = ([list(map(int, f.row_order)), list(map(int, f.col_order))] if
+                                  hasattr(f, 'row_order') else None),
+                         texts = [{k: [at_axes[id(a)] for a in v] if k == 'panel' else v for k, v in t.items()}
+                                  for t in f._texts],
+                         layout = [dict(cell = ax._cell, span = ax._span, fixed = ax._fixed,
+                                        share = {k: [at_axes[id(a)] for a in g] for k, g in ax._share.items()},
+                                        align = {k: at_axes[id(a)] for k, a in ax._align.items()}) for ax in f.axes]))
         twins = f._replay(fig, place)
         axes = [twins[id(ax)] for ax in f.axes]
         # The figure's own texts on its panel, as on its page; a panel of a composed figure keeps its own region and
@@ -2332,6 +2771,7 @@ def compose(mosaic, figures = None, figsize = None, palette = None, unit = 'in',
         if char or f._title:
             fig._texts.append(dict(x = 0.0, y = 0.0, s = char, size = None, unit = 'mm', title = f._title,
                                    subtitle = f._subtitle, panel = axes, lead = True))
+    fig._made = ('compose', given, len(fig._calls), made, (nrows, ncols), base, len(fig._texts))
     return fig if medium is None else fig.for_medium(medium)
 
 
@@ -2564,6 +3004,9 @@ def clustermap(data, xticklabels = None, yticklabels = None, method = 'average',
     and columns it names in full shade, and the other cells recede (see Axes.highlight). Returns the figure and the
     heatmap's axes; the figure's row_order and col_order hold the data's rows and columns as drawn, first row at the
     top."""
+    # What was given, which to_code writes again, and the data as its heatmap holds it, back in its own order
+    given = {k: v for k, v in locals().items() if k not in ('data', 'palette') and
+             v is not inspect.signature(clustermap).parameters[k].default}
     frame = hasattr(data, 'index') and hasattr(data, 'columns')
     m = np.asarray(data, dtype = float)
     x, x_step, x_all = _given_labels(xticklabels, list(data.columns) if frame else None, m.shape[1])
@@ -2606,6 +3049,7 @@ def clustermap(data, xticklabels = None, yticklabels = None, method = 'average',
     fig.axes = [heat, top, left, corner]
     top._align, left._align = {'x': heat}, {'y': heat}
     fig.row_order, fig.col_order = row_order, col_order
+    fig._made = ('clustermap', given, len(fig._calls), (list(data.index), list(data.columns)) if frame else None)
     return fig, heat
 
 
@@ -2682,7 +3126,7 @@ def open(file, palette = None, size = None, unit = 'in', functions = None, mediu
     stub._title, stub._subtitle, stub._held, stub.legible = found['title'], found['subtitle'], found['held'], found[
         'legible']
     stub._grid, stub._texts, stub._panels = dec(found['grid']), dec(found['texts']), found.get('panels', False)
-    stub._alt = found.get('alt')
+    stub._alt, stub._made = found.get('alt'), dec(found.get('made'))
     kept, stub._zoom = found.get('medium', (None, 1.0))
     stub._medium = Medium(**kept) if kept else None
     for _, name, _, _ in head['calls']:

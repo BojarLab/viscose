@@ -220,7 +220,7 @@ fig.save('proof.png', press = True)
 | **SVG hooks** | `gid` on `arrow` and `scatter` names elements for hover text and scripting |
 | **Names** | `names` on `scatter`, `boxplot`, `stripplot`, and `violinplot` labels each point, on `stem` and `vlines` each peak, and on `heatmap` each row and column, which draws nothing but lets slate show what is under the mouse, `highlight` find them, and an interactive SVG light up the same sample in every panel |
 | **Palettes** | `fig.in_palette('aura')` gives the same figure in another palette, exactly as if it had been drawn in that one, shades taken from `fig.pal` included |
-| **Source** | Every file `fig.save` writes carries the figure's own calls and data, a few kB of JSON, and `vc.open('fig3.pdf')` brings the figure back from that file alone: `vc.open('fig3.pdf', 'couture')` in another palette, `vc.open('fig3.pdf', 'aura-dark')` dark, `vc.open('fig3.pdf', size = (89, 70), unit = 'mm')` at a journal's column width, exactly as if drawn that way, and the numbers are there for anyone to read, as the PDF's attachment `figure-source.json`; `source = False` leaves it out |
+| **Source** | Every file `fig.save` writes carries the figure's own calls and data, a few kB of JSON, and `vc.open('fig3.pdf')` brings the figure back from that file alone: `vc.open('fig3.pdf', 'couture')` in another palette, `vc.open('fig3.pdf', 'aura-dark')` dark, `vc.open('fig3.pdf', size = (89, 70), unit = 'mm')` at a journal's column width, exactly as if drawn that way, and the numbers are there for anyone to read, as the PDF's attachment `figure-source.json`, and `fig.to_code()` turns it into a script; `source = False` leaves it out |
 | **State** | None hidden: a figure is an object, with no current figure and nothing to close |
 
 ## Panels for the paper
@@ -373,6 +373,29 @@ PNGs keep pace with matplotlib's compiled rasterizer: in Poster, bars and large 
 matplotlib's, small clustermaps as fast, and lines within 1.1 times its time, and they pack smaller wherever a plot has
 fills and lines. The soft shadows of Lumen and Aura are computed while the page draws. To rerun the full comparison, wins and losses alike, use
 [benchmarks/compare_matplotlib.py](https://github.com/BojarLab/viscose/blob/main/benchmarks/compare_matplotlib.py).
+
+## Any figure as code
+
+`fig.to_code()` writes the Python that draws a figure again: its data first, then the calls that made it, and running
+the script gives the same figure, byte for byte. It works on any figure, also one brought back from a file, so a
+volcano that glycowork drew, or any figure viscose saved months ago, becomes a script of your own to change. Colors
+stay the palette's shade names, so the script draws in any palette; a clustermap comes back as `vc.clustermap` of its
+table, and a composed figure as `vc.compose` of its panels, each drawn by a function of its own.
+
+```python
+vc.open('volcano.pdf').to_code('volcano.py')
+```
+
+```python
+fig, ax = vc.subplots(figsize = (6.4, 4.8), palette = 'aura')
+ax.scatter(x, y, color = 'a3', names = names, s = 25, alpha = 0.85)
+ax.set(xlabel = 'Log2FC', ylabel = '-log10(corr p-val)', title = 'human_colorectal_O_PMC9254241')
+ax.axhline(1.2867173873943525)
+ax.annotate('Gal(b1-3)GalNAc', (0.5585060743511457, 1.4651358009232232), glyph = 'glycan', spread = True)
+```
+
+With a path, the script is written there, and arrays of more than 10,000 numbers go into an `.npz` of the same name
+beside it; a function a call took, such as a tick format, comes along from its module or as its own source.
 
 ## Make it yours
 

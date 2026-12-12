@@ -1076,6 +1076,59 @@ def test_a_source_is_json_that_names_methods_and_runs_no_code(tmp_path):
         vc.open(fig.save(tmp_path / 'bare.pdf', source = False))
 
 
+def test_to_code_writes_a_script_that_draws_the_figure_again(tmp_path):
+    pd = pytest.importorskip('pandas')
+    import runpy
+    def again(fig, path = None):
+        code = fig.to_code(path)
+        made = runpy.run_path(str(path))['fig'] if path else (exec(code, ns := {}) or ns['fig'])
+        assert made.to_png(72.0) == fig.to_png(72.0) and made.to_pdf() == fig.to_pdf()
+        return code
+    rng = np.random.default_rng(11)
+    # A grid that shares x, a function by its source, a highlight, text on the page, and alt text of its own
+    fig, axes = vc.subplots(1, 2, figsize = (7, 3), sharex = True, width_ratios = [1, 2], palette = 'aura-dark')
+    axes[0].scatter(rng.normal(size = 40), rng.normal(size = 40), hue = ['a', 'b'] * 20, names = list('pq') * 20)
+    axes[1].heatmap(rng.random((3, 4)), annot = True, fmt = lambda v: f'{v:.1f}', highlight = {'1', 2})
+    fig.suptitle('Two panels', 'A subtitle long enough to be broken into several lines of the script, at its words, '
+                 'as nothing else would fit within a line of 120 characters')
+    fig.text(0.01, 0.01, 'Note')
+    fig.alt_text = 'Points and cells.'
+    code = again(fig)
+    assert "vc.subplots(1, 2, figsize = (7, 3), width_ratios = [1, 2], sharex = True, palette = 'aura-dark')" in code
+    assert "fmt = lambda v: f'{v:.1f}'" in code and "fig.text(0.01, 0.01, 'Note')" in code
+    assert all(len(line) <= 120 for line in code.splitlines())
+    # A clustermap of a table comes back from its file as vc.clustermap of that table, in its rows' own order
+    table = pd.DataFrame(rng.random((6, 4)), index = [f'g{i}' for i in range(6)], columns = list('wxyz'))
+    clustered, _ = vc.clustermap(table, method = 'ward', figsize = (5, 5), palette = 'lumen')
+    clustered.axes[0].set_xlabel('Samples')
+    reopened = vc.open(clustered.save(tmp_path / 'cluster.svg'))
+    code = again(reopened)
+    assert "vc.clustermap(data, method = 'ward', figsize = (5, 5), palette = 'lumen')" in code
+    assert "index = ['g0', 'g1', 'g2', 'g3', 'g4', 'g5']" in code and "ax.set_xlabel('Samples')" in code
+    # A composed page for a journal's column, its panels each a function
+    mosaic, axes = vc.subplot_mosaic('ab;.b', figsize = (6, 4))
+    axes['a'].bar(['x', 'y'], [1, 2])
+    axes['b'].plot([0, 1, 2], [2, 0, 1], label = 'line')
+    code = again(vc.compose([[mosaic, clustered]], title = 'Composed').for_medium('nature-2'))
+    assert code.count('def panel_') == 2 and "vc.subplot_mosaic([['a', 'b'], ['.', 'b']]" in code
+    assert "fig = vc.compose([a, b], title = 'Composed'" in code and "fig = fig.for_medium('nature-2')" in code
+    # Axes in millimeters in a palette of one's own, and arrays too large to write out going into an .npz beside it
+    own = dataclasses.replace(vc.get_palette('poster'), name = 'own', tick_size = 9.0)
+    page = vc.Figure(120, 80, palette = own, unit = 'mm')
+    ax = page.add_axes((15, 10, 90, 55), unit = 'mm')
+    ax.scatter(rng.normal(size = 12000), rng.normal(size = 12000), s = 2)
+    page.letter(3, 3, 'a')
+    code = again(page, tmp_path / 'page.py')
+    assert "palette = vc.Palette(name = 'own'" in code and "x = arrays['x']" in code
+    assert (tmp_path / 'page.npz').exists() and "fig.letter(3.0, 3.0, 'a')" in code
+    # A table of a pandas subclass, such as glycowork's, goes into the source and into code as a DataFrame
+    class Glycans(pd.DataFrame):
+        pass
+    fig, ax = vc.subplots(figsize = (4, 3))
+    ax.boxplot(Glycans({'class': ['A', 'B'] * 5, 'share': np.arange(10.0)}), x = 'class', y = 'share')
+    assert 'pd.DataFrame(' in again(vc.open(fig.save(tmp_path / 'sub.pdf', source = True)))
+
+
 def test_large_arrays_follow_the_json_exactly_and_a_large_source_stays_out(tmp_path, monkeypatch):
     rng = np.random.default_rng(5)
     n = 30000
