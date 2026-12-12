@@ -765,8 +765,14 @@ class FigureEditor(QWidget):
     def inspect(self):
         """The inspector for the selection, or for the page: a field per property, each changing the figure as soon
         as it is done."""
+        # A field's own signal often brings us here, so its row is taken out and deleted once that signal is done:
+        # removeRow deletes at once, and a widget deleted inside its own signal crashed the interpreter
         while self.form.rowCount():
-            self.form.removeRow(0)
+            row = self.form.takeRow(0)
+            for item in (row.labelItem, row.fieldItem):
+                if item is not None and item.widget() is not None:
+                    item.widget().hide()
+                    item.widget().deleteLater()
         element = self.selection or Element('figure', name = 'page')
         found = self.figure.properties(element)
         head = QLabel(element.name[:1].upper() + element.name[1:] if element.name else element.kind)
