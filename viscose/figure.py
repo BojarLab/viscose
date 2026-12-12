@@ -1,9 +1,9 @@
 """Figure: lays out axes, draws through glycorender's display list and writes PNG, PDF, or SVG."""
+import ast
 import base64
 import builtins
 import difflib
 import functools
-import ast
 import importlib
 import inspect
 import keyword
@@ -22,11 +22,12 @@ import zlib
 from io import BytesIO
 from pathlib import Path
 from dataclasses import dataclass, fields, replace
+from typing import NamedTuple
 import numpy as np
 from glycorender import pdfwrite, raster
 from glycorender.ttf import TTF, subset_web
 from . import marks, text
-from .axes import Axes, LABEL_MIN, PLOT_SHARE_MARGINS, _listed, _plain
+from .axes import Axes, LABEL_MIN, PLOT_SHARE_MARGINS, _keyset, _listed, _plain
 from .palettes import (AURA, COUTURE, CVD_MIN, LC_LARGE, LC_MARK, LC_TEXT, LUMEN, POSTER, Palette, _darks, _from_oklch,
                        _hex, _named, _oklab, _oklch, apart, apca, cielab, dark_mode, delta_e, get_palette, legible,
                        press as _press)
@@ -147,12 +148,15 @@ SOURCE_ABOUT = 'The calls and data that drew this figure, which viscose.open bri
 # names the script itself takes
 CODE_WIDTH, CODE_INLINE = 120, 60
 CODE_RESERVED = ('fig', 'ax', 'axes', 'np', 'pd', 'vc', 'Path', 'arrays', 'range', 'set', 'frozenset')
+# What Figure.drag moves, how far from a line or a small mark a click still finds it, in page points, and the parameter
+# that sets a mark's size, by the first its plot method takes
+DRAGGABLE, FIND_REACH, SIZES = ('note', 'label', 'legend', 'text'), 3.0, ('s', 'lw', 'width')
 # An SVG in both themes: what of an op's state is its paint, the classes of what only one theme draws, and what the
 # drawing's id, which scopes its rules, and its own gradients' ids start with until its text is known
 THEME_PAINT = ('fill_rgb', 'fill_alpha', 'fill_grad', 'stroke_rgb', 'stroke_alpha')
 THEME_LIGHT, THEME_DARK, THEME_PREFIX = 'vl', 'vd', '\x01'
 # What an op notes about what drew it, for PowerPoint and an interactive SVG, which is the same in either theme
-TAGS = ('scope', 'artist', 'part', 'name', 'line', 'glyph', 'hover', 'series', 'hit', 'tick')
+TAGS = ('scope', 'artist', 'part', 'name', 'line', 'glyph', 'hover', 'series', 'hit', 'tick', 'call', 'page')
 # How far everything else in a panel fades while an interactive SVG lights up what the pointer names
 HOVER_FADE = 0.2
 # An interactive SVG's script, which needs no library. It runs where the SVG does as a document or inline in a page,
@@ -877,6 +881,90 @@ def _carried(made, force, size):
 def _asked(pal):
     """The palette as asked for, of one that Figure._legible gave fixed text colors."""
     return next((was for was, made, _ in _legibles.values() if made is pal), pal)
+
+
+def _rebind(calls, i, **params):
+    """Call `i` of a figure's log with `params` given; one given its default is left out, as the call written by hand
+    would leave it. What the call gave by position stays there, as do the arguments it cannot do without, while the
+    rest go by name, those it had in their order and new ones after them."""
+    ax, name, args, kwargs = calls[i]
+    sig = inspect.signature(getattr(Axes, name))
+    bound = sig.bind_partial(ax, *args, **kwargs).arguments
+    for k, v in params.items():
+        default = sig.parameters[k].default
+        try:
+            same = v is default or (type(v) is type(default) and bool(v == default))
+        except (TypeError, ValueError):
+            same = False
+        if same:
+            bound.pop(k, None)
+        else:
+            bound[k] = v
+    names = [k for k, p in sig.parameters.items() if p.kind == p.POSITIONAL_OR_KEYWORD][1:]
+    # What has no default goes by position, and so does the one argument of a method that takes only one
+    lead = max(len(args), sum(sig.parameters[k].default is sig.parameters[k].empty for k in names), len(names) == 1)
+    ahead = []
+    for k in names[:lead]:
+        if k not in bound:
+            break
+        ahead.append(k)
+    rest = {k: bound[k] for k in [*kwargs, *bound] if k in bound and k not in ahead and k != 'self'}
+    extra = [k for k, p in sig.parameters.items() if p.kind == p.VAR_KEYWORD and k in rest]
+    rest = {**{k: v for k, v in rest.items() if k not in extra}, **{u: v for k in extra for u, v in rest[k].items()}}
+    calls[i] = (ax, name, tuple(bound[k] for k in ahead), rest)
+
+
+def _setting(calls, ax, method, key = None, base = None, where = None, floor = 0, **params):
+    """A setting of `ax` changed in a figure's log: the last call of `method` that `where` accepts takes `params`, or
+    a set() call holding it as `key`, where only its value changes, else a call of its own takes over, in its place
+    where set() held nothing else; with neither, a call of `method` with `base` and `params` is added. Calls before
+    `floor` are another's, such as a clustermap's own, which its arguments write, so a change to one comes after as a
+    copy of it, which keeps what else it set, such as a heatmap's labels with their rotation."""
+    names = list(inspect.signature(getattr(Axes, method)).parameters)[1:]
+    spell = (lambda v: dict(zip(('lo', 'hi'), v))) if key in ('xlim', 'ylim') else lambda v: {names[0]: v}
+    for j in range(len(calls) - 1, floor - 1, -1):
+        a, name, args, kwargs = calls[j]
+        if a is not ax:
+            continue
+        if name == method and (where is None or where(args, kwargs)):
+            _rebind(calls, j, **params)
+            return
+        if key is not None and name == 'set' and key in kwargs:
+            own = {**spell(kwargs[key]), **params}
+            if set(params) <= set(spell(kwargs[key])):
+                calls[j] = (a, 'set', args, {**kwargs, key: (own['lo'], own['hi']) if 'lo' in own else
+                                             own[names[0]]})
+                return
+            rest = {k: v for k, v in kwargs.items() if k != key}
+            if rest:
+                calls[j] = (a, 'set', args, rest)
+                calls.append((ax, method, (), {}))
+            else:
+                calls[j] = (ax, method, (), {})
+            _rebind(calls, len(calls) - 1 if rest else j, **own)
+            return
+    own = next((calls[j] for j in range(floor - 1, -1, -1) if calls[j][0] is ax and calls[j][1] == method and
+                (where is None or where(*calls[j][2:]))), None)
+    calls.append(own or (ax, method, (), {}))
+    _rebind(calls, len(calls) - 1, **({} if own else base or {}), **params)
+
+
+class Element(NamedTuple):
+    """Something on a page that Figure.edit changes, as Figure.find and Figure.elements give it: `kind` is 'figure',
+    'axes' (a plot area, its limits and scales), 'marks' (what one plot call drew), 'note' (an annotation or text),
+    'label' (a label naming a series directly), 'legend' (an entry, by its series in `key`, or the legend's header),
+    'xname', 'yname', 'title', 'xticks', 'yticks' (an axis's tick labels), 'xtick', 'ytick' (one of them, its label in
+    `key`), 'colorbar', 'suptitle', 'subtitle', or 'text' (the page's own, its place among them in `key`); `axes` is its
+    axes' place in fig.axes, `call` the place in the figure's log of the call that drew it, `box` its (left, bottom,
+    right, top) in page points from the lower left, and `name` how an editor names it. Figure.find gives `part`, the
+    names that a highlight knows the mark under the pointer by, such as a point's name or a bar's category."""
+    kind: str
+    axes: object = None
+    call: object = None
+    key: object = None
+    box: tuple = None
+    name: str = ''
+    part: tuple = None
 
 
 class Figure:
@@ -1660,6 +1748,480 @@ class Figure:
                 np.savez_compressed(path.with_suffix('.npz'), **{name: v for name, v in stored.values()})
         return code
 
+    def elements(self):
+        """Everything on the page that edit changes, as Elements in drawing order, the page and the plot areas first,
+        each once with the box around all it draws: what a figure editor outlines, steps through, and offers."""
+        return list(self._found()[0].values())
+
+    def find(self, x, y, reach = FIND_REACH):
+        """The Element at (x, y), in page points from the lower left: the topmost thing drawn there, where a line or a
+        mark smaller than the reach is found within `reach` points, else the plot area there, else the page."""
+        found, hits = self._found()
+        for k, op, (left, bottom, right, top) in reversed(hits):
+            if not (left - reach <= x <= right + reach and bottom - reach <= y <= top + reach):
+                continue
+            # Nothing is found where its axes clip it
+            if op['clip']:
+                (cx, cy, cw, ch), (a, b, c, d, e, f) = op['clip'][0]
+                us = [a * u + c * v + e for u in (cx, cx + cw) for v in (cy, cy + ch)]
+                vs = [b * u + d * v + f for u in (cx, cx + cw) for v in (cy, cy + ch)]
+                if not (min(us) <= x <= max(us) and min(vs) <= y <= max(vs)):
+                    continue
+            if op['kind'] == 'path' and (right - left > 2 * reach or top - bottom > 2 * reach):
+                a, b, c, d, e, f = op['ctm']
+                rings = []
+                for seg in op['path']:
+                    if seg[0] == 'm' or not rings:
+                        rings.append([])
+                    rings[-1] += [(a * seg[j] + c * seg[j + 1] + e, b * seg[j] + d * seg[j + 1] + f)
+                                  for j in range(1, len(seg) - 1, 2)]
+                if op['stroke'] and not op['fill']:
+                    # A line within reach of any of its pieces
+                    far, near = op['line_width'] * math.hypot(a, b) / 2 + reach, False
+                    for ring in rings:
+                        for (u0, v0), (u1, v1) in zip(ring, ring[1:]):
+                            run = (u1 - u0) ** 2 + (v1 - v0) ** 2
+                            t = 0.0 if not run else min(1.0, max(0.0, ((x - u0) * (u1 - u0) + (y - v0) * (v1 - v0)) /
+                                                                 run))
+                            near = near or math.hypot(x - u0 - t * (u1 - u0), y - v0 - t * (v1 - v0)) <= far
+                    if not near:
+                        continue
+                elif sum(((v0 > y) != (v1 > y)) and x < u0 + (y - v0) * (u1 - u0) / (v1 - v0)
+                         for ring in rings for (u0, v0), (u1, v1) in zip(ring, ring[1:] + ring[:1])) % 2 == 0:
+                    continue
+            if k[0] != 'marks' or op.get('part') is None:
+                return found[k]
+            # The names a highlight knows this mark by: a point's own name, a bar's category, a box's or a violin's
+            ax, part = self.axes[k[1]], op['part']
+            keys = ()
+            for a in (a for a in ax.artists if a.get('call') == k[2]):
+                if a['kind'] == 'points' and a.get('names') is not None and str(part) in {str(v) for v in a['names']}:
+                    keys = (str(part), )
+                elif a['kind'] == 'bars' and isinstance(part, (int, np.integer)) and part < len(a['x']):
+                    keys = tuple(ax._own(a)[part])
+                elif a['kind'] in ('box', 'violin'):
+                    keys = next((tuple(ax._group_names(a, i)[:1]) for i in range(len(a['groups'])) if
+                                 ' '.join(ax._group_names(a, i)) == part), ())
+                if keys:
+                    break
+            return found[k]._replace(part = keys, name = found[k].name + ', ' + keys[0]) if keys else found[k]
+        inside = [e for e in found.values() if e.kind == 'axes' and e.box[0] <= x <= e.box[2] and
+                  e.box[1] <= y <= e.box[3]]
+        return inside[-1] if inside else found[('figure', None, None, None)]
+
+    def _found(self):
+        """The page's Elements by (kind, axes, call, key), and per drawn op its element's key, the op, and its box, for
+        the page as laid out now, kept until its size, palette, or calls change."""
+        key = (self.width, self.height, len(self._calls), id(self.pal))
+        if getattr(self, '_finding', (None, ))[0] == key:
+            return self._finding[1]
+        ops = self._shapes()
+        found = {('figure', None, None, None): [(0.0, 0.0, self.width, self.height), 'page']}
+        hits, sources = [], {}
+        for i, ax in enumerate(self.axes):
+            x0, y0, w, h = ax.rect
+            found[('axes', i, None, None)] = [(x0, y0, x0 + w, y0 + h), 'axes %d' % (i + 1)]
+            # The call that drew what each legend entry names, whose label it is
+            for j, item in enumerate(ax.legend_items):
+                drawn = [a for a in ax._members.get(j) or () if a.get('call') is not None]
+                if drawn:
+                    sources[(i, item[0])] = drawn[0]['call']
+        named = {'xname': 'x axis name', 'yname': 'y axis name', 'title': 'title', 'xticks': 'x tick labels',
+                 'yticks': 'y tick labels', 'colorbar': 'color bar', 'suptitle': 'title', 'subtitle': 'subtitle'}
+        for op in ops:
+            scope, name, call = op.get('scope'), op.get('name') or '', op.get('call')
+            if scope is None:
+                if name in ('title', 'subtitle'):
+                    k = ('suptitle' if name == 'title' else 'subtitle', None, None, None)
+                elif op.get('page') is not None and not self._texts[op['page']].get('lead'):
+                    k = ('text', None, None, op['page'])
+                else:
+                    continue
+            else:
+                i, part = int(scope[0][1:]), scope[1]
+                if part == 'frame' or op.get('grain'):
+                    continue
+                if name.startswith(('x label', 'y label')):
+                    k = (name[0] + 'tick', i, None, name[8:])
+                elif name in ('x name', 'y name', 'title'):
+                    k = (name.replace(' ', ''), i, None, None)
+                elif name.startswith('legend'):
+                    k = ('legend', i, sources.get((i, op.get('series'))), op.get('series'))
+                elif name.startswith('color bar'):
+                    k = ('colorbar', i, None, None)
+                elif call is not None:
+                    note = part == 'text' and self._calls[call][1] in ('annotate', 'text')
+                    k = ('note' if note else 'marks', i, call, None)
+                elif op.get('series') is not None and part == 'text':
+                    k = ('label', i, sources.get((i, op['series'])), op['series'])
+                else:
+                    continue
+            a, b, c, d, e, f = op['ctm']
+            if op['kind'] == 'text':
+                size, s = op['size'], op['text']
+                w = op['ttf'].string_width(s, size) + op.get('char_space', 0.0) * len(s) if isinstance(s, str) else size
+                pts = [(u, v) for u in (op['x'], op['x'] + w) for v in (op['y'] - 0.25 * size, op['y'] + 0.8 * size)]
+            elif op['kind'] == 'image':
+                pts = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
+            else:
+                pts = [(seg[j], seg[j + 1]) for seg in op['path'] for j in range(1, len(seg) - 1, 2)]
+            if not pts:
+                continue
+            us, vs = [a * u + c * v + e for u, v in pts], [b * u + d * v + f for u, v in pts]
+            pad = op['line_width'] * math.hypot(a, b) / 2 if op['kind'] == 'path' and op['stroke'] else 0.0
+            box = (min(us) - pad, min(vs) - pad, max(us) + pad, max(vs) + pad)
+            hits.append((k, op, box))
+            # A tick label is found on its own, and the axis's labels together hold them all
+            for k in [k, (k[0] + 's', k[1], None, None)] if k[0] in ('xtick', 'ytick') else [k]:
+                if k in found:
+                    was = found[k][0]
+                    found[k][0] = (min(was[0], box[0]), min(was[1], box[1]), max(was[2], box[2]), max(was[3], box[3]))
+                    continue
+                kind, _, call, series = k
+                found[k] = [box, named.get(kind) or (self._calls[call][1] + ' ' + str(self._calls[call][2][0])
+                                                     if kind == 'note' and self._calls[call][2] else
+                                                     self._calls[call][1] + ('' if op.get('series') is None else
+                                                                             ' %s' % (op['series'], ))
+                                                     if kind == 'marks' else
+                                                     'legend' if kind == 'legend' and series is None else
+                                                     '%s tick label %s' % (kind[0], series) if kind in ('xtick',
+                                                                                                    'ytick') else
+                                                     '%s %s' % (kind, series if kind != 'text' else
+                                                                self._texts[series]['s']))]
+        # A tick label that names a category or a heatmap's row or column otherwise than the data does is highlighted
+        # by the data's name
+        parts = {}
+        for k in found:
+            if k[0] in ('xtick', 'ytick') and k[3] is not None and k[3] in self.axes[k[1]]._full[k[0][0]][1]:
+                ax, axis = self.axes[k[1]], k[0][0]
+                ticks, labels = ax._full[axis]
+                at = ticks[labels.index(k[3])]
+                own = {v: str(c) for c, v in ax._cats[axis].items()}.get(at)
+                heat = next((a for a in ax.artists if a['kind'] == 'heat'), None)
+                names = heat and (heat['rows'] if axis == 'y' else heat['columns'])
+                if own is None and names and 0 <= at < len(names):
+                    own = names[len(names) - 1 - int(at) if axis == 'y' else int(at)]
+                if own is not None and own != k[3]:
+                    parts[k] = (own, )
+        made = ({k: Element(*k, box, name, parts.get(k)) for k, (box, name) in found.items()}, hits)
+        self._finding = (key, made)
+        return made
+
+    def properties(self, element):
+        """What edit changes on an Element, by name, with its value now, None where the palette or the layout decides:
+        for the page its title, subtitle, palette, medium, legible, and, without a medium, which sets it, its size
+        (width, height) in inches, which frees a page held to a window; for a plot area its xlim and ylim (None or
+        (low, high), None for an end left automatic), xscale, yscale, grid, spines (whether its left and bottom axis
+        lines show, a pair, where None gives one back to the palette), and highlight (the names held in focus, a list,
+        or None); for what a plot call drew its label, color (a shade such as 'a2', or any color), alpha, size (the
+        call's s, lw, or width), and its own highlight where it takes one, and for an annotation its text, color, size,
+        and bold; text for axis names, titles, legend entries, labels naming a series, and the page's texts, with a size
+        where the figure takes one; the size of tick labels, and the place of a legend. One tick label has its text, its
+        color (set_xticks' emphasis, bold, or None), and its axis's size and turn. highlit is whether a highlight holds
+        a series (a legend entry or a label naming it), a category or a heatmap's row or column (a tick label), or what
+        find gave as an Element's part (a point, a bar, a box), and edit puts it into every highlight in force on the
+        axes, or takes it out. shown, where it appears, is True, and edit takes it out with shown = False."""
+        e = element
+        if e.kind == 'figure':
+            return {'title': self._title, 'subtitle': self._subtitle, 'palette': _asked(self.pal).name,
+                    'medium': self._medium.name if self._medium else None, 'legible': self.legible,
+                    **({} if self._medium else {'size': (self._base[0] / 72.0, self._base[1] / 72.0)})}
+        if e.kind in ('suptitle', 'subtitle'):
+            return {'text': self._subtitle if e.kind == 'subtitle' else self._title}
+        if e.kind == 'text':
+            t = self._texts[e.key]
+            made = self._made if self._made and self._made[0] == 'compose' else None
+            return {'text': t['s'], 'size': t['size'], **({'color': t['color']} if 'color' in t else {}),
+                    **({'shown': True} if not made or e.key >= made[6] else {})}
+        ax = self.axes[e.axes]
+        # What a highlight in force on the axes holds: the axes' own and those that plot calls set for their marks
+        focus = set().union(*(f for f in [ax._focus, *(a.get('focus') for a in ax.artists)] if f is not None))
+        keys = e.part or ((e.key, ) if e.kind in ('legend', 'label', 'xtick', 'ytick') and e.key is not None else ())
+        highlit = {'highlit': all(k in focus for k in keys)} if keys and not (
+            e.kind in ('xtick', 'ytick') and ax._numbers[e.kind[0]]) else {}
+        if e.kind == 'axes':
+            return {'xlim': ax._xlim, 'ylim': ax._ylim, 'xscale': ax._xscale, 'yscale': ax._yscale,
+                    'grid': ax.grid_on, 'spines': tuple(s in ax._spines() for s in ('left', 'bottom')),
+                    'highlight': None if ax._focus is None else sorted(ax._focus)}
+        if e.kind in ('xname', 'yname'):
+            return {'text': ax.xlabel if e.kind == 'xname' else ax.ylabel, 'size': ax._label_size[e.kind[0]]}
+        if e.kind == 'title':
+            return {'text': ax.title_text, 'size': ax._title_fixed}
+        if e.kind in ('xticks', 'yticks', 'xtick', 'ytick'):
+            axis = e.kind[0]
+            one = {'text': e.key, 'color': (ax._xemph if axis == 'x' else ax._yemph).get(e.key), **highlit,
+                   'shown': True} if e.key is not None else {}
+            return {**{k: v for k, v in one.items() if k != 'shown'}, 'size': ax._tick_opts[axis].get('labelsize'),
+                    **({'rotation': ax._xrot} if axis == 'x' else {}), **{k: v for k, v in one.items() if k == 'shown'}}
+        if e.kind == 'legend':
+            return {'place': ax._legend_opts, **({'text': e.key} if self._naming(e) else {}), **highlit}
+        if e.kind == 'label':
+            return {**({'text': e.key} if self._naming(e) else {}), **highlit}
+        if e.kind == 'colorbar':
+            bars = [kwargs.get('label', args[0] if args else '') for a, name, args, kwargs in self._calls
+                    if a is ax and name == 'colorbar']
+            return {'text': bars[-1]} if bars else {}
+        _, method, args, kwargs = self._calls[e.call]
+        sig = inspect.signature(getattr(Axes, method))
+        given, params = sig.bind_partial(ax, *args, **kwargs).arguments, sig.parameters
+        value = lambda p: given.get(p, params[p].default)
+        if e.kind == 'note':
+            return {'text': value('s'), 'color': value('color'), 'size': value('size'), 'bold': value('bold'),
+                    'shown': True}
+        size = next((p for p in SIZES if p in params), None)
+        own = _keyset(value('highlight')) if 'highlight' in params else None
+        return {**{p: value(p) for p in ('label', 'color', 'alpha') if p in params},
+                **({'size': value(size)} if size else {}), **({'text': value('text')} if method == 'bracket' else {}),
+                **({'highlight': None if own is None else sorted(own)} if 'highlight' in params else {}), **highlit,
+                **({'shown': True} if self._deletable(e.call) else {})}
+
+    def _naming(self, element):
+        """Where the call that drew a series gives its name: (parameter, None) for its label, (parameter, place) for
+        one of a list of labels, such as stacked bars', or None where the name comes from the data, as a hue level's."""
+        if element.call is None:
+            return None
+        ax, method, args, kwargs = self._calls[element.call]
+        given = inspect.signature(getattr(Axes, method)).bind_partial(ax, *args, **kwargs).arguments
+        if given.get('label') == element.key:
+            return 'label', None
+        listed = [str(v) for v in given.get('labels') or ()] if method == 'stacked_bar' else []
+        return ('labels', listed.index(element.key)) if element.key in listed else None
+
+    def _deletable(self, i):
+        """Whether call `i` can leave the figure's log, as no call can that a clustermap made, nor one of a composed
+        panel that a clustermap or compose made, since to_code writes those as that call."""
+        made = self._made
+        if not made:
+            return True
+        if made[0] == 'clustermap':
+            return i >= made[2]
+        start = 0
+        for panel in made[3]:
+            if start <= i < start + panel['calls']:
+                return not panel['made']
+            start += panel['calls']
+        return True
+
+    def edit(self, element = None, **changes):
+        """A new figure with `changes` made to an Element (the page without one), by the names properties gives:
+        `edit(e, color = 'b1')`, `edit(e, text = 'Day')`, `edit(None, palette = 'aura-dark')`; None gives a setting
+        back to the palette or the layout, and shown = False takes the element out. Every change is one to the calls
+        that drew the figure, an argument of the call that drew the element or a setting call such as set_xlim or
+        legend, changed or added, so that the new figure saves, reopens from its file, changes palette, and comes out
+        of to_code as if written that way. Undoing is keeping the figure before."""
+        e = element or Element('figure')
+        offered = self.properties(e)
+        if set(changes) - set(offered):
+            raise ValueError(f"{e.name or e.kind} takes {', '.join(offered) or 'no changes'}, not "
+                             f"{', '.join(sorted(set(changes) - set(offered)))}")
+        calls, texts, heads = list(self._calls), [dict(t) for t in self._texts], [self._title, self._subtitle]
+        legible, palette, medium, size, drop = self.legible, None, None, None, set()
+        # What a clustermap drew itself changes by calls after its own, which its arguments write again
+        floor = self._made[2] if self._made and self._made[0] == 'clustermap' else 0
+        setting = lambda *args, **kwargs: _setting(calls, *args, floor = floor, **kwargs)
+        ax = None if e.axes is None else self.axes[e.axes]
+        for prop, value in changes.items():
+            if e.kind == 'figure':
+                if prop in ('title', 'subtitle'):
+                    heads[prop == 'subtitle'] = value or ''
+                elif prop == 'palette':
+                    palette = value
+                elif prop == 'medium':
+                    medium = value
+                elif prop == 'size':
+                    size = value
+                else:
+                    legible = bool(value)
+            elif e.kind in ('suptitle', 'subtitle'):
+                heads[e.kind == 'subtitle'] = value or ''
+            elif e.kind == 'text':
+                if prop != 'shown':
+                    texts[e.key][{'text': 's'}.get(prop, prop)] = value
+                elif not value:
+                    drop.add(('text', e.key))
+            elif prop == 'highlit':
+                # Into every highlight in force on the axes, or out of it, or into the axes' own where none is
+                keys, held = {str(k) for k in e.part or (e.key, )}, False
+                for j in range(floor, len(calls)):
+                    a, method, args, kwargs = calls[j]
+                    if a is not ax or method == 'highlight':
+                        continue
+                    own = inspect.signature(getattr(Axes, method)).bind_partial(a, *args, **kwargs).arguments.get(
+                        'highlight')
+                    if own is not None:
+                        held = True
+                        _rebind(calls, j, highlight = sorted(_keyset(own) | keys if value else _keyset(own) - keys)
+                                or None)
+                if value and not held or ax._focus is not None:
+                    setting(ax, 'highlight', keys = sorted((ax._focus or set()) | keys if value else
+                                                           (ax._focus or set()) - keys) or None)
+            elif e.kind == 'axes' and prop == 'spines':
+                setting(ax, 'set_spines', **dict(zip(('left', 'bottom'), value or (None, None))))
+            elif e.kind == 'axes' and prop == 'highlight':
+                setting(ax, 'highlight', keys = list(value) if value else None)
+            elif e.kind == 'axes':
+                if prop in ('xlim', 'ylim'):
+                    setting(ax, 'set_' + prop, prop, lo = (value or (None, None))[0], hi = (value or (None, None))[1])
+                elif prop in ('xscale', 'yscale'):
+                    setting(ax, 'set_' + prop, prop, s = value or 'linear')
+                else:
+                    setting(ax, 'grid', on = bool(value))
+            elif e.kind in ('xname', 'yname', 'title'):
+                method = {'xname': 'set_xlabel', 'yname': 'set_ylabel', 'title': 'set_title'}[e.kind]
+                setting(ax, method, method[4:], base = {'s': offered['text'] or ''},
+                        **{{'text': 's'}.get(prop, prop): value or '' if prop == 'text' else value})
+            elif e.kind in ('xtick', 'ytick') and prop in ('text', 'color', 'shown'):
+                # One label among its axis's: its emphasis, or every tick written out with it renamed or left out
+                axis, turn = e.kind[0], {'rotation': ax._xrot} if e.kind == 'xtick' else {}
+                emphasis = dict(ax._xemph if axis == 'x' else ax._yemph)
+                if prop == 'color':
+                    emphasis = {**{k: v for k, v in emphasis.items() if k != e.key},
+                                **({e.key: value} if value else {})}
+                    setting(ax, 'set_%sticks' % axis, emphasis = emphasis or None, **turn)
+                    continue
+                hand, given = (ax._xticks, ax._xtl) if axis == 'x' else (ax._yticks, ax._ytl)
+                cats = ax._cats[axis]
+                pairs = (sorted((v, str(k)) for k, v in cats.items()) if hand is None and cats else
+                         list(zip(hand, given)) if hand is not None and given is not None else
+                         list(zip(*ax._full[axis])))
+                if prop == 'text':
+                    pairs = [(v, value if k == e.key else k) for v, k in pairs]
+                    emphasis = {value if k == e.key else k: v for k, v in emphasis.items()}
+                elif not value:
+                    pairs = [(v, k) for v, k in pairs if k != e.key]
+                setting(ax, 'set_%sticks' % axis, ticks = [float(v) for v, _ in pairs], labels = [k for _, k in pairs],
+                        emphasis = emphasis or None, **turn)
+            elif e.kind in ('xticks', 'yticks', 'xtick', 'ytick') and prop == 'size':
+                axis = e.kind[0]
+                setting(ax, 'tick_params', base = {'axis': axis}, labelsize = value,
+                        where = lambda args, kwargs: kwargs.get('axis', args[0] if args else 'both') == axis)
+            elif e.kind in ('xticks', 'xtick'):
+                setting(ax, 'tick_params', base = {'axis': 'x'}, labelrotation = value or 0.0,
+                        where = lambda args, kwargs: kwargs.get('axis', args[0] if args else 'both') == 'x')
+            elif e.kind == 'legend' and prop == 'place':
+                setting(ax, 'legend', loc = value or 'direct')
+            elif e.kind in ('legend', 'label'):
+                param, place = self._naming(e)
+                if place is not None:
+                    a, method, args, kwargs = calls[e.call]
+                    value = [value if k == place else v for k, v in enumerate(inspect.signature(getattr(
+                        Axes, method)).bind_partial(a, *args, **kwargs).arguments[param])]
+                _rebind(calls, e.call, **{param: value})
+            elif e.kind == 'colorbar':
+                j = max(i for i, (a, name, _, _) in enumerate(calls) if a is ax and name == 'colorbar')
+                if j < floor:
+                    calls.append(calls[j])
+                    j = len(calls) - 1
+                _rebind(calls, j, label = value or '')
+            elif prop == 'shown':
+                if not value:
+                    drop.add(e.call)
+            elif prop == 'highlight':
+                _rebind(calls, e.call, highlight = list(value) if value else None)
+            else:
+                params = inspect.signature(getattr(Axes, calls[e.call][1])).parameters
+                own = {'text': 's' if e.kind == 'note' else 'text',
+                       'size': 'size' if e.kind == 'note' else next(p for p in SIZES if p in params)}
+                _rebind(calls, e.call, **{own.get(prop, prop): value})
+        made = self._made
+        for i in sorted((i for i in drop if isinstance(i, int)), reverse = True):
+            calls.pop(i)
+            if made and made[0] == 'compose' and i < made[2]:
+                panels, start = [dict(p) for p in made[3]], 0
+                for panel in panels:
+                    if start <= i < start + panel['calls']:
+                        panel['calls'] -= 1
+                        break
+                    start += panel['calls']
+                made = (*made[:2], made[2] - 1, panels, *made[4:])
+        texts = [t for k, t in enumerate(texts) if ('text', k) not in drop]
+        return self._rebuilt(calls, texts, heads, legible, made, palette, medium, size)
+
+    def _rebuilt(self, calls, texts, heads, legible, made, palette = None, medium = None, size = None):
+        """This figure drawn again from other calls, texts, titles, and settings, in its palette as asked for or
+        another, on a page of another size in inches, which no window holds, and laid out for its medium or another,
+        with dark mode off, so that a light figure stays light."""
+        kept = (self._calls, self._texts, self._title, self._subtitle, self.legible, self._made, self._base,
+                self._held)
+        self._calls, self._texts, (self._title, self._subtitle), self.legible, self._made = (calls, texts, heads,
+                                                                                            legible, made)
+        if size:
+            self._base, self._held = (float(size[0]) * 72.0, float(size[1]) * 72.0), False
+        previous = dark_mode(False)
+        try:
+            fig = self.in_palette(palette or _asked(self.pal))
+        finally:
+            dark_mode(*previous)
+            (self._calls, self._texts, self._title, self._subtitle, self.legible, self._made, self._base,
+             self._held) = kept
+        return fig.for_medium(medium or self._medium) if medium or palette and self._medium else fig
+
+    def drag(self, element, dx, dy):
+        """A new figure with an Element moved by (dx, dy) page points, right and up, where it moves (DRAGGABLE): an
+        annotation pinned where it is dropped (annotate's pin), with a hairline to its point once it stands apart from
+        it, as spread labels and drawings keep the place they had until then; text placed with ax.text, which stays
+        put in data; a label naming a series directly, through legend's nudge; a legend, to the place nearest where it
+        is dropped: a corner inside the plot, right of it, or below it; and the page's own text. Like edit, it changes
+        only the calls, so that the figure keeps the move wherever it goes."""
+        e = element
+        if e.kind not in DRAGGABLE:
+            raise ValueError(f'{e.name or e.kind} does not move; what moves is {", ".join(DRAGGABLE)}')
+        found, hits = self._found()
+        calls, texts = list(self._calls), [dict(t) for t in self._texts]
+        ax = None if e.axes is None else self.axes[e.axes]
+        if e.kind == 'text':
+            t = texts[e.key]
+            x0, y0, x1, y1 = (0.0, 0.0, self.width, self.height) if 'panel' not in t else (
+                min(a._room[0] for a in t['panel']), min(a._room[1] for a in t['panel']),
+                max(a._room[0] + a._room[2] for a in t['panel']), max(a._room[1] + a._room[3] for a in t['panel']))
+            t['x'], t['y'] = ((t['x'] + dx / UNITS['mm'], t['y'] - dy / UNITS['mm']) if t['unit'] == 'mm' else
+                              (t['x'] + dx / float(x1 - x0), t['y'] + dy / float(y1 - y0)))
+        elif e.kind == 'legend':
+            # Right of the plot or below it where dropped there, else inside at the corner nearest the drop
+            x0, y0, w, h = ax.rect
+            box = [v.box for k, v in found.items() if k[0] == 'legend' and k[1] == e.axes]
+            cx = (min(b[0] for b in box) + max(b[2] for b in box)) / 2 + dx
+            cy = (min(b[1] for b in box) + max(b[3] for b in box)) / 2 + dy
+            place = ('right' if cx > x0 + w else 'below' if cy < y0 else '%s %s' % (
+                'upper' if cy > y0 + h / 2 else 'lower', 'left' if cx < x0 + w / 2 else 'right'))
+            _setting(calls, ax, 'legend', loc = place)
+        elif e.kind == 'label':
+            was = ax._nudge.get(e.key, (0.0, 0.0))
+            _setting(calls, ax, 'legend', base = {'loc': ax._legend_opts or 'direct'},
+                     nudge = {**ax._nudge, e.key: (was[0] + dx, was[1] + dy)})
+        elif calls[e.call][1] == 'text':
+            a = next(a for a in ax.artists if a['kind'] == 'text' and a.get('call') == e.call)
+            x0, y0, w, h = ax.rect
+            if a['frac']:
+                x, y = a['x'] + dx / w, a['y'] + dy / h
+            else:
+                px, py = ax.page(a['x'], a['y'])
+                x, y = (float(v) for v in ax.data(float(px) + dx, float(py) + dy))
+            _rebind(calls, e.call, x = x, y = y)
+        else:
+            a = next(a for a in ax.artists if a['kind'] == 'text' and a.get('call') == e.call)
+            px, py = ax._anchor(a)
+            spots = ax._place_glyphs()
+            if id(a) in spots:
+                # A spread drawing keeps the size and place it had, its root where it was
+                gx, gy, _, pts = spots[id(a)]
+                g, _, cut = ax._note(a)
+                left = g.extent(pts, cut)[0]
+                _rebind(calls, e.call, offset = (float(gx - px + left + dx), float(gy - py + dy)), ha = 'left',
+                        va = 'center', size = pts / text.GLYPH_SYMBOL, spread = False, pin = True)
+            elif a['spread']:
+                # A spread label's first line as drawn, back to where the whole label is placed
+                op = next(op for k, op, _ in hits if k == (e.kind, e.axes, e.call, e.key) and op['kind'] == 'text')
+                lines, size = a['s'].count('\n') + 1, a['size'] or ax.pal.tick_size
+                lift = {'center': 0.5, 'bottom': 1.0}.get(a['va'], 0.0) * (lines - 1) * size * a['linespacing']
+                turn = math.radians(a['rotation'])
+                x, y = op['ctm'][4] + lift * math.sin(turn), op['ctm'][5] - lift * math.cos(turn)
+                _rebind(calls, e.call, offset = (float(x - px + dx), float(y - py + dy)), ha = a['_ha'],
+                        spread = False, pin = True)
+            else:
+                _rebind(calls, e.call, offset = (float(a['_dx'] + dx), float(a['dy'] + dy)), ha = a['_ha'], pin = True)
+        return self._rebuilt(calls, texts, [self._title, self._subtitle], self.legible, self._made)
+
     def add_axes(self, rect, unit = 'fraction'):
         """Axes whose plot area is a fixed rectangle: (left, bottom, width, height) in figure fractions, or with
         unit = 'mm' (left, top, width, height) in millimeters from the page's top left, as a journal's layout is drawn.
@@ -2059,7 +2621,7 @@ class Figure:
             n = len(c.ops)
             ax._draw_text(c)
             marks.tag(c, n, scope = ('a%d' % i, 'text'))
-        for t in self._texts:
+        for k, t in enumerate(self._texts):
             # A composed panel's texts are placed on its own region, the cells its axes take, as on a page of its own
             x0, y0, x1, y1 = (0.0, 0.0, self.width, self.height) if 'panel' not in t else (
                 min(a._room[0] for a in t['panel']), min(a._room[1] for a in t['panel']),
@@ -2088,10 +2650,12 @@ class Figure:
                               tracking = 0.9 if caps else 0.0)
                 marks.tag(c, n, name = 'panel ' + (t['s'] or t['title']))
                 continue
+            n = len(c.ops)
             if t['title'] is None:
                 text.draw(c, x, y, t['s'], t['size'] or pal.label_size, pal.color(t['color']),
                           pal.text_bold if t['bold'] is None else t['bold'], t['ha'], t['va'], t['rotation'],
                           linespacing = t['linespacing'])
+                marks.tag(c, n, page = k)
                 continue
             size = t['size'] or pal.label_size + 3.0
             text.draw(c, x, y, t['s'], size, pal.color(pal.title_color or pal.ink), True, va = 'top')
@@ -2099,6 +2663,7 @@ class Figure:
             text.draw(c, x + text.width(t['s'], size, True) + 0.45 * size, y - text.CAP_HEIGHT * size,
                       text.spaced(pal, t['title']), pal.label_size, pal.color(pal.label_color or pal.ink),
                       pal.label_bold, tracking = 0.9 if pal.caps else 0.0)
+            marks.tag(c, n, page = k)
         return c
 
     def _shadow(self, dpi, layout = True):

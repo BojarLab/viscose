@@ -214,7 +214,7 @@ fig.save('proof.png', press = True)
 | **Pages** | `vc.Figure(183, 120, unit = 'mm')` is a journal page, `fig.add_axes((x, y, w, h), unit = 'mm')` places a panel from its top left, and `fig.letter(x, y, 'a', 'Heading')` and `fig.text` write panel letters and any other text on the page; `vc.subplot_mosaic('abc;ddd')` lets axes span cells of a grid, `vc.compose` makes finished figures or their files the lettered panels of one page, `fig.for_medium('nature-1')` lays a figure out for a journal's column, a slide, a poster, or a phone, and `fig.add_subplot(2, 1, 1)` lays out a grid cell on any figure, such as one held to a window, where labels, legends, and notes wrap to fit |
 | **Axes** | `set_xscale` takes `linear`, `log`, `sqrt`, or any pair of functions; `set_ylim(0, None)` fixes one end and leaves the other to the data and to any brackets; `fmt` on `set_xticks` and `set_yticks` writes the ticks, as `'{:.0%}'` or a function; `tick_params` sets each axis's tick length, pad, label size, and labels, puts x labels on top, or keeps labels exactly as set; `emphasis` sets chosen tick labels bold in a color; `set_spines` shows or hides each axis line |
 | **Layout** | Colliding tick labels turn and thin themselves, labels move to the side with room, legends wrap, long axis names shrink, and the page grows for anything that needs it; `vc.subplots(sharex = True, sharey = 'row')` shares limits, scales, and ticks across all panels, rows, or columns, as in matplotlib |
-| **Output** | `fig.save` writes PNG, PDF, SVG, EPS, TIFF, or PowerPoint from the same geometry, EPS with its text as text and TIFF in LZW for every journal's upload, with marks, gradients, and text as real vectors in PDF and SVG, native shapes and editable text in PowerPoint, and with `press` a CMYK PDF/X-4 for print or a soft proof; `interactive = True` gives an SVG hover text and highlighting linked across panels; `vc.deck` makes a talk whose slides Morph into each other; `scatter(rasterized = True)` makes tens of thousands of points one image there, as 100,000 points take 1.7 MB of SVG in place of 17.6 MB, with axes and text still vector; `fig.to_rgba` gives the pixels and `fig.display_list` the drawing operations, for showing a figure in a window; `viscose.qt`, with `pip install "viscose[qt]"`, is that window: PySide6 widgets that paint a figure about ten times as fast as the rasterizer, with pan, zoom, and mouse targets |
+| **Output** | `fig.save` writes PNG, PDF, SVG, EPS, TIFF, or PowerPoint from the same geometry, EPS with its text as text and TIFF in LZW for every journal's upload, with marks, gradients, and text as real vectors in PDF and SVG, native shapes and editable text in PowerPoint, and with `press` a CMYK PDF/X-4 for print or a soft proof; `interactive = True` gives an SVG hover text and highlighting linked across panels; `vc.deck` makes a talk whose slides Morph into each other; `scatter(rasterized = True)` makes tens of thousands of points one image there, as 100,000 points take 1.7 MB of SVG in place of 17.6 MB, with axes and text still vector; `fig.to_rgba` gives the pixels and `fig.display_list` the drawing operations, for showing a figure in a window; `viscose.qt`, with `pip install "viscose[qt]"`, is that window: PySide6 widgets that paint a figure about ten times as fast as the rasterizer, with pan, zoom, and mouse targets, and a figure editor that any app can open on its plots |
 | **Positions** | `fig.layout` settles the page, and `ax.page` and `ax.data` turn data positions into page points and back, and `ax.boxes()` gives the page boxes of everything drawn, for placing things yourself clear of it or answering a mouse, and `ax.hidden(artist)` which points a density field holds |
 | **Display** | `fig.show()` works inline in Jupyter and slate, and in the system's image viewer from a terminal, with CI and coding agents kept silent |
 | **SVG hooks** | `gid` on `arrow` and `scatter` names elements for hover text and scripting |
@@ -396,6 +396,24 @@ ax.annotate('Gal(b1-3)GalNAc', (0.5585060743511457, 1.4651358009232232), glyph =
 
 With a path, the script is written there, and arrays of more than 10,000 numbers go into an `.npz` of the same name
 beside it; a function a call took, such as a tick format, comes along from its module or as its own source.
+
+## Edit by pointing
+
+`vc.qt.edit(fig)` opens a figure in an editor window: click a label, a series, an axis name, or the legend to change
+its text, shade, size, or place, type over any text where it stands, drag annotations, glycan drawings, labels, and the
+legend to where they read best, rename, set in a shade, or take out any single tick label, show or hide the axis lines,
+bring a point, a bar, a box, a series, a category, or a heatmap's row into focus with a click, switch the palette, the
+page's size, or the journal it is for, and undo any of it.
+Every edit is a change to the calls that drew the figure, so the figure as edited saves, reopens, changes palette, and
+comes out of `to_code` exactly as if it had been written that way; Copy as Python puts that script on the clipboard.
+The same edits work without a window, for scripts and for apps with editors of their own:
+
+```python
+fig = vc.open('volcano.pdf')
+label = fig.find(x, y)                       # what lies under a point of the page, down to the call that drew it
+fig = fig.edit(label, text = 'Sialyl-T')     # a new figure; properties(label) lists what can change
+fig = fig.drag(label, 30, -12)               # moved 30 points right and 12 down, pinned there
+```
 
 ## Make it yours
 

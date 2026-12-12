@@ -1,18 +1,24 @@
 """Viscose figures in Qt widgets, with the mouse handling that plotting itself leaves to whoever shows a figure. Needs
 the qt extra and is imported on its own, so that `import viscose` never loads Qt."""
+import math
 from functools import lru_cache
 from typing import NamedTuple
 import numpy as np
 from glycorender import pdfwrite
 try:
-    from PySide6.QtCore import QEvent, QRect, QRectF, QSize, Qt, QTimer, Signal
-    from PySide6.QtGui import (QAction, QBrush, QColor, QIcon, QImage, QLinearGradient, QPainter, QPainterPath,
-                               QPalette, QPen, QRadialGradient, QTransform)
-    from PySide6.QtWidgets import QStyle, QToolBar, QVBoxLayout, QWidget
+    from PySide6.QtCore import QEvent, QObject, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal
+    from PySide6.QtGui import (QAction, QBrush, QColor, QIcon, QImage, QKeySequence, QLinearGradient, QPainter,
+                               QPainterPath, QPalette, QPen, QPixmap, QRadialGradient, QShortcut, QTransform)
+    from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
+                                   QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QLabel,
+                                   QLineEdit, QPushButton, QScrollArea, QSplitter, QStyle, QToolBar, QToolButton,
+                                   QVBoxLayout, QWidget)
 except ImportError as error:
     raise ImportError('viscose.qt needs PySide6, which comes with: pip install "viscose[qt]"') from error
 from . import text
-from .figure import Figure
+from .axes import LEGEND_SPOTS
+from .figure import DRAGGABLE, Element, Figure, _asked, media
+from .palettes import palettes
 
 
 # Widget pixels per inch of a figure, as figures follow their widget's size in inches
@@ -20,6 +26,18 @@ DPI = 100
 RING_RADIUS, RING_WIDTH = 6.0, 1.4
 # How long a zoom, pan, or resize must pause before spread glyphs are placed in full again
 SETTLE_MS = 200
+# The figure editor: how far a press moves before it drags and the ground around the page, in widget pixels, how near
+# a click finds what is drawn, in screen pixels, and the inspector's least width
+DRAG_START, SHEET_MARGIN, PICK_PIXELS, INSPECTOR_WIDTH = 4, 16, 4, 260
+# What the inspector calls each property, the shades it offers as swatches, the scales an axis takes, and the formats
+# Save as writes
+CAPTIONS = {'xlim': 'x limits', 'ylim': 'y limits', 'xscale': 'x scale', 'yscale': 'y scale', 'legible': 'Legible',
+            'spines': 'Axis lines', 'highlit': 'Highlighted'}
+SHADES = ('a0', 'a1', 'a2', 'a3', 'ink', 'b0', 'b1', 'b2', 'b3', 'muted')
+SCALES = ('linear', 'log', 'sqrt')
+# The arrow keys' nudges, a point at a time, ten with Shift
+NUDGES = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0), Qt.Key_Up: (0, 1), Qt.Key_Down: (0, -1)}
+SAVE_FILTER = 'PDF (*.pdf);;PNG (*.png);;SVG (*.svg);;TIFF (*.tif);;EPS (*.eps);;PowerPoint (*.pptx)'
 
 
 def _path(ops):
@@ -416,3 +434,496 @@ class ChartView(QWidget):
         self.canvas.figure, self.canvas.span, self.canvas.rings = figure, None, []
         self.canvas.draw_idle()
         return figure
+
+
+class _Rendered(QObject):
+    done = Signal(int, object)
+
+
+class _Render(QRunnable):
+    """A page drawn as it saves, soft shadow and all, on a worker thread, from a copy of the figure that nothing else
+    lays out meanwhile."""
+
+    def __init__(self, figure, dpi, generation, sink):
+        super().__init__()
+        self.figure, self.dpi, self.generation, self.sink = figure, dpi, generation, sink
+
+    def run(self):
+        px = self.figure.to_rgba(self.dpi)
+        self.sink.done.emit(self.generation, px)
+
+
+class Sheet(QWidget):
+    """A figure's page as it saves, scaled to fit the widget on a neutral ground: drawn at once by Qt, then as the files
+    draw it, soft shadow included, from a worker thread. What the mouse is over is outlined, and the selection more
+    strongly; a click selects (chosen), dragging what moves shows it moving and gives the move in page points on
+    release (moved), and a double click on text opens it for typing in place (retyped)."""
+    chosen = Signal(object)
+    moved = Signal(object, float, float)
+    retyped = Signal(object, str)
+
+    def __init__(self, figure):
+        super().__init__()
+        self.figure, self.image, self.hover, self.selection = figure, None, None, None
+        self.press, self.shift, self.typing, self.generation, self.twin = None, None, None, 0, None
+        # One worker, so that renders of one twin never overlap, and a render not started yet gives way to a newer one
+        self.pool = QThreadPool(self)
+        self.pool.setMaxThreadCount(1)
+        self.sink = _Rendered()
+        self.sink.done.connect(self.rendered)
+        self.again = QTimer(self)
+        self.again.setSingleShot(True)
+        self.again.setInterval(SETTLE_MS)
+        self.again.timeout.connect(self.render)
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setMinimumSize(240, 180)
+
+    def show_figure(self, figure, selection = None):
+        self.figure, self.selection, self.hover, self.twin = figure, selection, None, None
+        if self.typing is not None:
+            self.typing.hide()
+            self.typing.deleteLater()
+            self.typing = None
+        self.render()
+
+    def scale(self):
+        """Widget pixels per page point, and the page's top left in the widget."""
+        f = self.figure
+        k = min((self.width() - 2 * SHEET_MARGIN) / f.width, (self.height() - 2 * SHEET_MARGIN) / f.height)
+        k = max(k, 0.05)
+        return k, (self.width() - k * f.width) / 2, (self.height() - k * f.height) / 2
+
+    def to_page(self, position):
+        k, ox, oy = self.scale()
+        return (position.x() - ox) / k, self.figure.height - (position.y() - oy) / k
+
+    def box(self, element, dx = 0.0, dy = 0.0):
+        """An element's box in the widget, moved by (dx, dy) widget pixels."""
+        k, ox, oy = self.scale()
+        left, bottom, right, top = element.box
+        return QRectF(ox + left * k + dx, oy + (self.figure.height - top) * k + dy, (right - left) * k,
+                      (top - bottom) * k).adjusted(-2.0, -2.0, 2.0, 2.0)
+
+    def render(self):
+        """The page drawn by Qt now, for the size the widget shows it at, and as the files draw it once a worker has;
+        nothing while the sheet is hidden, as an editor used from code never shows it, and showing it draws it."""
+        if not self.isVisible():
+            return
+        k, _, _ = self.scale()
+        ratio = self.devicePixelRatioF()
+        dpi = 72.0 * k * ratio
+        self.figure._found()
+        self.image = paint_page(self.figure, dpi, False)
+        self.generation += 1
+        f = self.figure
+        self.twin = self.twin or f._rebuilt(f._calls, f._texts, [f._title, f._subtitle], f.legible, f._made)
+        self.pool.clear()
+        self.pool.start(_Render(self.twin, dpi / self.twin._zoom, self.generation, self.sink))
+        self.update()
+
+    def rendered(self, generation, px):
+        if generation == self.generation:
+            h, w = px.shape[:2]
+            self.image = QImage(np.ascontiguousarray(px).data, w, h, 4 * w, QImage.Format_RGBA8888).copy()
+            self.update()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.again.start()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.render()
+
+    def hideEvent(self, event):
+        # a render left running as the editor closes would outlive it, and at an app's end the interpreter
+        self.again.stop()
+        self.pool.clear()
+        self.pool.waitForDone()
+        super().hideEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), self.palette().color(QPalette.Window).darker(112))
+        k, ox, oy = self.scale()
+        page = QRectF(ox, oy, self.figure.width * k, self.figure.height * k)
+        if self.image is not None:
+            painter.setRenderHint(QPainter.SmoothPixmapTransform)
+            painter.drawImage(page, self.image)
+        painter.setRenderHint(QPainter.Antialiasing)
+        accent = self.palette().color(QPalette.Highlight)
+        if self.press is not None and self.shift is not None and self.image is not None:
+            # What is dragged, lifted off the page as it moves
+            source = self.box(self.press[1])
+            scale = self.image.width() / page.width()
+            painter.setOpacity(0.75)
+            painter.drawImage(source.translated(*self.shift), self.image,
+                              QRectF((source.x() - ox) * scale, (source.y() - oy) * scale, source.width() * scale,
+                                     source.height() * scale))
+            painter.setOpacity(1.0)
+            painter.setPen(QPen(accent, 1.0, Qt.DashLine))
+            painter.drawRect(source.translated(*self.shift))
+        for element, width, style in ((self.hover, 1.0, Qt.DashLine), (self.selection, 2.0, Qt.SolidLine)):
+            if element is not None and element.kind not in ('figure', ) and element.box is not None:
+                painter.setPen(QPen(accent, width, style))
+                painter.drawRect(self.box(element))
+        painter.end()
+
+    def find(self, position):
+        k, _, _ = self.scale()
+        return self.figure.find(*self.to_page(position), PICK_PIXELS / k)
+
+    def mouseMoveEvent(self, event):
+        position = event.position()
+        if self.press is not None:
+            start, element = self.press
+            shift = (position.x() - start.x(), position.y() - start.y())
+            if element.kind in DRAGGABLE and (self.shift is not None or math.hypot(*shift) >= DRAG_START):
+                self.shift = shift
+                self.update()
+            return
+        found = self.find(position)
+        if found != self.hover:
+            self.hover = found
+            self.setCursor(Qt.SizeAllCursor if found.kind in DRAGGABLE else Qt.ArrowCursor)
+            self.update()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.press, self.shift = (event.position(), self.find(event.position())), None
+
+    def mouseReleaseEvent(self, event):
+        press, shift, self.press, self.shift = self.press, self.shift, None, None
+        if press is None or event.button() != Qt.LeftButton:
+            return
+        if shift is None:
+            self.chosen.emit(press[1])
+        else:
+            k, _, _ = self.scale()
+            self.moved.emit(press[1], shift[0] / k, -shift[1] / k)
+        self.update()
+
+    def mouseDoubleClickEvent(self, event):
+        element = self.find(event.position())
+        found = self.figure.properties(element)
+        if 'text' not in found:
+            return
+        self.chosen.emit(element)
+        typing = QLineEdit(str(found['text'] or '').replace('\n', '\\n'), self)
+        rect = self.box(element)
+        typing.setGeometry(round(rect.x()), round(rect.y()), max(round(rect.width()) + 40, 120),
+                           max(round(rect.height()), typing.sizeHint().height()))
+        typing.selectAll()
+        typing.show()
+        typing.setFocus()
+        def done(keep):
+            # Return keeps what was typed, and leaving the field any other way leaves the text as it was
+            if self.typing is typing and (keep or not typing.hasFocus()):
+                self.typing = None
+                typing.hide()
+                typing.deleteLater()
+                if keep:
+                    self.retyped.emit(element, typing.text().replace('\\n', '\n'))
+        typing.returnPressed.connect(lambda: done(True))
+        typing.editingFinished.connect(lambda: done(False))
+        self.typing = typing
+
+    def leaveEvent(self, event):
+        self.hover = None
+        self.update()
+
+
+class FigureEditor(QWidget):
+    """Edits a figure by pointing at it: its page as it saves, an inspector for what is selected, and the page's own
+    settings, palette and medium among them, when nothing is. A click selects, a double click types text in place,
+    dragging moves annotations, labels, legends, and the page's texts, the arrow keys nudge them, and Delete removes
+    what can go. Every edit is one to the calls that drew the figure (Figure.edit and Figure.drag), so the figure as
+    edited saves, reopens from its file, changes palette, and comes out of Copy as Python as if written that way;
+    undo and redo step through the figures before and after. `changed` gives each new figure."""
+    changed = Signal(object)
+
+    def __init__(self, figure, parent = None):
+        super().__init__(parent)
+        self.history, self.at, self.selection = [figure], 0, None
+        # The figure's own palette, which no registry may hold, as an app's is not, stays on offer by its name
+        own = _asked(figure.pal)
+        self.own = {own.name: own}
+        self.sheet = Sheet(figure)
+        self.sheet.chosen.connect(self.select)
+        self.sheet.moved.connect(lambda e, dx, dy: self.apply(lambda f: f.drag(e, dx, dy)))
+        self.sheet.retyped.connect(lambda e, s: (self.select(e), self.change('text', s)))
+        bar = QToolBar()
+        self.undo_action = bar.addAction('Undo', lambda: self.step(-1))
+        self.redo_action = bar.addAction('Redo', lambda: self.step(1))
+        bar.addSeparator()
+        bar.addAction('Save as…', self.save_as).setToolTip('Save the figure as PDF, PNG, SVG, TIFF, EPS, or PowerPoint')
+        bar.addAction('Copy as Python', self.copy_code).setToolTip('The code that draws the figure as edited')
+        self.form, self.status = QFormLayout(), QLabel()
+        self.status.setWordWrap(True)
+        panel = QWidget()
+        column = QVBoxLayout(panel)
+        column.addLayout(self.form)
+        column.addStretch(1)
+        column.addWidget(self.status)
+        scroll = QScrollArea()
+        scroll.setWidget(panel)
+        scroll.setWidgetResizable(True)
+        scroll.setMinimumWidth(INSPECTOR_WIDTH)
+        split = QSplitter()
+        split.addWidget(self.sheet)
+        split.addWidget(scroll)
+        split.setStretchFactor(0, 1)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(bar)
+        layout.addWidget(split)
+        for keys, action in ((QKeySequence.Undo, lambda: self.step(-1)), (QKeySequence.Redo, lambda: self.step(1)),
+                             ('Ctrl+Shift+Z', lambda: self.step(1))):
+            QShortcut(QKeySequence(keys), self, action, context = Qt.WidgetWithChildrenShortcut)
+        # Keys that the inspector's fields take for themselves act only on the page
+        self.sheet.installEventFilter(self)
+        self.refresh()
+
+    def eventFilter(self, watched, event):
+        if watched is self.sheet and event.type() == QEvent.KeyPress:
+            key, k = event.key(), 10 if event.modifiers() & Qt.ShiftModifier else 1
+            if key in NUDGES:
+                self.nudge(NUDGES[key][0] * k, NUDGES[key][1] * k)
+            elif key in (Qt.Key_Delete, Qt.Key_Backspace):
+                self.remove()
+            elif key == Qt.Key_Escape:
+                self.select(None)
+            else:
+                return False
+            return True
+        return False
+
+    @property
+    def figure(self):
+        return self.history[self.at]
+
+    def apply(self, make):
+        """A new figure from the current one, which undo returns to; what cannot be done says why below the
+        inspector and changes nothing."""
+        try:
+            figure = make(self.figure)
+            figure._found()
+        except Exception as error:
+            self.status.setText(str(error))
+            return
+        self.history[self.at + 1:] = [figure]
+        self.at += 1
+        self.status.setText('')
+        self.refresh()
+        self.changed.emit(figure)
+
+    def step(self, way):
+        if 0 <= self.at + way < len(self.history):
+            self.at += way
+            self.refresh()
+            self.changed.emit(self.figure)
+
+    def refresh(self):
+        # The selection follows what it was in the new figure, as long as that is still there
+        was, self.selection = self.selection, None
+        if was is not None:
+            same = [e for e in self.figure.elements() if e[:4] == was[:4]]
+            # A mark keeps the point, bar, or box it was chosen by
+            self.selection = (same[0]._replace(part = was.part, name = was.name) if same and was.kind == 'marks' and
+                              was.part else same[0] if same else None)
+        self.sheet.show_figure(self.figure, self.selection)
+        self.undo_action.setEnabled(self.at > 0)
+        self.redo_action.setEnabled(self.at + 1 < len(self.history))
+        self.inspect()
+
+    def select(self, element):
+        self.selection = None if element is None or element.kind == 'figure' else element
+        self.sheet.selection = self.selection
+        self.sheet.update()
+        self.inspect()
+
+    def remove(self):
+        if self.selection is not None and 'shown' in self.figure.properties(self.selection):
+            element, self.selection = self.selection, None
+            self.apply(lambda f: f.edit(element, shown = False))
+
+    def nudge(self, dx, dy):
+        if self.selection is not None and self.selection.kind in DRAGGABLE:
+            element = self.selection
+            self.apply(lambda f: f.drag(element, dx, dy))
+
+    def change(self, prop, value):
+        element = self.selection
+        if self.figure.properties(element or Element('figure')).get(prop) != value:
+            value = self.own.get(value, value) if prop == 'palette' else value
+            self.apply(lambda f: f.edit(element, **{prop: value}))
+            # A tick label renamed is found again by its new name
+            if element is not None and element.kind in ('xtick', 'ytick') and prop == 'text':
+                self.select(next((e for e in self.figure.elements() if e[:2] == element[:2] and e.key == value), None))
+
+    def inspect(self):
+        """The inspector for the selection, or for the page: a field per property, each changing the figure as soon
+        as it is done."""
+        while self.form.rowCount():
+            self.form.removeRow(0)
+        element = self.selection or Element('figure', name = 'page')
+        found = self.figure.properties(element)
+        head = QLabel(element.name[:1].upper() + element.name[1:] if element.name else element.kind)
+        head.setWordWrap(True)
+        font = head.font()
+        font.setBold(True)
+        head.setFont(font)
+        self.form.addRow(head)
+        ax = None if element.axes is None else self.figure.axes[element.axes]
+        for prop, value in found.items():
+            caption = CAPTIONS.get(prop, prop.capitalize())
+            if prop in ('text', 'title', 'subtitle', 'label'):
+                field = QLineEdit(str(value or '').replace('\n', '\\n'))
+                field.editingFinished.connect(lambda p = prop, w = field: self.change(
+                    p, w.text().replace('\\n', '\n') or (None if p == 'label' else '')))
+            elif prop == 'color':
+                # The palette's shades as swatches, its text colors, any other color, and the palette's own choice
+                field = QWidget()
+                grid = QGridLayout(field)
+                grid.setContentsMargins(0, 0, 0, 0)
+                grid.setSpacing(3)
+                pal = self.figure.pal
+                for i, name in enumerate(SHADES):
+                    chip = QToolButton()
+                    pixmap = QPixmap(16, 16)
+                    pixmap.fill(QColor(pal.css(name)))
+                    chip.setIcon(QIcon(pixmap))
+                    chip.setToolTip(name)
+                    chip.setCheckable(True)
+                    chip.setChecked(value == name)
+                    chip.clicked.connect(lambda _, n = name: self.change('color', n))
+                    grid.addWidget(chip, i // 5, i % 5)
+                other = QToolButton(text = '…', toolTip = 'Any color')
+                other.clicked.connect(self.any_color)
+                auto = QToolButton(text = 'auto', toolTip = "The palette's choice", checkable = True)
+                auto.setChecked(value is None)
+                auto.clicked.connect(lambda: self.change('color', None))
+                grid.addWidget(other, 2, 0)
+                grid.addWidget(auto, 2, 1, 1, 2)
+            elif prop == 'size' and element.kind == 'figure':
+                field = QWidget()
+                row = QHBoxLayout(field)
+                row.setContentsMargins(0, 0, 0, 0)
+                sides = []
+                for side in value:
+                    box = QDoubleSpinBox(suffix = ' in', decimals = 2, singleStep = 0.25, keyboardTracking = False)
+                    box.setRange(1.0, 60.0)
+                    box.setValue(side)
+                    row.addWidget(box)
+                    sides.append(box)
+                for box in sides:
+                    box.valueChanged.connect(lambda _, sides = sides: self.change('size', tuple(
+                        b.value() for b in sides)))
+                caption = 'Page'
+            elif prop in ('size', 'alpha', 'rotation'):
+                field = QDoubleSpinBox()
+                field.setRange(*{'alpha': (0.0, 1.0), 'rotation': (-90.0, 90.0)}.get(prop, (0.0, 999.0)))
+                field.setSingleStep({'alpha': 0.05, 'rotation': 15.0}.get(prop, 0.5))
+                field.setDecimals(2)
+                if prop == 'size':
+                    field.setSpecialValueText('auto')
+                field.setValue(0.0 if value is None else float(value))
+                field.setKeyboardTracking(False)
+                field.valueChanged.connect(lambda v, p = prop: self.change(p, None if p == 'size' and v == 0 else v))
+            elif prop == 'spines':
+                field = QWidget()
+                row = QHBoxLayout(field)
+                row.setContentsMargins(0, 0, 0, 0)
+                sides = [QCheckBox(side, checked = shown) for side, shown in zip(('left', 'bottom'), value)]
+                for box in sides:
+                    row.addWidget(box)
+                    box.toggled.connect(lambda _, sides = sides: self.change('spines', tuple(
+                        b.isChecked() for b in sides)))
+            elif prop == 'highlight':
+                field = QLineEdit('; '.join(value or ()), placeholderText = 'nothing, names apart by ;')
+                field.editingFinished.connect(lambda w = field: self.change('highlight', [
+                    k.strip() for k in w.text().split(';') if k.strip()] or None))
+            elif prop in ('bold', 'grid', 'legible', 'highlit'):
+                field = QCheckBox()
+                field.setTristate(prop == 'bold')
+                field.setCheckState(Qt.PartiallyChecked if value is None else Qt.Checked if value else Qt.Unchecked)
+                field.stateChanged.connect(lambda v, p = prop, w = field: self.change(p, None if w.checkState() ==
+                                                                                          Qt.PartiallyChecked else
+                                                                                          w.checkState() == Qt.Checked))
+            elif prop in ('xlim', 'ylim'):
+                field = QWidget()
+                row = QHBoxLayout(field)
+                row.setContentsMargins(0, 0, 0, 0)
+                ends = []
+                for end, now in zip(value or (None, None), (ax.get_xlim() if prop == 'xlim' else ax.get_ylim())):
+                    edge = QLineEdit('' if end is None else '%g' % end)
+                    edge.setPlaceholderText('%g' % now)
+                    row.addWidget(edge)
+                    ends.append(edge)
+                for edge in ends:
+                    edge.editingFinished.connect(lambda p = prop, ends = ends: self.limits(p, ends))
+            elif prop == 'shown':
+                field = QPushButton('Remove')
+                field.clicked.connect(self.remove)
+                caption = ''
+            else:
+                field = QComboBox()
+                choices = {'place': LEGEND_SPOTS, 'xscale': SCALES, 'yscale': SCALES,
+                           'palette': list(dict.fromkeys([*self.own, *(n for name in palettes
+                                                                       for n in (name, name + '-dark'))])),
+                           'medium': list(media)}[prop]
+                choices = ([value] if value not in choices else []) + list(choices)
+                for choice in choices:
+                    field.addItem('as drawn' if choice is None else str(choice), choice)
+                field.setCurrentIndex(choices.index(value))
+                field.activated.connect(lambda i, p = prop, w = field: self.change(p, w.itemData(i)))
+            self.form.addRow(caption, field)
+
+    def any_color(self):
+        color = QColorDialog.getColor(parent = self)
+        if color.isValid():
+            self.change('color', color.name())
+
+    def limits(self, prop, ends):
+        try:
+            value = tuple(float(edge.text()) if edge.text().strip() else None for edge in ends)
+        except ValueError:
+            self.status.setText('Limits are numbers, or empty for automatic')
+            return
+        self.change(prop, None if value == (None, None) else value)
+
+    def save_as(self):
+        path, _ = QFileDialog.getSaveFileName(self, 'Save figure', 'figure.pdf', SAVE_FILTER)
+        if path:
+            try:
+                self.figure.save(path)
+                self.status.setText('Saved ' + path)
+            except Exception as error:
+                self.status.setText(str(error))
+
+    def copy_code(self):
+        try:
+            QApplication.clipboard().setText(self.figure.to_code())
+            self.status.setText('Copied the code that draws this figure')
+        except Exception as error:
+            self.status.setText(str(error))
+
+
+def edit(figure, parent = None, done = 'Done'):
+    """Opens the figure editor on `figure` in a window of its own and gives the figure as edited once the button named
+    `done` is pressed, or None if the window is closed without; the figure passed stays as it was."""
+    app = QApplication.instance() or QApplication([])
+    dialog = QDialog(parent)
+    dialog.setWindowTitle('Edit figure')
+    editor = FigureEditor(figure, dialog)
+    buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+    buttons.button(QDialogButtonBox.Ok).setText(done)
+    buttons.accepted.connect(dialog.accept)
+    buttons.rejected.connect(dialog.reject)
+    layout = QVBoxLayout(dialog)
+    layout.addWidget(editor)
+    layout.addWidget(buttons)
+    screen = (parent.screen() if parent is not None else app.primaryScreen()).availableGeometry()
+    dialog.resize(min(1200, round(screen.width() * 0.85)), min(800, round(screen.height() * 0.85)))
+    return editor.figure if dialog.exec() == QDialog.Accepted else None

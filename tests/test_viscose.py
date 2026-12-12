@@ -381,6 +381,89 @@ def test_a_target_gives_the_nearest_point_first(qt):
     assert not qt.Target(axes, [5.0], [1.0]).contains(qt.ChartEvent(x, y))[0]
 
 
+def test_the_figure_editor_selects_drags_types_removes_and_undoes(qt):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QCheckBox
+    fig, ax = vc.subplots(figsize = (4, 3))
+    ax.scatter([1.0, 2.0, 3.0], [1.0, 4.0, 2.0])
+    ax.annotate('peak', (2.0, 4.0), offset = (6, 0), ha = 'left')
+    ax.set_xlabel('Day')
+    calls = list(fig._calls)
+    editor = qt.FigureEditor(fig)
+    # Laid out off screen, so that no window opens
+    editor.setAttribute(Qt.WA_DontShowOnScreen)
+    editor.resize(900, 600)
+    editor.show()
+    sheet = editor.sheet
+    def at(kind):
+        return sheet.box(next(e for e in editor.figure.elements() if e.kind == kind)).center().toPoint()
+    QTest.mouseClick(sheet, Qt.LeftButton, pos = at('note'))
+    assert editor.selection.kind == 'note' and editor.form.rowCount() == 6
+    start = at('note')
+    QTest.mousePress(sheet, Qt.LeftButton, pos = start)
+    for k in range(1, 6):
+        QTest.mouseMove(sheet, start + QPoint(8 * k, 4 * k))
+    QTest.mouseRelease(sheet, Qt.LeftButton, pos = start + QPoint(40, 20))
+    assert editor.at == 1 and editor.figure._calls[1][3]['pin'] and editor.selection.kind == 'note'
+    QTest.mouseDClick(sheet, Qt.LeftButton, pos = at('xname'))
+    sheet.typing.setText('Time')
+    QTest.keyClick(sheet.typing, Qt.Key_Return)
+    assert editor.figure.axes[0].xlabel == 'Time' and editor.at == 2
+    editor.step(-1)
+    assert editor.figure.axes[0].xlabel == 'Day'
+    editor.step(1)
+    editor.select(next(e for e in editor.figure.elements() if e.kind == 'note'))
+    QTest.keyClick(sheet, Qt.Key_Right, Qt.ShiftModifier)
+    assert editor.figure._calls[1][3]['offset'][0] == pytest.approx(editor.history[2]._calls[1][3]['offset'][0] + 10)
+    QTest.keyClick(sheet, Qt.Key_Delete)
+    assert editor.at == 4 and not any(c[1] == 'annotate' for c in editor.figure._calls)
+    editor.select(None)
+    editor.change('palette', 'poster')
+    assert editor.figure.pal.name == 'poster' and not editor.redo_action.isEnabled()
+    # The page as the files draw it arrives from its worker; the figure given stays as it was
+    sheet.pool.waitForDone()
+    QApplication.processEvents()
+    assert sheet.image.width() == round(sheet.scale()[0] * editor.figure.width * sheet.devicePixelRatioF())
+    assert fig._calls == calls
+    exec(editor.figure.to_code(), ns := {})
+    assert ns['fig'].to_png(72.0) == editor.figure.to_png(72.0)
+    editor.close()
+    # A tick label is chosen on its own, keeps the choice when it is typed over, and is highlighted by a check; the
+    # axis lines are two checks, and the axes' highlight a list typed in
+    fig, ax = vc.subplots(figsize = (4, 3))
+    ax.bar(['A', 'B', 'C'], [3.0, 5.0, 2.0])
+    editor = qt.FigureEditor(fig)
+    editor.setAttribute(Qt.WA_DontShowOnScreen)
+    editor.resize(900, 600)
+    editor.show()
+    sheet = editor.sheet
+    def field(caption):
+        form, role = editor.form, editor.form.ItemRole
+        return next(form.itemAt(i, role.FieldRole).widget() for i in range(form.rowCount())
+                    if form.itemAt(i, role.LabelRole) and form.itemAt(i, role.LabelRole).widget().text() == caption)
+    tick = next(e for e in editor.figure.elements() if e.kind == 'xtick' and e.key == 'B')
+    tick = sheet.box(tick).center().toPoint()
+    QTest.mouseClick(sheet, Qt.LeftButton, pos = tick)
+    assert editor.selection[:4] == ('xtick', 0, None, 'B')
+    QTest.mouseDClick(sheet, Qt.LeftButton, pos = tick)
+    sheet.typing.setText('Beta')
+    QTest.keyClick(sheet.typing, Qt.Key_Return)
+    assert editor.selection.key == 'Beta' and editor.selection.part == ('B', )
+    field('Highlighted').click()
+    assert editor.figure.axes[0]._focus == {'B'}
+    editor.select(next(e for e in editor.figure.elements() if e.kind == 'axes'))
+    was = editor.figure.axes[0]._spines()
+    next(b for b in field('Axis lines').findChildren(QCheckBox) if b.text() == 'left').click()
+    assert set(editor.figure.axes[0]._spines()) == set(was) ^ {'left'}
+    field('Highlight').setText('A; B')
+    field('Highlight').editingFinished.emit()
+    assert editor.figure.axes[0]._focus == {'A', 'B'}
+    exec(editor.figure.to_code(), ns := {})
+    assert ns['fig'].to_png(72.0) == editor.figure.to_png(72.0)
+    editor.close()
+
+
 def test_a_canvas_answers_the_mouse_and_its_toolbar_keeps_views(qt):
     from PySide6.QtCore import QPoint, Qt
     from PySide6.QtTest import QTest
@@ -1127,6 +1210,95 @@ def test_to_code_writes_a_script_that_draws_the_figure_again(tmp_path):
     fig, ax = vc.subplots(figsize = (4, 3))
     ax.boxplot(Glycans({'class': ['A', 'B'] * 5, 'share': np.arange(10.0)}), x = 'class', y = 'share')
     assert 'pd.DataFrame(' in again(vc.open(fig.save(tmp_path / 'sub.pdf', source = True)))
+
+
+def test_an_edit_or_a_drag_is_a_call_so_the_figure_saves_reopens_and_writes_as_code(tmp_path):
+    from viscose.figure import Element
+    def centre(e):
+        return (e.box[0] + e.box[2]) / 2, (e.box[1] + e.box[3]) / 2
+    def found(f, kind, **match):
+        return next(e for e in f.elements() if e.kind == kind and all(getattr(e, k) == v for k, v in match.items()))
+    fig, (a0, a1) = vc.subplots(1, 2, figsize = (7, 3))
+    a0.scatter([1.0, 2.0, 3.0], [1.0, 4.0, 2.0], label = 'Wild type')
+    a0.plot([1.0, 2.0, 3.0], [2.0, 3.0, 1.0], label = 'Knockout')
+    a0.annotate('peak', (2.0, 4.0), offset = (6, 0), ha = 'left')
+    a0.set(xlabel = 'Day', ylabel = 'Signal')
+    a0.legend()
+    a1.bar(['A', 'B'], [3.0, 5.0], color = 'b1')
+    fig.text(0.02, 0.02, 'Note')
+    calls = list(fig._calls)
+    # A click finds what drew the element under it, down to its call, and a click on nothing finds the page
+    note, bars = found(fig, 'note'), found(fig, 'marks', axes = 1)
+    assert fig.find(*centre(note)) == note and fig._calls[note.call][1] == 'annotate'
+    # down to what a highlight knows the mark under it by, here the bar's category
+    bar = fig.find(bars.box[2] - 3, bars.box[1] + 3)
+    assert bar[:4] == bars[:4] and bar.part == ('B', ) and fig._calls[bars.call][1] == 'bar'
+    assert fig.find(*centre(bars)).kind == 'axes'
+    assert fig.find(1.0, fig.height - 1.0).kind == 'figure'
+    assert fig.properties(note) == {'text': 'peak', 'color': 'ink', 'size': None, 'bold': None, 'shown': True}
+    assert fig.properties(bars)['color'] == 'b1'
+    # Edits change the calls of a new figure: an argument in place, a value within set(), a limit left open
+    g = fig.edit(note, text = 'Peak', color = 'b2')
+    g = g.edit(found(g, 'xname'), text = 'Time')
+    g = g.edit(found(g, 'axes', axes = 0), ylim = (0, None))
+    g = g.edit(found(g, 'marks', axes = 1), color = 'a2')
+    assert fig._calls == calls and g.axes[0].xlabel == 'Time' and g.axes[0].get_ylim()[0] == 0
+    assert ('set', {'xlabel': 'Time', 'ylabel': 'Signal'}) in [(c[1], c[3]) for c in g._calls]
+    assert g._calls[note.call][2:] == (('Peak', (2.0, 4.0)), {'offset': (6, 0), 'ha': 'left', 'color': 'b2'})
+    with pytest.raises(ValueError):
+        g.edit(note, rotation = 3)
+    # A drag pins an annotation where it is dropped, nudges a direct label, and moves the page's text
+    moved = g.drag(found(g, 'note'), 30.0, -12.0)
+    assert moved._calls[note.call][3]['pin'] and np.allclose(np.subtract(centre(found(moved, 'note')),
+                                                                         centre(found(g, 'note'))), (30, -12), atol = 1)
+    label = found(moved, 'label', key = 'Knockout')
+    nudged = moved.drag(label, 0.0, 8.0)
+    assert nudged.axes[0]._nudge == {'Knockout': (0.0, 8.0)}
+    assert np.allclose(np.subtract(centre(found(nudged, 'label', key = 'Knockout')), centre(label)), (0, 8), atol = 0.5)
+    page = nudged.drag(found(nudged, 'text'), 72.0, 0.0)
+    assert page._texts[0]['x'] == pytest.approx(0.02 + 1 / 7)
+    # What can go goes, and the page takes a size and a palette of its own
+    gone = page.edit(found(page, 'marks', axes = 1), shown = False).edit(Element('figure'), size = (6, 3),
+                                                                       palette = 'poster')
+    assert not any(c[1] == 'bar' for c in gone._calls)
+    assert (gone.width, gone.height, gone.pal.name) == (432, 216, 'poster')
+    # The figure as edited is the figure as if written that way: in code, in its file, and in another palette
+    exec(gone.to_code(), ns := {})
+    assert ns['fig'].to_png(72.0) == gone.to_png(72.0)
+    gone.save(tmp_path / 'edited.pdf')
+    again = vc.open(tmp_path / 'edited.pdf')
+    assert again.to_png(72.0) == gone.to_png(72.0)
+    assert gone.in_palette('aura').to_png(72.0) == again.edit(Element('figure'), palette = 'aura').to_png(72.0)
+    # Without a pin or a nudge, a figure draws as it did
+    assert fig.to_pdf() == fig.edit(note, text = 'peak').to_pdf()
+    # One tick label renamed, set in a shade, or left out, as set_xticks writes every tick; the axis lines; and a
+    # highlight of a bar clicked, of a category by its tick label, renamed or not, and of a heatmap's row
+    tick = found(fig, 'xtick', key = 'A')
+    assert fig.properties(tick) == {'text': 'A', 'color': None, 'highlit': False, 'size': None, 'rotation': 0.0,
+                                    'shown': True}
+    t = fig.edit(tick, text = 'Wild')
+    t = t.edit(found(t, 'xtick', key = 'B'), color = 'a0')
+    assert [e.key for e in t.elements() if e.kind == 'xtick' and e.axes == 1] == ['Wild', 'B']
+    assert t.axes[1]._xemph == {'B': 'a0'}
+    assert found(t, 'xtick', key = 'Wild').part == ('A', )
+    t = t.edit(found(t, 'xtick', key = 'Wild'), highlit = True).edit(Element('axes', 1), spines = (False, True))
+    assert t.axes[1]._focus == {'A'} and t.axes[1]._spines() == ('bottom', )
+    t = t.edit(t.find(bar.box[2] - 3, bar.box[1] + 3), highlit = True)
+    assert t.properties(Element('axes', 1))['highlight'] == ['A', 'B']
+    t = t.edit(found(t, 'xtick', key = 'B'), shown = False)
+    assert [e.key for e in t.elements() if e.kind == 'xtick' and e.axes == 1] == ['Wild']
+    assert not t.edit(Element('axes', 1), highlight = None).axes[1]._focus
+    cm = vc.clustermap(np.arange(24.0).reshape(6, 4) % 5, xticklabels = list('abcd'), yticklabels = list('uvwxyz'),
+                       figsize = (4, 4))[0]
+    row = [e for e in cm.elements() if e.kind == 'ytick'][0]
+    h = cm.edit(row, text = 'Renamed')
+    h = h.edit(found(h, 'ytick', key = 'Renamed'), highlit = True)
+    assert h.axes[0]._focus == {row.key} and found(h, 'ytick', key = 'Renamed').part == (row.key, )
+    for edited in (t, h):
+        exec(edited.to_code(), ns := {})
+        assert ns['fig'].to_png(72.0) == edited.to_png(72.0)
+        edited.save(tmp_path / 'ticks.pdf')
+        assert vc.open(tmp_path / 'ticks.pdf').to_png(72.0) == edited.to_png(72.0)
 
 
 def test_large_arrays_follow_the_json_exactly_and_a_large_source_stays_out(tmp_path, monkeypatch):

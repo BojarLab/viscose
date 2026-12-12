@@ -35,6 +35,9 @@ LEGEND_RIGHT_SHARE = 0.4
 # A group of points is named at its middle only where this share of its points lies nearer its own middle than any other
 # group's, as the middle of groups that mingle names no place of theirs
 DIRECT_OWN = 0.7
+# A label pinned where someone put it, as in a figure editor, is joined to its point by a hairline once it stands this
+# many points from it
+PIN_LEADER = 9.0
 # Axis names shrink to fit their cell down to this size, and past it the page grows
 LABEL_MIN = 6.5
 # Tick labels of words on a page that cannot grow shrink down to this size, about the smallest type a journal prints,
@@ -464,7 +467,8 @@ class Axes:
     def __init__(self, figure, pal):
         self.figure, self.pal = figure, pal
         self.artists, self.legend_items, self._legend_opts = [], [], None
-        self._legend_size = None
+        # How far labels that name series directly were moved by hand, by label, in points
+        self._legend_size, self._nudge = None, {}
         # The plot's height that notes above the plot took their room from, None until a layout has placed the axes
         self._note_h = None
         # The artists each legend entry names, by its index, for naming them directly; where the legend's entries go
@@ -1282,7 +1286,7 @@ class Axes:
 
     def annotate(self, s, xy, offset = (0.0, 0.0), size = None, color = 'ink', bold = None, ha = 'left', va = 'center',
                  rotation = 0.0, halo = None, z = 20, svg_label = False, clip = True, spread = False,
-                 linespacing = 1.25, glyph = None, y_fraction = False, vertical = False):
+                 linespacing = 1.25, glyph = None, y_fraction = False, vertical = False, pin = False):
         """Text next to a data point, offset in points, with a halo of the page's color that keeps it readable over the
         marks. With svg_label = True, SVG output writes it the way matplotlib writes text, so that glycowork's
         annotate_figure can replace it with a glycan drawing. As in matplotlib, it shows only while its point is within
@@ -1295,7 +1299,9 @@ class Axes:
         page's color, or white as a sticker on a dark page. `y_fraction` reads y as a share of the axes' height, as in
         plot and image, which keeps a label, such as a fragment's drawing over its peak, in its band through zooming;
         such a label takes no part in the limits and shows while its x is within them. vertical = True draws a glyph's
-        vertical drawing, a glycan's reducing end lowest, narrow where drawings stand side by side, as under bars."""
+        vertical drawing, a glycan's reducing end lowest, narrow where drawings stand side by side, as under bars.
+        pin = True keeps the label exactly where its offset puts it, as a figure editor leaves a label someone dragged:
+        on that side of its point whatever room there is, and joined to the point by a hairline once it stands apart."""
         if spread and y_fraction:
             raise ValueError('A label spread among the points needs its point in data, not y_fraction')
         k = self.pal.spacing
@@ -1304,7 +1310,7 @@ class Axes:
                   halo = 2.6 * k if halo is None else halo, dx = offset[0], dy = offset[1], frac = False,
                   tag = svg_label, clip = clip, spread = spread, linespacing = linespacing,
                   glyph = text.check_glyphs(glyph), grow = size is None, yfrac = bool(y_fraction),
-                  vertical = bool(vertical))
+                  vertical = bool(vertical), pin = bool(pin))
         return self
 
     def _anchor(self, a):
@@ -1404,7 +1410,7 @@ class Axes:
         return self
 
     def tick_params(self, axis = 'both', length = None, labelsize = None, pad = None, labels = None, top = None,
-                    fit = None, glyphs = None):
+                    fit = None, glyphs = None, labelrotation = None):
         """Ticks of the x axis, the y axis, or both, as in matplotlib: their `length` and the `pad` between them and
         their labels in points, the labels' size, and labels = False to leave the labels out, as beside a panel
         that shares them. top = True writes the x labels above the axes, as over a table of scores, where a positive
@@ -1413,11 +1419,14 @@ class Axes:
         can: 'glycan' as glycowork's SNFG drawings, or a name given to register_glyphs, or a function of (label,
         vertical) returning SVG; glyphs = False turns it off. A glyph's root, such as a glycan's reducing end, sits
         at its tick, its symbols as tall as the labels' type, shrinking to fit between ticks, while x labels that still
-        crowd run up the page, as text would turn. What is not given stays as it was."""
+        crowd run up the page, as text would turn. `labelrotation` turns the x labels by that many degrees, as
+        set_xticks' rotation does, keeping the ticks and labels as they are. What is not given stays as it was."""
         if axis not in ('x', 'y', 'both'):
             raise ValueError(f"tick_params takes axis = 'x', 'y', or 'both', got {axis!r}")
-        if top is not None and axis != 'x':
-            raise ValueError("Only the x labels can go on top, with axis = 'x'")
+        if top is not None and axis != 'x' or labelrotation is not None and axis == 'y':
+            raise ValueError(f"Only the x labels can {'go on top' if top is not None else 'turn'}, with axis = 'x'")
+        if labelrotation is not None:
+            self._xrot = float(labelrotation)
         for name in ('x', 'y') if axis == 'both' else (axis, ):
             given = dict(length = length, labelsize = labelsize, pad = pad, labels = labels, top = top, fit = fit,
                          glyphs = text.check_glyphs(glyphs))
@@ -1471,19 +1480,21 @@ class Axes:
         self.grid_on = on
         return self
 
-    def legend(self, loc = 'direct', glyphs = None):
+    def legend(self, loc = 'direct', glyphs = None, nudge = None):
         """Name what the plot shows. By default directly, each label in its series' color beside what it names: at a
         line's or a band's right end, moving apart as little as it takes, with a hairline to each one that moved; at
         the middle of a group of points, wherever the groups hold together, on the free spot nearest it; over a
         histogram's highest bar; at the right of stacked bars; and along reference lines. Whatever has no such place
         goes into a legend below the axes. A place, below or right of the axes, or inside at upper left, upper right,
         lower left, or lower right, puts everything into one legend there. `glyphs` draws the entries' names as glyphs
-        where it can, such as 'glycan' (see tick_params), in a legend."""
+        where it can, such as 'glycan' (see tick_params), in a legend. `nudge` moves labels that name series directly
+        from where they are placed, as {label: (right, up)} in points, as a figure editor does with one dragged."""
         # Any other name would quietly land at the lower left
         if loc not in LEGEND_SPOTS:
             raise ValueError(f"A legend's place has to be one of {', '.join(LEGEND_SPOTS)}, got {loc!r}")
         self._legend_opts, self._legend_glyphs = loc, text.check_glyphs(glyphs)
-        self._legend_fallback = 'below'
+        self._legend_fallback, self._nudge = 'below', {str(k): (float(v[0]), float(v[1])) for k, v in (nudge or
+                                                                                                      {}).items()}
         return self
 
     def highlight(self, keys):
@@ -2176,7 +2187,11 @@ class Axes:
         ticks, labels = self._full[axis]
         if len(labels) != len(ticks):
             return len(ticks) * size * 1.05
-        pos = np.asarray(self._tx(ticks) if axis == 'x' else self._ty(ticks), dtype = float)
+        # Ticks as shares of the axis, from its own scale rather than the page the last layout left, so that a page
+        # grown for them comes out the same however often it is laid out
+        forward, lim = (self._xwarp[0], self.xlim) if axis == 'x' else (self._ywarp[0], self.ylim)
+        lo, hi = forward(np.float64(lim[0])), forward(np.float64(lim[1]))
+        pos = (forward(np.asarray(ticks, dtype = float)) - lo) / (hi - lo)
         reach = []
         for s in labels:
             g = self._tick_glyph(axis, s)
@@ -2190,8 +2205,8 @@ class Axes:
         # Staggered labels meet the next but one in their column, twice as far off
         order, step = np.argsort(pos, kind = 'stable'), self._gcols if axis == 'y' else 1
         need = max((reach[a][1] + reach[b][0] for a, b in zip(order[:-step], order[step:])), default = 1.2 * size)
-        closest, length = _gap(pos) * step, self.rect[2 if axis == 'x' else 3]
-        return (need + 0.35 * size) * (length / closest if math.isfinite(closest) else 1.0)
+        closest = _gap(pos) * step
+        return (need + 0.35 * size) / (closest if math.isfinite(closest) else 1.0)
 
     def _glyph_room(self, axis):
         """How far an axis's tick labels may reach across from their pad on a page that cannot grow for them: from axes
@@ -2632,7 +2647,7 @@ class Axes:
             # The label's own side if it fits, else the other side if that fits, else whichever side overflows less. A
             # glycan drawing always grows rightward from its label's anchor, so such a label stays and the page grows,
             # as does text placed with `text`, where its caller put it.
-            if a['tag'] or a.get('placed') or (over_right if natural_right else over_left) <= 0:
+            if a['tag'] or a.get('placed') or a.get('pin') or (over_right if natural_right else over_left) <= 0:
                 use_right = natural_right
             elif (over_left if natural_right else over_right) <= 0:
                 use_right = not natural_right
@@ -2989,7 +3004,8 @@ class Axes:
                     if (k not in ('hline', 'vline', 'vspan', 'hspan', 'image', 'contour', 'aline', 'rect', 'bracket')
                             and not (done == 'context' and k in FOCUS_KINDS) and not op.get('grain')):
                         op['mark'] = True
-                marks.tag(c, n, artist = names.get(id(a)), **({'series': series[id(a)]} if id(a) in series else {}))
+                marks.tag(c, n, artist = names.get(id(a)), call = a.get('call'),
+                          **({'series': series[id(a)]} if id(a) in series else {}))
         c.passing = None
         c.restoreState()
 
@@ -3690,6 +3706,7 @@ class Axes:
                 # Its root at the tick once it runs up the page, else centered on it, and its edge facing the axis
                 text.draw_glyph(c, g, x if self.xrot else x - (left + right) / 2,
                                 rise - bottom if above else y0 - pad - top, pts, sticker)
+                marks.tag(c, n, name = 'x label ' + s)
             else:
                 rgb, bold = ((pal.color(self._xemph[s]), True) if s in self._xemph else
                              (ink if heat and self.xrot else tick_rgb, pal.tick_bold))
@@ -3734,6 +3751,7 @@ class Axes:
                 pts = ytext * text.GLYPH_SYMBOL * self._gscale['y']
                 # Its edge facing the axes, and its root level with the tick
                 text.draw_glyph(c, g, start - left if self._yright else start - right, y, pts, sticker)
+                marks.tag(c, n, name = 'y label ' + s)
             else:
                 rgb, bold = ((pal.color(self._yemph[s]), True) if s in self._yemph else
                              (ink if heat else tick_rgb, pal.tick_bold))
@@ -3867,30 +3885,49 @@ class Axes:
                 if focus and back(a):
                     fade(n)
                 # In an interactive SVG, a drawing lights up what shares its label, such as its point, and says it
-                marks.tag(c, n, hover = ((a['s'], ), (a['s'], )))
+                marks.tag(c, n, hover = ((a['s'], ), (a['s'], )), call = a.get('call'))
                 continue
             if a.get('direct') in ('cloud', 'peak'):
                 px, py = self._place_direct()[id(a)]
             ty, gap = placed.get(id(a), (py + a['dy'], 0.0))
+            # A label that names a series directly goes as far from its place as it was moved by hand
+            nx, ny = self._nudge.get(self.legend_items[a['order'] - 10 ** 9][0], (0.0, 0.0)) if a.get('direct') else (
+                0.0, 0.0)
+            ty += ny
+            k, way = pal.spacing, 1.0 if a['_ha'] == 'left' else -1.0
             # Only a spread label that had to move gets a leader
             if id(a) in placed and abs(ty - py - a['dy']) > 0.3 * gap:
-                way = 1.0 if a['_ha'] == 'left' else -1.0
-                k = pal.spacing
-                marks.polyline(c, [px + way * 2.0 * k, px + a['_dx'] - way * 1.5 * k], [py, ty], a['rgb'], 0.5 * k, 0.6,
-                               cap = 0)
+                marks.polyline(c, [px + way * 2.0 * k, px + a['_dx'] + nx - way * 1.5 * k], [py, ty], a['rgb'],
+                               0.5 * k, 0.6, cap = 0)
             g, pts, cut = self._note(a)
             if g is not None:
                 left, bottom, right, top = g.extent(pts, cut)
                 gx = px + a['_dx'] - {'left': left, 'center': (left + right) / 2, 'right': right}[a['_ha']]
                 # Its root level with the point, or its edge at it
                 gy = ty - {'top': top, 'bottom': bottom, 'baseline': bottom}.get(a['va'], 0.0)
+                if a.get('pin'):
+                    # A pinned drawing that stands apart is joined to its point toward its root, up to its box
+                    ux, uy = gx - px, gy - py
+                    enter = max(0.0, *((lo - p0) / u if u > 0 else (hi - p0) / u if u < 0 else -math.inf for u, p0, lo,
+                                       hi in ((ux, px, gx + left, gx + right), (uy, py, gy + bottom, gy + top))))
+                    reach = enter * math.hypot(ux, uy)
+                    if reach > PIN_LEADER * k:
+                        marks.polyline(c, [px + 2.0 * k * ux / math.hypot(ux, uy), px + enter * ux],
+                                       [py + 2.0 * k * uy / math.hypot(ux, uy), py + enter * uy], a['rgb'], 0.5 * k,
+                                       0.6, cap = 0)
                 text.draw_glyph(c, g, gx, gy, pts, (1.0, 1.0, 1.0) if pal.is_dark else pal.color('paper') if
                                 a['halo'] > 0 else None)
                 if focus and back(a):
                     fade(n)
                 # In an interactive SVG, a drawing lights up what shares its label, such as its point, and says it
-                marks.tag(c, n, hover = ((a['s'], ), (a['s'], )))
+                marks.tag(c, n, hover = ((a['s'], ), (a['s'], )), call = a.get('call'))
                 continue
+            ex, ey = px + a['_dx'] + nx - way * 1.5 * k, ty
+            if a.get('pin') and math.hypot(ex - px, ey - py) > PIN_LEADER * k:
+                # A pinned label that stands apart is joined to its point, up to its near side
+                far = math.hypot(ex - px, ey - py)
+                marks.polyline(c, [px + 2.0 * k * (ex - px) / far, ex], [py + 2.0 * k * (ey - py) / far, ey], a['rgb'],
+                               0.5 * k, 0.6, cap = 0)
             # A label that names a series takes its color, receded with it, and one on a receded point recedes too, as
             # dark or light as text must be to read
             rgb, receding = a['rgb'], focus and back(a)
@@ -3904,7 +3941,7 @@ class Axes:
                     if op.get('stroke_rgb') is not None:
                         op['stroke_rgb'] = pal.recede(op['stroke_rgb'])
             n = len(c.ops)
-            text.draw(c, px + a['_dx'], ty, a['s'], a['size'] or size, rgb, bold, ha = a['_ha'],
+            text.draw(c, px + a['_dx'] + nx, ty, a['s'], a['size'] or size, rgb, bold, ha = a['_ha'],
                       va = a['va'], rotation = a['rotation'], halo = a['halo'], halo_color = pal.color('paper'),
                       linespacing = a['linespacing'], tracking = a.get('tracking', 0.0))
             # SNFG symbols in it keep their colors, so they recede as a glyph's do, all alike
@@ -3917,6 +3954,7 @@ class Axes:
             elif not a['frac'] and not a.get('placed'):
                 # An annotation lights up what shares its text, such as its point, and says nothing it does not show
                 marks.tag(c, n, hover = ((a['s'], ), ()))
+            marks.tag(c, n, call = a.get('call'))
             if a['tag']:
                 for op in c.ops[n:]:
                     op['label'] = (a['order'], id(self), a['s'])
@@ -3942,8 +3980,10 @@ class Axes:
         if self._cbar['loc'] == 'fill':
             bh = min(9.0 * k, h * 0.3)
             bw, by = w * 0.8, y0 + h * 0.34
+            n = len(c.ops)
             marks.polygon(c, [x0, x0 + bw, x0 + bw, x0], [by, by, by + bh, by + bh], None, 1.0,
                           ((x0, by, x0 + bw, by), stops))
+            marks.tag(c, n, name = 'color bar')
             # Every n-th tick, keeping zero where it shows, where labels side by side would run together
             for n in range(1, max(len(ticks), 1) + 1):
                 first = next((i % n for i, t in enumerate(ticks) if t == 0), 0)
@@ -3954,10 +3994,14 @@ class Axes:
                 if all(at[i + 1] - at[i] >= half[i] + half[i + 1] + 3.0 * k for i in range(len(kept) - 1)):
                     break
             for tx, s in zip(at, labels):
+                n = len(c.ops)
                 text.draw(c, tx, by - 3.0 * k, s, 7.4 * k, ink, ha = 'center', va = 'top', tabular = True)
+                marks.tag(c, n, name = 'color bar ' + s)
             if label:
+                n = len(c.ops)
                 text.draw(c, x0, by + bh + 4.0 * k, text.spaced(pal, label), (7.8 if pal.caps else 8.6) * k, ink,
                           ha = 'left')
+                marks.tag(c, n, name = 'color bar name')
             return
         right += self._legend_grid()[1][0] + 18.0 * k if self._legend_keep and self._legend_loc == 'right' else 0.0
         bx = x0 + w + right + 12.0 * k
@@ -3979,9 +4023,11 @@ class Axes:
             marks.tag(c, n, name = 'color bar ' + s)
             widest = max(widest, text.width(s, 8.4 * k, tabular = True))
         if label:
+            n = len(c.ops)
             text.draw(c, bx + bar + 5.0 * k + widest + pal.label_size * 1.3, by + bh / 2,
                       text.spaced(pal, label), pal.label_size, pal.color(pal.label_color or pal.ink), pal.label_bold,
                       ha = 'center', va = 'baseline', rotation = 90.0)
+            marks.tag(c, n, name = 'color bar name')
 
     def _draw_legend(self, c, right):
         pal = self.pal
