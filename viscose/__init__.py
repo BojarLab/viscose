@@ -4,6 +4,8 @@ from .figure import (Figure, Medium, clustermap, compose, linkage, media, regist
                      subplots)
 # vc.open, which stays out of __all__, so that `from viscose import *` never hides Python's own open
 from .figure import open
+# pandas' plotting backend, which pandas finds here by the entry point pandas_plotting_backends, out of __all__ too
+from .figure import boxplot_frame, boxplot_frame_groupby, hist_frame, hist_series, plot
 from .axes import Axes
 from .palettes import (Palette, Press, dark_mode, default_palette, palette, palettes, register_palette, set_palette,
                        get_palette)

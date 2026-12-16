@@ -30,6 +30,10 @@ dev = ["pytest", "scipy", "pandas"]
 qt = ["PySide6>=6.7"]
 widget = ["anywidget>=0.9"]
 
+# pd.options.plotting.backend = 'viscose' draws pandas' plots with viscose
+[project.entry-points.pandas_plotting_backends]
+viscose = "viscose"
+
 [project.urls]
 "Homepage" = "https://github.com/BojarLab/viscose"
 "Bug Tracker" = "https://github.com/BojarLab/viscose/issues"

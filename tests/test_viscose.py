@@ -5892,3 +5892,104 @@ def test_edge_data_draws_without_warnings_and_glyphs_keep_to_their_panel():
             g, _, cut = ax._note(a)
             gx, gy, _, pts = ax._place_glyphs()[id(a)]
             assert gx + g.extent(pts, cut)[2] <= x0 + w + 1.0
+
+
+def test_dates_tick_at_calendar_steps_with_their_context_and_come_back_from_every_file(tmp_path):
+    import datetime
+    from viscose.axes import _date, _days, date_labels, date_ticks
+    pd = pytest.importorskip('pandas')
+    day = lambda s: float(_days(np.array([s], dtype = 'datetime64[s]'))[0])
+    # Years at round steps, months from January with the year where it changes, hours from midnight with the day
+    assert date_labels(date_ticks(day('2001-03-01'), day('2025-06-01'))) == [
+        '2005', '2010', '2015', '2020', '2025']
+    assert date_labels(date_ticks(day('2023-06-10'), day('2025-02-01'))) == [
+        'Jul\n2023', 'Oct', 'Jan\n2024', 'Apr', 'Jul', 'Oct', 'Jan\n2025']
+    hours = date_labels(date_ticks(day('2023-11-29T03:00'), day('2023-12-01T20:00')))
+    assert hours[0] == '12:00\nNov 29, 2023' and '00:00\nDec 1, 2023' in hours
+    assert {_date(v).day for v in date_ticks(day('2024-01-01'), day('2024-04-01'), 8)} == {1, 15}
+    # Every kind of date reads as days since 1970, a time zone by its wall clock, and NaT as missing
+    zoned = pd.Series(pd.to_datetime(['2024-03-01 06:00', None]).tz_localize('Europe/Stockholm'))
+    assert _days(zoned)[0] == day('2024-03-01T06:00') and np.isnan(_days(zoned)[1])
+    assert _days([datetime.date(2024, 3, 1)])[0] == day('2024-03-01') and _days([1.0, 2.0]) is None
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        fig, ax = vc.subplots(figsize = (5, 3))
+        t = pd.date_range('2025-11-02 08:00', periods = 40, freq = '6h', tz = 'Europe/Stockholm')
+        ax.plot(t, np.sin(np.arange(40) / 5), label = 'signal')
+        ax.axvline(pd.Timestamp('2025-11-08'), label = 'treatment')
+        ax.annotate('peak', (datetime.datetime(2025, 11, 4, 12), 1.0))
+        ax.axvspan(np.datetime64('2025-11-10'), datetime.date(2025, 11, 11))
+        fig.layout()
+        assert ax.xlabels[0] == 'Nov 3\n2025' and 'x = Nov 8, 2025' in fig.alt_text
+        png = fig.to_png(60)
+        for ext in ('png', 'pdf', 'svg'):
+            fig.save(tmp_path / f'dated.{ext}')
+            assert vc.open(tmp_path / f'dated.{ext}').to_png(60) == png
+        space = {}
+        exec(fig.to_code(), space)
+        assert space['fig'].to_png(60) == png
+        # Limits set or edited as dates, and ticks set by hand as dates with a format
+        e = next(e for e in fig.elements() if e.kind == 'axes')
+        edited = fig.edit(e, xlim = (np.datetime64('2025-11-04'), np.datetime64('2025-11-09')))
+        edited.layout()
+        assert edited.axes[0].xlabels[0].startswith('Nov 4') and edited.axes[0].get_xlim()[0] == day('2025-11-04')
+        exec(edited.to_code(), space)
+        assert space['fig'].to_png(60) == edited.to_png(60)
+        fig, ax = vc.subplots()
+        ax.plot(np.array(['2024-01-01', '2024-07-01'], dtype = 'datetime64[D]'), [1, 2])
+        ax.set_xticks([datetime.date(2024, 2, 1), datetime.date(2024, 6, 1)], fmt = '{:%b %Y}')
+        fig.layout()
+        assert ax.xlabels == ['Feb 2024', 'Jun 2024']
+
+
+def test_pandas_draws_every_kind_through_viscose_as_its_plotting_backend():
+    pd = pytest.importorskip('pandas')
+    from pandas.plotting._core import _get_plot_backend
+    assert _get_plot_backend('viscose') is vc
+    rng = np.random.default_rng(0)
+    t = pd.date_range('2024-01-01', periods = 30, freq = 'W', name = 'week')
+    df = pd.DataFrame({'tumor': rng.normal(5, 1, 30), 'control': rng.normal(3, 1, 30)}, index = t)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        # A line over dates takes its axis name from the index and names its series directly
+        ax = df.plot(backend = 'viscose', title = 'Weekly', ylabel = 'abundance')
+        ax.figure.layout()
+        assert ax.xlabel == 'week' and ax.ylabel == 'abundance' and ax.xlabels[0].endswith('2024')
+        assert sorted(a['s'] for a in ax.artists if a.get('direct')) == ['control', 'tumor']
+        # Every kind draws and saves, density named at the curves' peaks
+        for kind in ('line', 'bar', 'barh', 'area', 'hist', 'box', 'kde', 'density'):
+            ax = df.iloc[:6].plot(kind = kind, backend = 'viscose')
+            ax.figure.to_png(30)
+        assert {a['direct'] for a in ax.artists if a.get('direct')} == {'peak'}
+        ax = df.iloc[:4].plot.bar(stacked = True, backend = 'viscose')
+        ax.figure.layout()
+        assert ax.xlabels[0] == 'Jan 7, 2024'
+        s = pd.Series([3, 5, 2, 8], index = pd.PeriodIndex(['2024Q1', '2024Q2', '2024Q3', '2024Q4'], freq = 'Q'))
+        ax = s.plot.bar(backend = 'viscose')
+        ax.figure.layout()
+        assert ax.xlabels == ['Jan 2024', 'Apr 2024', 'Jul 2024', 'Oct 2024']
+        # Scatter with a column of groups as hue, of numbers as a color scale, sizes, and the index as names
+        long = df.reset_index().assign(group = ['a', 'b'] * 15)
+        ax = long.plot.scatter(x = 'tumor', y = 'control', c = 'group', backend = 'viscose')
+        assert sum(len(a['x']) for a in ax.artists if a['kind'] == 'points') == 30
+        ax = long.plot.scatter(x = 'week', y = 'tumor', c = 'control', s = 20, backend = 'viscose')
+        assert ax._dates['x'] and len(ax.figure.axes) == 1
+        ax.figure.to_png(30)
+        # Subplots, a histogram per column, boxes grouped, and grouped frames, as pandas shapes their axes
+        axes = df.plot(subplots = True, layout = (1, 2), backend = 'viscose')
+        assert axes.shape == (1, 2) and [a.ylabel for a in axes.ravel()] == ['tumor', 'control']
+        assert df.plot(subplots = True, backend = 'viscose').shape == (2, )
+        pd.options.plotting.backend = 'viscose'
+        try:
+            assert df.hist().shape == (1, 2) and df['tumor'].hist().xlabel == 'tumor'
+            axes = long.boxplot(column = ['tumor', 'control'], by = 'group')
+            assert len(axes) == 2 and axes[0].title_text == 'tumor'
+            assert long.plot.box(by = 'group').shape == (2, )
+            grouped = long.groupby('group').boxplot()
+            assert list(grouped.index) == ['a', 'b']
+            with pytest.raises(ValueError, match = 'pie'):
+                df.plot.pie(y = 'tumor')
+            with pytest.raises(TypeError, match = 'cmap'):
+                df.plot(cmap = 'viridis')
+        finally:
+            pd.options.plotting.backend = 'matplotlib'

@@ -154,6 +154,28 @@ fig, heat = vc.clustermap(df, palette = 'aura', title = 'Glycan abundance by tis
 
 <p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/clustermap.png" alt="A clustermap of glycan abundance across tissues in Aura" width="80%"></p>
 
+### Straight from pandas
+
+viscose is a plotting backend for pandas. One line, and every `df.plot`, `df.hist`, and `df.boxplot` in your code draws
+in viscose, with its palettes, direct labels, and everything below:
+
+```python
+pd.options.plotting.backend = 'viscose'
+df.plot(title = 'Commits per week')         # a line per column, each named at its end
+df.plot.bar(stacked = True, palette = 'poster')
+df.plot.scatter(x = 'tumor', y = 'control', c = 'group')
+```
+
+Lines, areas, bars, histograms, boxes, densities, and scatters take pandas' own arguments. The table brings its
+meaning: the index name and columns name the axes and series, and the index names every point and bar, so they say
+who they are under the mouse and `highlight` finds them. A plot answers with viscose's axes, so `ax.figure.save` writes
+any format, `ax.figure.to_code()` the script, and in Jupyter the figure shows at the cell's end.
+
+Dates are at home on any axis: datetime64, pandas timestamps with or without a time zone, and Python dates. Ticks fall
+on the calendar's own steps (years, quarters, months, the 1st and 15th, days, hours from midnight), each labeled by
+its finest unit, with the year or the day below where it changes, so an axis reads `Jul 2023 · Oct · Jan 2024`. Limits,
+lines, spans, and annotations take dates too, and every file brings them back.
+
 ## Every point, every reader, every press
 
 Where points pile up past telling them apart, viscose maps their density instead: smooth bands in their color's own

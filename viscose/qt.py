@@ -19,7 +19,7 @@ try:
 except ImportError as error:
     raise ImportError('viscose.qt needs PySide6, which comes with: pip install "viscose[qt]"') from error
 from . import text
-from .axes import LEGEND_SPOTS
+from .axes import LEGEND_SPOTS, _date
 from .figure import Element, Figure, _asked, compose, media, open as open_figure
 from .palettes import _darks, palettes
 
@@ -182,6 +182,14 @@ def paint_page(figure, dpi, layout = True):
                 painter.strokePath(path, pen)
     painter.end()
     return image
+
+
+def _limit_text(v, dated):
+    """An axis limit as a field shows it: a number, or on an axis of dates its date, with its time where it has one."""
+    if not dated:
+        return '%g' % v
+    d = _date(v)
+    return d.strftime('%Y-%m-%d %H:%M:%S' if d.second else '%Y-%m-%d %H:%M' if d.hour or d.minute else '%Y-%m-%d')
 
 
 class ChartEvent(NamedTuple):
@@ -1015,9 +1023,10 @@ class FigureEditor(QWidget):
                 row = QHBoxLayout(field)
                 row.setContentsMargins(0, 0, 0, 0)
                 ends = []
+                dated = ax._dated(prop[0])
                 for end, now in zip(value or (None, None), (ax.get_xlim() if prop == 'xlim' else ax.get_ylim())):
-                    edge = QLineEdit('' if end is None else '%g' % end)
-                    edge.setPlaceholderText('%g' % now)
+                    edge = QLineEdit('' if end is None else _limit_text(end, dated))
+                    edge.setPlaceholderText(_limit_text(now, dated))
                     row.addWidget(edge)
                     ends.append(edge)
                 for edge in ends:
@@ -1045,11 +1054,19 @@ class FigureEditor(QWidget):
             self.change('color', color.name())
 
     def limits(self, prop, ends):
-        try:
-            value = tuple(float(edge.text()) if edge.text().strip() else None for edge in ends)
-        except ValueError:
-            self.status.setText('Limits are numbers, or empty for automatic')
-            return
+        value = []
+        for edge in ends:
+            said = edge.text().strip()
+            try:
+                value.append(float(said) if said else None)
+            except ValueError:
+                # On an axis of dates, a date, such as 2024-03-01 or 2024-03-01 06:30
+                try:
+                    value.append(np.datetime64(said.replace(' ', 'T')))
+                except ValueError:
+                    self.status.setText('Limits are numbers or dates, or empty for automatic')
+                    return
+        value = tuple(value)
         self.change(prop, None if value == (None, None) else value)
 
     def save_as(self):
