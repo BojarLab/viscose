@@ -1480,7 +1480,8 @@ def test_to_code_writes_a_script_that_draws_the_figure_again(tmp_path):
         reopened = vc.open(fig.save(tmp_path / 'arrays.svg'))
     assert reopened.to_png(72.0) == fig.to_png(72.0)
     again(reopened)
-    assert _pandas_array(pd.array(['a', None], dtype = 'string')).tolist() == ['a', None]
+    # Text missing as pandas' NA stays NA, which reads as <NA> in a legend, as it did before saving
+    assert _pandas_array(pd.array(['a', None], dtype = 'string')).tolist() == ['a', pd.NA]
     assert np.isnan(_pandas_array(pd.array([1, None], dtype = 'Int64'))[1])
     assert _pandas_array(pd.array([True, False], dtype = 'boolean')).dtype == bool and _pandas_array([1]) is None
 
@@ -5940,6 +5941,44 @@ def test_dates_tick_at_calendar_steps_with_their_context_and_come_back_from_ever
         ax.set_xticks([datetime.date(2024, 2, 1), datetime.date(2024, 6, 1)], fmt = '{:%b %Y}')
         fig.layout()
         assert ax.xlabels == ['Feb 2024', 'Jun 2024']
+        # An end date whose label, wide with its date, would run off the page or into the y labels is left out, and
+        # the next one takes the date, on a turned axis too
+        t = np.datetime64('2024-03-01T06:00') + np.arange(10) * np.timedelta64(25, 'm')
+        for turned in (False, True):
+            fig, ax = vc.subplots(figsize = (5, 3.5), palette = 'poster')
+            ax.plot(t, np.arange(10.0))
+            if turned:
+                ax.invert_xaxis()
+            fig.layout()
+            first = int(np.argmin(ax.xticks))
+            assert ax.xlabels[first].endswith('Mar 1, 2024') and len(ax.xticks) > 2
+            right = max(float(v) for v in ax._tx(ax.xticks))
+            assert right + width(ax.xlabels[int(np.argmax(ax.xticks))], ax._tick_sizes()[0]) / 2 <= fig.width
+        # Both ends left out of a single day keep two dates or more, at a finer step
+        fig, ax = vc.subplots(figsize = (5, 3.5), palette = 'poster-dark')
+        ax.bar(np.array(['2024-03-01'], dtype = 'datetime64[D]'), [3.0], label = 'bars')
+        ax.invert_xaxis()
+        ax.legend()
+        fig.layout()
+        assert len(ax.xticks) > 1 and ax._date_drop['x']
+        # Axes sharing dates tick alike, whether or not their labels show, and dates up the y axis thin as they crowd
+        fig, axs = vc.subplots(2, 1, sharex = True, figsize = (2.5, 3), palette = 'couture')
+        for a in axs:
+            a.plot(pd.date_range('2024-01-01', periods = 400), np.arange(400.0))
+        fig.layout()
+        assert axs[0].xticks == axs[1].xticks
+        fig, ax = vc.subplots(figsize = (4, 2))
+        ax.barh(np.datetime64('2024-02-28T21:00') + np.arange(12) * np.timedelta64(1, 'h'), np.arange(12.0))
+        fig.layout()
+        assert np.diff(ax._ty(ax.yticks)).min() >= ax._tick_sizes()[1] * 2.3
+        # A missing date keeps its unit in the source and in code, and text with pandas' NA keeps its dtype
+        x = np.array(['2024-01-01', 'NaT', '2024-02-01'], dtype = 'datetime64[D]')
+        fig, ax = vc.subplots()
+        ax.scatter(x, [1.0, 2, 3], hue = pd.Series(pd.array(['a', None, 'b'], dtype = 'string')))
+        ax.annotate('missing', (x[1], 2.0))
+        fig.save(tmp_path / 'nat.svg')
+        exec(fig.to_code(), space)
+        assert vc.open(tmp_path / 'nat.svg').to_png(40) == space['fig'].to_png(40) == fig.to_png(40)
 
 
 def test_pandas_draws_every_kind_through_viscose_as_its_plotting_backend():
@@ -5987,6 +6026,37 @@ def test_pandas_draws_every_kind_through_viscose_as_its_plotting_backend():
             assert long.plot.box(by = 'group').shape == (2, )
             grouped = long.groupby('group').boxplot()
             assert list(grouped.index) == ['a', 'b']
+            # pandas' own grids, returns, stacking, and names, as its matplotlib backend gives them
+            assert pd.DataFrame(rng.normal(size = (5, 5))).hist().shape == (3, 2)
+            assert long.hist(by = 'group').shape == (2, )
+            assert list(long.plot.box(by = 'group').index) == ['tumor', 'control']
+            fig, ax = vc.subplots()
+            assert long['tumor'].hist(ax = ax) is ax
+            two = pd.DataFrame({'a': [1.0, 2, 3], 'b': [-1.0, -1, -1]})
+            assert two.plot(x = 0, y = 1).xlabel == 'a'
+            lines = [a['y'] for a in two.abs().plot(stacked = True).artists if a['kind'] == 'line']
+            assert list(lines[1]) == [2.0, 3.0, 4.0]
+            bands = [a for a in two.plot.area().artists if a['kind'] == 'band']
+            assert list(bands[1]['y1']) == [-1.0, -1.0, -1.0]
+            ax = two.plot.barh(xlabel = 'XL', ylabel = 'YL')
+            assert (ax.xlabel, ax.ylabel) == ('XL', 'YL')
+            assert two.plot.scatter('a', 'b', c = np.array([1.0, 5, 3]))._scale is not None
+            # A scatter of a table by a MultiIndex takes use_index, as pandas does, and writes its code
+            nested = two.set_index(pd.MultiIndex.from_tuples([('A', 1), ('A', 2), ('B', 1)], names = ['g', 'r']))
+            fig = nested.plot.scatter('a', 'b', use_index = False).figure
+            scope = {}
+            exec(fig.to_code(), scope)
+            assert scope['fig'].to_png() == fig.to_png()
+            assert two.plot(y = 'a', label = 'A').ylabel == 'A'
+            assert {a['dash'] for a in two.plot(linestyle = 'dashed').artists if a['kind'] == 'line'} == {(4.0, 2.0)}
+            assert 'errors' in {a['kind'] for a in two.abs().plot.bar(stacked = True, yerr = 0.1).artists}
+            twins = pd.DataFrame([[1, 2], [3, 4.0]], columns = ['a', 'a'])
+            assert len([a for a in twins.plot().artists if a['kind'] == 'line']) == 2
+            for wrong in (dict(stacked = True, y = ['a', 'b'], kind = 'area', x = None), dict(style = 'r--'),
+                          dict(colormap = 'viridis'), dict(kind = 'barh', yerr = 0.1), dict(title = ['t']),
+                          dict(kind = 'hist', orientation = 'horizontal')):
+                with pytest.raises(ValueError):
+                    two.assign(b = [-1.0, 1, -1]).plot(**wrong)
             with pytest.raises(ValueError, match = 'pie'):
                 df.plot.pie(y = 'tumor')
             with pytest.raises(TypeError, match = 'cmap'):

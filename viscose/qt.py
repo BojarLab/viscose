@@ -189,7 +189,8 @@ def _limit_text(v, dated):
     if not dated:
         return '%g' % v
     d = _date(v)
-    return d.strftime('%Y-%m-%d %H:%M:%S' if d.second else '%Y-%m-%d %H:%M' if d.hour or d.minute else '%Y-%m-%d')
+    return d.strftime('%Y-%m-%d %H:%M:%S.%f' if d.microsecond else '%Y-%m-%d %H:%M:%S' if d.second else
+                      '%Y-%m-%d %H:%M' if d.hour or d.minute else '%Y-%m-%d')
 
 
 class ChartEvent(NamedTuple):
@@ -320,6 +321,10 @@ class Canvas(QWidget):
             ax = self.figure.axes[0]
             x0, y0, w, h = ax.rect
             if not (x0 <= at.x <= x0 + w and y0 <= at.y <= y0 + h):
+                # Outside the axes that a span or the toolbar drags across, a press picks as on any canvas: a tick
+                # label, a legend entry, or another panel
+                if not mode:
+                    self.pressed.emit(at)
                 return
             self.start = event.position().toPoint()
             if mode == 'pan':
@@ -1030,7 +1035,7 @@ class FigureEditor(QWidget):
                     row.addWidget(edge)
                     ends.append(edge)
                 for edge in ends:
-                    edge.editingFinished.connect(lambda p = prop, ends = ends: self.limits(p, ends))
+                    edge.editingFinished.connect(lambda p = prop, ends = ends, d = dated: self.limits(p, ends, d))
             elif prop == 'shown':
                 field = QPushButton('Remove')
                 field.clicked.connect(self.remove)
@@ -1053,19 +1058,17 @@ class FigureEditor(QWidget):
         if color.isValid():
             self.change('color', color.name())
 
-    def limits(self, prop, ends):
+    def limits(self, prop, ends, dated = False):
         value = []
         for edge in ends:
             said = edge.text().strip()
             try:
-                value.append(float(said) if said else None)
+                # On an axis of dates, a date, such as 2024, 2024-03-01, or 2024-03-01 06:30, else a number
+                value.append(None if not said else np.datetime64(said.replace(' ', 'T')) if dated else float(said))
             except ValueError:
-                # On an axis of dates, a date, such as 2024-03-01 or 2024-03-01 06:30
-                try:
-                    value.append(np.datetime64(said.replace(' ', 'T')))
-                except ValueError:
-                    self.status.setText('Limits are numbers or dates, or empty for automatic')
-                    return
+                self.status.setText('Limits are dates, or empty for automatic' if dated else
+                                    'Limits are numbers, or empty for automatic')
+                return
         value = tuple(value)
         self.change(prop, None if value == (None, None) else value)
 

@@ -637,8 +637,10 @@ class Axes:
         self._xinv, self._yinv = False, False
         self._cycle = 0
         self._cats = {'x': {}, 'y': {}}
-        # Whether an axis shows dates, which any dates plotted along it make it
+        # Whether an axis shows dates, which any dates plotted along it make it, and how many date ticks it takes and
+        # which it leaves out, as fitting their labels last chose
         self._dates = {'x': False, 'y': False}
+        self._date_n, self._date_drop = {'x': 6, 'y': 6}, {'x': set(), 'y': set()}
         # Where a box, strip, or violin of hue sits, by (category, hue level), for brackets
         self._dodged = {}
         self._hidden = set()
@@ -1951,6 +1953,7 @@ class Axes:
         # What fitting the labels turned or moved last time starts over, as limits or a size may have changed
         self.xrot = self._xrot
         self._gscale, self._gcols, self._tick_shrink = {'x': 1.0, 'y': 1.0}, 1, 1.0
+        self._date_n, self._date_drop = {'x': 6, 'y': 6}, {'x': set(), 'y': set()}
         self.title_text = self._title_raw
         for a in self.artists:
             if a['kind'] == 'text':
@@ -2059,8 +2062,9 @@ class Axes:
             j > i and items[j][2] != 'header' and not any(i < h < j for h in heads) for j in keep)]
         self._legend_loc = self._legend_fallback if self._legend_keep else None
 
-    def _ticks(self, axis, n = 6):
-        """An axis's ticks and their labels, for its limits as they stand, about `n` of them on an axis of dates."""
+    def _ticks(self, axis):
+        """An axis's ticks and their labels, for its limits as they stand; on an axis of dates as many and without
+        those that fitting their labels chose (_date_n, _date_drop)."""
         ticks, labels, form = ((self._xticks, self._xtl, self._xfmt) if axis == 'x' else
                                (self._yticks, self._ytl, self._yfmt))
         cats, dated = self._cats[axis], self._dated(axis)
@@ -2070,7 +2074,10 @@ class Axes:
             shown = [(v, k) for k, v in cats.items() if lo - 1e-9 * (hi - lo) <= v <= hi + 1e-9 * (hi - lo)]
             ticks, labels = [v for v, _ in shown], [k for _, k in shown]
         elif ticks is None and dated:
-            ticks = date_ticks(lo, hi, n)
+            # Ends left out keep at least two dates, from a finer step where the coarser one would leave fewer
+            kept = lambda n: [t for t in date_ticks(lo, hi, n) if t not in self._date_drop[axis]]
+            n = self._date_n[axis]
+            ticks = next((kept(k) for k in range(n, n + 6) if len(kept(k)) > 1), kept(n))
         elif ticks is None and (self._xscale if axis == 'x' else self._yscale) == 'log':
             powers = range(int(math.floor(math.log10(lo))), int(math.ceil(math.log10(hi))) + 1)
             ticks = [10.0 ** e for e in powers if lo <= 10.0 ** e <= hi]
@@ -2536,6 +2543,13 @@ class Axes:
                        + sx * 0.4)
         return max(tall, sx * (1.0 + 1.25 * max(map(_extra_lines, labels), default = 0)))
 
+    def _date_step(self, axis, n, drop = ()):
+        """Date ticks along an axis, about n of them and without those in `drop`, on every axes sharing it, so that
+        their ticks and grid stay one whether or not their labels show."""
+        for ax in self._share[axis]:
+            ax._date_n[axis], ax._date_drop[axis] = n, ax._date_drop[axis] | set(drop)
+            ax._ticks(axis)
+
     def _ridge_width(self):
         """Room the ridges' names take left of the axes, or nothing without any."""
         pal = self.pal
@@ -2744,15 +2758,51 @@ class Axes:
         if len(self.xticks) > 1 and self.xlabels and self._tick_opts['x'].get('fit', True) and not glyphs['x']:
             gap = _gap(self._tx(self.xticks))
             widest = max(text.width(s, sx, pal.tick_bold, tabular = self._numbers['x']) for s in self.xlabels)
-            # Dates that crowd take a coarser step, as turned they would read badly with their second lines
+            # Dates that crowd take a coarser step, as turned they would read badly with their second lines; only the
+            # first date and those where the year or the day changes carry one, so each pair of neighbors is measured
+            dates = self._dated('x') and self._xticks is None and not self._xrot
+            def crowded():
+                px = [float(v) for v in self._tx(self.xticks)]
+                half = [text.width(s, sx, pal.tick_bold) / 2 for s in self.xlabels]
+                order = sorted(range(len(px)), key = px.__getitem__)
+                return any(half[a] + half[b] + 6.0 * pal.spacing > px[b] - px[a] for a, b in zip(order, order[1:]))
             n = len(self.xticks)
-            while (self._dated('x') and self._xticks is None and not self._xrot and n > 2 and
-                   widest + 6.0 * pal.spacing > gap):
+            while dates and n > 2 and crowded():
                 n -= 1
-                self._ticks('x', n)
-                gap = _gap(self._tx(self.xticks)) if len(self.xticks) > 1 else math.inf
-                widest = max((text.width(s, sx, pal.tick_bold) for s in self.xlabels), default = 0.0)
+                self._date_step('x', n)
                 changed = True
+            if dates:
+                gap = _gap(self._tx(self.xticks)) if len(self.xticks) > 1 else math.inf
+                widest = 0.0 if len(self.xticks) < 2 or not crowded() else max(
+                    text.width(s, sx, pal.tick_bold) for s in self.xlabels)
+            # A date at an end of the axis whose label, wide with its second line, would run off the page or into the
+            # y tick labels at the plot's corner is left out, where limits set by hand or a turned axis put one there
+            _, _, xpad = self._tick_room('x')
+            _, _, ypad = self._tick_room('y')
+            x0, y0 = self.rect[:2]
+            corner = (bool(self.ylabels) and not self._tick_opts['x'].get('top', False) and
+                      min(self._ty(self.yticks), default = math.inf) < y0 - xpad + 0.6 * sy)
+            while dates and len(self.xticks) > 2:
+                px = [float(v) for v in self._tx(self.xticks)]
+                half = [text.width(s, sx, pal.tick_bold) / 2 for s in self.xlabels]
+                i, j = int(np.argmin(px)), int(np.argmax(px))
+                edge = (x0 - ypad if corner and not self._yright else 3.0 * pal.spacing,
+                        x0 + self.rect[2] + ypad if corner and self._yright else
+                        self.figure.width - 3.0 * pal.spacing)
+                out = i if px[i] - half[i] < edge[0] - 0.5 else j if px[j] + half[j] > edge[1] + 0.5 else None
+                if out is None:
+                    break
+                self._date_step('x', self._date_n['x'], [self.xticks[out]])
+                changed = True
+            # Two dates left that still run off the page take room on it, as annotations do, where it can grow
+            if dates and self.xticks and not self.figure._held:
+                ends = [(float(v) - w / 2, float(v) + w / 2) for v, w in zip(
+                    self._tx(self.xticks), (text.width(s, sx, pal.tick_bold) for s in self.xlabels))]
+                for side, past in enumerate((3.0 * pal.spacing - min(u for u, _ in ends),
+                                             max(v for _, v in ends) - self.figure.width + 3.0 * pal.spacing)):
+                    if past > 0.5:
+                        self._over[side] += past
+                        changed = True
             if not self.xrot and widest + 6.0 * pal.spacing > gap:
                 self.xrot = 90.0
                 changed = True
@@ -2784,6 +2834,13 @@ class Axes:
                 changed = True
         if (len(self.yticks) > 1 and self.ylabels and not self.show_all[1] and self._tick_opts['y'].get('fit', True)
                 and not glyphs['y']):
+            # Dates that crowd take a coarser step, their labels as tall as their lines
+            n, tall = len(self.yticks), lambda: sy * (1.05 + 1.25 * max(map(_extra_lines, self.ylabels), default = 0))
+            while (self._dated('y') and self._yticks is None and n > 2 and len(self.yticks) > 1 and
+                   _gap(self._ty(self.yticks)) < tall()):
+                n -= 1
+                self._date_step('y', n)
+                changed = True
             gap = _gap(self._ty(self.yticks))
             if gap < sy * 1.05:
                 k = int(math.ceil(sy * 1.05 / gap))

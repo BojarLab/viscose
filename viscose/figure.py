@@ -731,8 +731,8 @@ def _pandas(v):
 
 def _pandas_array(v):
     """A pandas array other than a Categorical, such as the StringArray of a str column under pandas 3 or a nullable
-    integer column, as the numpy array it reads as, its missing values None (NaN among numbers); None for anything
-    else."""
+    integer column, as the numpy array it reads as, its missing values as the array's own (NaN among numbers, and
+    pandas' NA where the array holds that, which reads as <NA>); None for anything else."""
     if _pandas(v) or not any(c.__name__ == 'ExtensionArray' and c.__module__.startswith('pandas')
                              for c in type(v).__mro__):
         return None
@@ -745,7 +745,14 @@ def _pandas_array(v):
         return v.to_numpy(dtype = float, na_value = np.nan) if missing else v.to_numpy(dtype = v.dtype.numpy_dtype)
     if v.dtype.kind == 'b' and not missing:
         return v.to_numpy(dtype = bool)
-    return v.to_numpy(dtype = object, na_value = None)
+    return v.to_numpy(dtype = object, na_value = getattr(v.dtype, 'na_value', None))
+
+
+def _nullable(v):
+    """The dtype of a pandas Series whose missing values are pandas' NA, such as 'string', 'Int64', or 'boolean', by
+    name, which a Series made again from its values would not take (under pandas 3, text with NA becomes str, whose
+    missing values are NaN); None for any other."""
+    return str(v.dtype) if type(getattr(v.dtype, 'na_value', None)).__name__ == 'NAType' else None
 
 
 def _encode(v, ctx):
@@ -763,9 +770,12 @@ def _encode(v, ctx):
         return float(v) if math.isfinite(v) else {'$f': repr(float(v))}
     if isinstance(v, Axes):
         return {'$ax': ctx['axes'][id(v)]}
+    if type(v).__name__ == 'NAType':
+        return {'$na': True}
     # A date or time by its ISO text, a pandas one with its time zone's name, which its offset alone would not give
     if isinstance(v, np.datetime64):
-        return {'$time': str(np.datetime_as_string(v)), 'type': 'datetime64'}
+        # With its unit, which a missing one (NaT) would not say
+        return {'$time': str(np.datetime_as_string(v)), 'type': 'datetime64', 'unit': np.datetime_data(v.dtype)[0]}
     if isinstance(v, datetime.date):
         zone = getattr(v, 'tz', None)
         return {'$time': v.isoformat(), 'type': type(v).__name__,
@@ -794,6 +804,8 @@ def _encode(v, ctx):
         if kind == 'DataFrame':
             out = {'$frame': [[enc(c), enc(v[c].reset_index(drop = True))] for c in v.columns]}
             return out if plain(v.index) else {**out, 'index': enc(v.index)}
+        if type(v).__name__ == 'MultiIndex':
+            return {'$index': [enc(u) for u in v.tolist()], 'names': enc(list(v.names))}
         if kind in ('Index', 'RangeIndex'):
             return {'$index': enc(np.asarray(v)), 'name': enc(v.name)}
         cat = v if kind == 'Categorical' else v.cat if str(v.dtype) == 'category' else None
@@ -803,6 +815,8 @@ def _encode(v, ctx):
             out.update(categories = enc(list(cat.categories)), ordered = bool(cat.ordered))
         if kind == 'Series':
             out['name'] = enc(v.name)
+            if _nullable(v):
+                out['dtype'] = _nullable(v)
             if not plain(v.index):
                 out['index'] = enc(v.index)
         return out
@@ -858,10 +872,12 @@ def _decode(v, arrays, axes, functions):
         return arrays[v['$a']]
     if '$dt' in v:
         return np.asarray(dec(v['$dt'])).astype(np.int64).view(v['dtype'])
+    if '$na' in v:
+        return importlib.import_module('pandas').NA
     if '$time' in v:
         said, kind = v['$time'], v['type']
         if kind == 'datetime64':
-            return np.datetime64(said)
+            return np.datetime64(said, v['unit']) if 'unit' in v else np.datetime64(said)
         if kind in ('date', 'datetime'):
             return getattr(datetime, kind).fromisoformat(said)
         pd = importlib.import_module('pandas')
@@ -904,12 +920,15 @@ def _decode(v, arrays, axes, functions):
         if '$frame' in v:
             frame = pd.DataFrame({dec(c): dec(s) for c, s in v['$frame']})
             return frame if index is None else frame.set_axis(index)
+        if 'names' in v:
+            return pd.MultiIndex.from_tuples([dec(u) for u in v['$index']], names = dec(v['names']))
         if '$index' in v:
             return pd.Index(dec(v['$index']), name = dec(v['name']))
         values = dec(v.get('$series', v.get('$categorical')))
         if 'categories' in v:
             values = pd.Categorical(values, categories = dec(v['categories']), ordered = v['ordered'])
-        return values if '$categorical' in v else pd.Series(values, index = index, name = dec(v['name']))
+        return values if '$categorical' in v else pd.Series(values, index = index, name = dec(v['name']),
+                                                            dtype = v.get('dtype'))
     return {k: dec(u) for k, u in v.items()}
 
 
@@ -1577,10 +1596,17 @@ class Figure:
                 return palette(v)
             # Dates and times as their own types write themselves, a pandas Timestamp with its time zone
             if isinstance(v, np.datetime64):
-                return f'np.datetime64({str(np.datetime_as_string(v))!r})'
+                # Its text says its unit, but for a missing one
+                return (f"np.datetime64('NaT', {np.datetime_data(v.dtype)[0]!r})" if np.isnat(v) else
+                        f'np.datetime64({str(np.datetime_as_string(v))!r})')
+            if type(v).__name__ == 'NAType':
+                return 'pd.NA'
+            # A datetime's zone, whose repr names a module the script does not import, by its offset, as viscose draws
+            # its wall-clock time
             if isinstance(v, datetime.date):
                 return ('pd.NaT' if type(v).__name__ == 'NaTType' else 'pd.' + repr(v)
-                        if type(v).__name__ == 'Timestamp' else repr(v))
+                        if type(v).__name__ == 'Timestamp' else f'datetime.datetime.fromisoformat({v.isoformat()!r})'
+                        if getattr(v, 'tzinfo', None) is not None else repr(v))
             if isinstance(v, tuple):
                 return pack('(', [lit(u, col + 1, hint) for u in v], ',)' if len(v) == 1 else ')', col)
             if isinstance(v, list):
@@ -1607,9 +1633,14 @@ class Figure:
                     # Columns as their values, which a DataFrame takes by place, where Series would be aligned on the
                     # index, as the source sets the index after them
                     head = 'pd.DataFrame('
+                    kinds = {c: _nullable(v[c]) for c in v.columns if _nullable(v[c])}
                     return pack(head, [lit({c: v[c].values if str(v[c].dtype) == 'category' else
                                             _pandas_array(v[c].array) for c in v.columns}, col + len(head), hint)] +
-                                index, ')', col)
+                                index, ')', col) + ('' if not kinds else f'.astype({lit(kinds, col)})')
+                if type(v).__name__ == 'MultiIndex':
+                    head = 'pd.MultiIndex.from_tuples('
+                    return pack(head, [lit(v.tolist(), col + len(head), hint), f'names = {lit(list(v.names), 0)}'], ')',
+                                col)
                 if kind in ('Index', 'RangeIndex'):
                     return pack('pd.Index(', [lit(np.asarray(v), col + 9, hint)] + (
                         [] if v.name is None else [f'name = {lit(v.name, 0)}']), ')', col)
@@ -1622,7 +1653,8 @@ class Figure:
                 if kind == 'Categorical':
                     return values
                 return pack('pd.Series(', [values] + index + ([] if v.name is None else [
-                    f'name = {lit(v.name, 0)}']), ')', col)
+                    f'name = {lit(v.name, 0)}']) + ([] if not _nullable(v) else [f'dtype = {_nullable(v)!r}']), ')',
+                            col)
             if isinstance(v, np.ndarray):
                 if v.dtype.kind not in 'biufOUSmM':
                     raise TypeError(f'to_code cannot write an array of {v.dtype}')
@@ -3900,6 +3932,13 @@ def _pandas_figure(ax, n, layout, figsize, palette, sharex = False, sharey = Fal
     return fig, list(grid.flat[:n]), grid
 
 
+def _pandas_grid(n):
+    """Rows and columns of a grid for n panels, as pandas lays out df.hist() and grouped box plots: one, two side by
+    side, two by two for three or four, else k by k - 1 where that holds them, else k by k."""
+    k = math.ceil(math.sqrt(n))
+    return {1: (1, 1), 2: (1, 2), 3: (2, 2), 4: (2, 2)}.get(n) or ((k, k - 1) if k * (k - 1) >= n else (k, k))
+
+
 def _pandas_shown(fig, rest):
     """Raise for arguments left in `rest`, which the plot cannot draw, or else note the figure to show once the
     running Jupyter cell ends, as matplotlib's inline backend shows its figures, so that whatever the cell changes on
@@ -3947,15 +3986,29 @@ def plot(data, kind = 'line', **kwargs):
     for key in ('mark_right', 'include_bool', 'sort_columns', 'position'):
         o.pop(key, None)
     by = o.pop('by', None)
+    # pandas hands a backend x and y as given, where an integer names a column by its place, unless the columns are
+    # integers themselves
+    columns = data.columns if _pandas(data) == 'DataFrame' else None
+    placed = lambda v: (columns[v] if columns is not None and isinstance(v, numbers.Integral) and not isinstance(
+        v, bool) and columns.inferred_type not in ('integer', 'mixed-integer') else v)
+    for key in ('x', 'y'):
+        if o.get(key) is not None:
+            o[key] = [placed(v) for v in o[key]] if isinstance(o[key], list) else placed(o[key])
     # Grouped, a box plot is a panel per column with a box per group, and a histogram a panel per group
     if by is not None and kind in ('box', 'hist'):
         o.pop('x', None)
         keep = {k: o.pop(k) for k in ('ax', 'figsize', 'layout', 'grid', 'palette', 'highlight') if k in o}
-        if kind == 'box':
-            return boxplot_frame(data, column = o.pop('y', None), by = by, rot = o.pop('rot', 0),
-                                 fontsize = o.pop('fontsize', None), **keep, **o)
-        return hist_frame(data, column = o.pop('y', None), by = by, bins = o.pop('bins', 10),
-                          legend = o.pop('legend', False), **keep, **o)
+        y = o.pop('y', None)
+        if kind == 'hist':
+            return hist_frame(data, column = y, by = by, bins = o.pop('bins', 10), legend = o.pop('legend', False),
+                              **keep, **o)
+        drawn = boxplot_frame(data, column = y, by = by, rot = o.pop('rot', 0), fontsize = o.pop('fontsize', None),
+                              **keep, **o)
+        # The axes by the column each shows, as pandas gives them for df.plot.box(by = ...)
+        shown = (data.to_frame() if _pandas(data) == 'Series' else data if y is None else
+                 data[y if isinstance(y, list) else [y]]).select_dtypes('number').columns
+        return importlib.import_module('pandas').Series(list(drawn), index = [c for c in shown if c not in (
+            by if isinstance(by, list) else [by])], dtype = object)
     series = _pandas(data) == 'Series'
     label = o.pop('label', None)
     name = (data.name if label is None else label) if series else None
@@ -3968,13 +4021,30 @@ def plot(data, kind = 'line', **kwargs):
     stacked, layout, given = o.pop('stacked', kind == 'area'), o.pop('layout', None), {}
     bins, density, bw, ind = o.pop('bins', 10), o.pop('density', False), o.pop('bw_method', None), o.pop('ind', None)
     vert = o.pop('vert', o.pop('orientation', 'vertical') != 'horizontal')
-    scale = colormap if colormap in ('sequential', 'sequential_r', 'diverging') else 'sequential'
+    if not vert and kind != 'box':
+        raise ValueError("viscose's histograms stand upright, and only box plots lie across; barh draws bars across")
+    if isinstance(title, list) and not split:
+        raise ValueError('A list of titles takes subplots = True, a title for each panel')
+    if colormap is not None and colormap not in ('sequential', 'sequential_r', 'diverging'):
+        raise ValueError(f"viscose's color scales come from the palette, 'sequential', 'sequential_r', or "
+                         f"'diverging', not {colormap!r}")
+    if yerr is not None and kind not in ('line', 'bar'):
+        raise ValueError(f'viscose draws error bars on lines and upright bars, not on {kind}')
+    scale = colormap or 'sequential'
+    if ls is not None:
+        # matplotlib's names of line styles as their symbols, and a dash pattern given as (offset, (on, off, ...))
+        ls = {'solid': '-', 'dashed': '--', 'dashdot': '-.', 'dotted': ':'}.get(ls, ls) if isinstance(ls, str) else ls
+        if isinstance(ls, tuple) and len(ls) == 2 and isinstance(ls[1], (tuple, list)):
+            ls = tuple(float(v) for v in ls[1])
+        elif ls not in dict(PANDAS_DASHES):
+            raise ValueError(f"A line style is '-', '--', '-.', ':', their names, or (offset, (on, off)), got {ls!r}")
     if kind == 'scatter':
         if x is None or y is None:
             raise ValueError('A scatter plot takes x and y, as columns')
         fig, panels, out = _pandas_figure(ax, 1, None, figsize, palette)
         a = panels[0]
-        c, s = o.pop('c', None), o.pop('s', None)
+        # The index only names the points, as in pandas, where use_index changes nothing for a scatter
+        c, s, _ = o.pop('c', None), o.pop('s', None), o.pop('use_index', None)
         column = lambda v: v is not None and np.ndim(v) == 0 and v in frame.columns
         if column(s):
             given.update(size = frame[s].to_numpy(dtype = float), size_label = _said(s))
@@ -3984,18 +4054,25 @@ def plot(data, kind = 'line', **kwargs):
             given.update(c = frame[c].to_numpy(dtype = float), cmap = scale)
         elif column(c):
             given.update(hue = frame[c], hue_label = _said(c))
+        elif np.ndim(c) == 1 and len(c) == len(frame) and np.asarray(c).dtype.kind in 'biuf':
+            # A value per point, as pandas maps it onto a color scale
+            given.update(c = np.asarray(c, dtype = float), cmap = scale)
         elif c is not None or color is not None:
             given['color'] = color if c is None else c
         a.scatter(frame[x], frame[y], alpha = 1.0 if alpha is None else alpha, marker = marker or 'o',
                   names = [_said(v) for v in frame.index], **given)
         if 'c' in given:
-            a.colorbar(_said(c))
+            a.colorbar(_said(c) if column(c) else '')
         groups, values, index = [[None]], None, frame.index
     else:
         if x is not None:
             frame = frame.set_index(x)
         if y is not None:
             frame = frame[y if isinstance(y, list) else [y]]
+            # A label for the column y names, or labels for those it lists, as pandas names them
+            if label is not None and not series:
+                frame = frame.set_axis(list(label) if isinstance(y, list) and isinstance(label, (list, tuple)) else
+                                       [label] * frame.shape[1], axis = 1)
         if not o.pop('use_index', True):
             frame = frame.reset_index(drop = True)
         if np.ndim(yerr) == 0 and yerr is not None and yerr in frame.columns:
@@ -4015,14 +4092,18 @@ def plot(data, kind = 'line', **kwargs):
             values.index.name = unit if index.name is None else f'{_said(index.name)} ({unit})'
             index = values.index
         xs = np.array([_said(v) for v in index], dtype = object) if type(index).__name__ == 'MultiIndex' else index
+        # Columns by their place, as two may share a name
         cols = list(values.columns)
-        groups = ([[c] for c in cols] if split is True else [list(g) for g in split] + [
-            [c] for c in cols if all(c not in g for g in split)] if split else [cols])
+        groups = ([[j] for j in range(len(cols))] if split is True else [
+            [j for c in g for j, d in enumerate(cols) if d == c] for g in split] + [
+            [j] for j, d in enumerate(cols) if all(d not in g for g in split)] if split else [list(range(len(cols)))])
+        if isinstance(title, list) and len(title) != len(groups):
+            raise ValueError(f'A list of titles has a title for each of the {len(groups)} panels, got {len(title)}')
         sharex, sharey = o.pop('sharex', None), o.pop('sharey', False)
         fig, panels, out = _pandas_figure(ax, len(groups), layout, figsize, palette, bool(split) and (
             ax is None if sharex is None else sharex), bool(split) and sharey)
         # A color or a style for all columns, or one per column, by place or by name
-        pick = lambda v, c: (v.get(c) if isinstance(v, dict) else v[cols.index(c) % len(v)] if isinstance(
+        pick = lambda v, j: (v.get(cols[j]) if isinstance(v, dict) else v[j % len(v)] if isinstance(
             v, (list, tuple)) and not all(isinstance(u, numbers.Real) for u in v) else v)
         days = _days(index)
         names = [_said(v) for v in index] if days is None else [_date_text(v) for v in days]
@@ -4034,16 +4115,19 @@ def plot(data, kind = 'line', **kwargs):
         for a, group in zip(panels, groups):
             several = len(group) > 1 or legend is True
             # Error bars by column, from a table or dict of them, or one set for all
-            errors = lambda c: (yerr.get(c) if isinstance(yerr, dict) else yerr[c] if _pandas(yerr) == 'DataFrame'
-                                else yerr)
+            errors = lambda c: (yerr.get(cols[c]) if isinstance(yerr, dict) else yerr[cols[c]] if
+                                _pandas(yerr) == 'DataFrame' else yerr)
             if kind in ('bar', 'barh'):
-                horizontal, matrix = kind == 'barh', values[group].to_numpy(dtype = float)
+                horizontal, matrix = kind == 'barh', values.iloc[:, group].to_numpy(dtype = float)
                 place = names if len(set(names)) == len(names) else np.arange(len(names), dtype = float)
                 if stacked and not horizontal:
-                    a.stacked_bar(place, np.nan_to_num(matrix), labels = [_said(c) for c in group] if several else None,
-                                  colors = None if color is None else [pick(color, c) for c in group], width = width)
+                    a.stacked_bar(place, np.nan_to_num(matrix), labels = [_said(cols[c]) for c in group] if several
+                                  else None, colors = None if color is None else [pick(color, c) for c in group],
+                                  width = width)
+                # Where stacked segments end, up from zero and down from it, for their error bars
+                up, down = np.zeros(len(names)), np.zeros(len(names))
                 for j, c in enumerate(group):
-                    lab = _said(c) if several else None
+                    lab = _said(cols[c]) if several else None
                     if stacked and horizontal:
                         # Positive values stack right from zero and negative ones left, as stacked_bar stacks them
                         prior = np.nan_to_num(matrix[:, :j])
@@ -4061,23 +4145,41 @@ def plot(data, kind = 'line', **kwargs):
                         draw = a.barh if horizontal else a.bar
                         draw(at, matrix[:, j], (width or 0.8) / k * 0.9, color = pick(color, c), label = lab,
                              alpha = 1.0 if alpha is None else alpha)
-                    if errors(c) is not None and not horizontal and not stacked:
+                    v = np.nan_to_num(matrix[:, j])
+                    top = np.where(v < 0, down, up) + v
+                    up, down = up + np.where(v > 0, v, 0.0), down + np.where(v < 0, v, 0.0)
+                    if errors(c) is not None:
                         k = len(group)
-                        at = (place if k == 1 else np.arange(len(names)) + (j - (k - 1) / 2) * (width or 0.8) / k)
-                        a.errorbar(at, matrix[:, j], np.asarray(errors(c), dtype = float))
+                        at = (place if k == 1 or stacked else np.arange(len(names)) + (j - (k - 1) / 2) * (width or 0.8)
+                              / k)
+                        a.errorbar(at, top if stacked else matrix[:, j], np.asarray(errors(c), dtype = float))
                 if not stacked and len(group) > 1 or not isinstance(place, list):
                     (a.set_yticks if horizontal else a.set_xticks)(list(range(len(names))), names)
             elif kind == 'box':
-                a.boxplot({_said(c): values[c].dropna().to_numpy(dtype = float) for c in group},
+                a.boxplot({_said(cols[c]): values.iloc[:, c].dropna().to_numpy(dtype = float) for c in group},
                           orient = None if vert else 'h')
             else:
-                every = values[group].to_numpy(dtype = float)
+                every = values.iloc[:, group].to_numpy(dtype = float)
                 edges = np.histogram_bin_edges(every[np.isfinite(every)], bins) if kind == 'hist' else None
-                base = np.zeros(len(index) if kind == 'area' else len(edges) - 1 if kind == 'hist' else 0)
+                base = np.zeros(len(edges) - 1 if kind == 'hist' else 0)
+                # Stacked lines and areas pile up from zero, columns of positive values up and of negative ones down
+                up, down = np.zeros(len(index)), np.zeros(len(index))
                 for c in group:
-                    v, lab, said = values[c].to_numpy(dtype = float), _said(c) if several else None, pick(style, c)
-                    dash = (dict(PANDAS_DASHES).get(ls) if ls is not None else
+                    v, lab, said = (values.iloc[:, c].to_numpy(dtype = float), _said(cols[c]) if several else None,
+                                    pick(style, c))
+                    if said and any(ch in 'bgrcmykw' for ch in said):
+                        raise ValueError(f"A style's color letter, as in {said!r}, is matplotlib's; viscose takes a "
+                                         "color as color = a shade of the palette, such as 'a0', or any hex color")
+                    dash = (ls if isinstance(ls, tuple) else dict(PANDAS_DASHES).get(ls) if ls is not None else
                             next((d for key, d in PANDAS_DASHES if said and key in said), None))
+                    if stacked and kind in ('line', 'area'):
+                        if (v > 0).any() and (v < 0).any():
+                            raise ValueError('When stacked is True, each column must be either all positive or all '
+                                             f'negative. Column {cols[c]!r} contains both positive and negative values')
+                        neg = (v < 0).any()
+                        lower = down if neg else up
+                        v = lower + np.nan_to_num(v)
+                        up, down = (up, v) if neg else (v, down)
                     # matplotlib's '.' is a small point, which here is a point
                     dot = marker or next((m for m in said or '' if m in marks.MARKERS),
                                          bool(said) and '.' in said and 'o')
@@ -4089,11 +4191,9 @@ def plot(data, kind = 'line', **kwargs):
                         a.plot(xs, v, pick(color, c), lw, lab, dot or False, 1.0 if alpha is None else alpha, dash,
                                **({} if ms is None else {'ms': ms ** 2}))
                     elif kind == 'area':
-                        top = base + np.nan_to_num(v) if stacked else v
-                        a.fill_between(xs, top, base if stacked else 0.0, pick(color, c),
-                                       0.5 if alpha is None else alpha, lab)
-                        a.plot(xs, top, a.artists[-1]['rgb'], lw, dash = dash)
-                        base = top if stacked else base
+                        a.fill_between(xs, v, lower if stacked else 0.0, pick(color, c), 0.5 if alpha is None else
+                                       alpha, lab)
+                        a.plot(xs, v, a.artists[-1]['rgb'], lw, dash = dash)
                     elif kind == 'hist' and stacked:
                         counts = np.histogram(v[np.isfinite(v)], edges, density = density)[0]
                         a.bar((edges[:-1] + edges[1:]) / 2, counts, np.diff(edges) * 0.94, base, pick(color, c), lab,
@@ -4119,15 +4219,13 @@ def plot(data, kind = 'line', **kwargs):
                         a.errorbar(xs, v, np.asarray(errors(c), dtype = float), color = a.artists[-1]['rgb'])
     for i, (a, group) in enumerate(zip(panels, groups)):
         value = (None if kind in ('scatter', 'box') or len(group) > 1 or legend is True else
-                 name if series else _said(group[0]))
+                 name if series else _said(cols[group[0]]))
         across = None if index.name is None and not any(index.names) else _said(
             index.name if index.name is not None else tuple(v for v in index.names if v is not None))
         names_of = {'scatter': (_said(x), _said(y)), 'barh': (value, across), 'hist': (value, (
             'Density' if density else 'Count')), 'kde': (value, 'Density'), 'box': (None, None)}.get(
             kind, (across, value))
         xlabel, ylabel = o.get('xlabel', names_of[0]), o.get('ylabel', names_of[1])
-        if kind == 'barh':
-            xlabel, ylabel = o.get('ylabel', names_of[0]), o.get('xlabel', names_of[1])
         if xlabel is not None:
             a.set_xlabel(str(xlabel))
         if ylabel is not None:
@@ -4171,7 +4269,7 @@ def hist_frame(data, column = None, by = None, grid = True, xlabelsize = None, x
     """pandas' df.hist() through viscose: a histogram per numeric column, each titled by it, in a grid; with `by`, a
     column or values to group the rows by, a panel per group, its columns' histograms on common bins. It takes
     pandas' arguments and color, alpha, density, palette, and highlight; y labels lie level, as viscose sets them,
-    whatever yrot says. Returns the axes as a grid, as pandas does."""
+    whatever yrot says. Returns the axes as a grid, or with `by` in a row, as pandas does."""
     o = dict(kwargs)
     color, alpha, density = o.pop('color', None), o.pop('alpha', None), o.pop('density', False)
     palette, highlight = o.pop('palette', None), o.pop('highlight', None)
@@ -4183,9 +4281,8 @@ def hist_frame(data, column = None, by = None, grid = True, xlabelsize = None, x
         raise TypeError('no numeric data to plot')
     parts = ([(_said(c), values[[c]]) for c in values.columns] if keys is None else
              [(_said(k), part) for k, part in values.groupby(keys)])
-    cols = math.ceil(math.sqrt(len(parts)))
-    fig, panels, out = _pandas_figure(ax, len(parts), layout or (math.ceil(len(parts) / cols), cols), figsize,
-                                      palette, sharex, sharey)
+    fig, panels, out = _pandas_figure(ax, len(parts), layout or _pandas_grid(len(parts)), figsize, palette, sharex,
+                                      sharey)
     for a, (title, part) in zip(panels, parts):
         every = part.to_numpy(dtype = float)
         edges = np.histogram_bin_edges(every[np.isfinite(every)], bins)
@@ -4201,7 +4298,8 @@ def hist_frame(data, column = None, by = None, grid = True, xlabelsize = None, x
         if a.legend_items:
             a.legend()
     _pandas_shown(fig, o)
-    return out
+    # Grouped, the panels in a row, as pandas gives them
+    return out if keys is None else out.ravel()
 
 
 def hist_series(data, by = None, ax = None, grid = True, xlabelsize = None, xrot = None, ylabelsize = None,
@@ -4213,7 +4311,7 @@ def hist_series(data, by = None, ax = None, grid = True, xlabelsize = None, xrot
                           figsize = figsize, bins = bins, legend = legend, **kwargs)
     found = hist_frame(data, grid = grid, xlabelsize = xlabelsize, xrot = xrot, ylabelsize = ylabelsize, ax = ax,
                        figsize = figsize, bins = bins, legend = legend, **kwargs)
-    a = found if ax is not None else found[0, 0]
+    a = found[0, 0]
     a.set_title('')
     if data.name is not None:
         a.set_xlabel(_said(data.name))
@@ -4272,9 +4370,8 @@ def boxplot_frame_groupby(grouped, subplots = True, column = None, fontsize = No
     boxes = ([(k, {_said(c): part[c].dropna().to_numpy(dtype = float) for c in part.columns}) for k, part in parts]
              if subplots else [(None, {f'{k}, {_said(c)}': part[c].dropna().to_numpy(dtype = float)
                                        for k, part in parts for c in part.columns})])
-    cols = math.ceil(math.sqrt(len(boxes)))
-    fig, panels, out = _pandas_figure(ax, len(boxes), layout or (math.ceil(len(boxes) / cols), cols), figsize,
-                                      palette, sharex, sharey)
+    fig, panels, out = _pandas_figure(ax, len(boxes), layout or _pandas_grid(len(boxes)), figsize, palette, sharex,
+                                      sharey)
     for a, (title, groups) in zip(panels, boxes):
         a.boxplot(groups, orient = None if vert else 'h')
         if title is not None:
