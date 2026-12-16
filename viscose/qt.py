@@ -217,7 +217,8 @@ class Target:
 class Canvas(QWidget):
     """Shows a viscose figure at the widget's size. Its page is kept as an image, so the mouse, a selection ring (rings:
     (axes, x, y)), and a dragged range cost no new drawing, and draw_idle draws it again at the next paint. With span,
-    a function, dragging across the first axes calls it with the range in data coordinates."""
+    a function, dragging across the first axes calls it with the range in data coordinates, while a click there still
+    picks (pressed, on release)."""
     moved = Signal(object)
     pressed = Signal(object)
     scrolled = Signal(object)
@@ -374,6 +375,9 @@ class Canvas(QWidget):
                 self.draw_idle()
             elif not mode:
                 self.span(x_lo, x_hi)
+        elif not mode:
+            # A click without a drag picks, as on a canvas without a span (the press only began a possible drag)
+            self.pressed.emit(self.event_at(event))
         self.update()
 
     def wheelEvent(self, event):

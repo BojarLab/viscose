@@ -728,6 +728,10 @@ def test_a_canvas_answers_the_mouse_and_its_toolbar_keeps_views(qt):
     QTest.mouseMove(canvas, QPoint(round(x2), round(y)))
     QTest.mouseRelease(canvas, Qt.LeftButton, pos = QPoint(round(x2), round(y)))
     assert len(pressed) == 1 and np.allclose(spans[0], (5.0, 8.0), atol = 0.1)
+    # and a click there without a drag still picks, on release
+    QTest.mouseClick(canvas, Qt.LeftButton, pos = QPoint(round(x2), round(y)))
+    assert len(spans) == 1 and len(pressed) == 2
+    assert np.allclose(axes.data(pressed[1].x, pressed[1].y), (8.0, 5.0), atol = 0.1)
     bar = qt.Toolbar(canvas)
     home = axes.get_xlim()
     bar.zoom.setChecked(True)
