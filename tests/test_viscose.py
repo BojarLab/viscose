@@ -1464,6 +1464,21 @@ def test_to_code_writes_a_script_that_draws_the_figure_again(tmp_path):
     fig, ax = vc.subplots(figsize = (4, 3))
     ax.boxplot(Glycans({'class': ['A', 'B'] * 5, 'share': np.arange(10.0)}), x = 'class', y = 'share')
     assert 'pd.DataFrame(' in again(vc.open(fig.save(tmp_path / 'sub.pdf', source = True)))
+    # pandas arrays, such as the StringArray of a str column's .values under pandas 3 and the masked array of a nullable
+    # column, go into the source and into code as the numpy arrays they read as, so the figure opens again
+    from viscose.figure import _pandas_array
+    fig, ax = vc.subplots(figsize = (4, 3))
+    names = pd.Series(list('abcd')).astype(str).values
+    ax.scatter(np.arange(4.0), pd.array([1, 2, 3, 4], dtype = 'Int64'), names = names)
+    ax.bar(pd.Series(['x', 'y'], dtype = 'string').array, pd.Series([1.0, 2.0], dtype = 'Float64'))
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        reopened = vc.open(fig.save(tmp_path / 'arrays.svg'))
+    assert reopened.to_png(72.0) == fig.to_png(72.0)
+    again(reopened)
+    assert _pandas_array(pd.array(['a', None], dtype = 'string')).tolist() == ['a', None]
+    assert np.isnan(_pandas_array(pd.array([1, None], dtype = 'Int64'))[1])
+    assert _pandas_array(pd.array([True, False], dtype = 'boolean')).dtype == bool and _pandas_array([1]) is None
 
 
 def test_an_edit_or_a_drag_is_a_call_so_the_figure_saves_reopens_and_writes_as_code(tmp_path):

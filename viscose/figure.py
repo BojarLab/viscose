@@ -717,6 +717,23 @@ def _pandas(v):
         'Series', 'DataFrame', 'Index', 'RangeIndex', 'Categorical')), None)
 
 
+def _pandas_array(v):
+    """A pandas array other than a Categorical, such as the StringArray of a str column under pandas 3 or a nullable
+    integer column, as the numpy array it reads as, its missing values None (NaN among numbers); None for anything
+    else."""
+    if _pandas(v) or not any(c.__name__ == 'ExtensionArray' and c.__module__.startswith('pandas')
+                             for c in type(v).__mro__):
+        return None
+    if type(v).__name__ in ('NumpyExtensionArray', 'PandasArray'):
+        return v.to_numpy()
+    missing = bool(v.isna().any())
+    if v.dtype.kind in 'iuf':
+        return v.to_numpy(dtype = float, na_value = np.nan) if missing else v.to_numpy(dtype = v.dtype.numpy_dtype)
+    if v.dtype.kind == 'b' and not missing:
+        return v.to_numpy(dtype = bool)
+    return v.to_numpy(dtype = object, na_value = None)
+
+
 def _encode(v, ctx):
     """An argument of a plot call as JSON: numbers, text, lists, and dicts with text keys as they are, everything else
     as a dict tagged by a key that starts with '$'. Arrays of numbers go into ctx's table once each, by content. Raises
@@ -747,6 +764,8 @@ def _encode(v, ctx):
         return {'$d': [[enc(k), enc(u)] for k, u in v.items()]}
     if isinstance(v, Palette):
         return {'$pal': v.name}
+    if (array := _pandas_array(v)) is not None:
+        return enc(array)
     kind = _pandas(v) or type(v).__name__
     if _pandas(v):
         # A default index, 0 to n - 1, goes without saying
@@ -758,7 +777,7 @@ def _encode(v, ctx):
             return {'$index': enc(np.asarray(v)), 'name': enc(v.name)}
         cat = v if kind == 'Categorical' else v.cat if str(v.dtype) == 'category' else None
         out = {'$series' if kind == 'Series' else '$categorical': enc(np.asarray(v, dtype = object) if cat is not None
-                                                                     else v.to_numpy())}
+                                                                     else _pandas_array(v.array))}
         if cat is not None:
             out.update(categories = enc(list(cat.categories)), ordered = bool(cat.ordered))
         if kind == 'Series':
@@ -1535,6 +1554,8 @@ class Figure:
                 keys = [lit(k, col + 1) for k in v]
                 return pack('{', [f'{k}: {lit(u, col + 3 + len(k), hint)}' for k, u in zip(keys, v.values())], '}',
                             col)
+            if (array := _pandas_array(v)) is not None:
+                return lit(array, col, hint)
             kind = _pandas(v) or type(v).__name__
             if _pandas(v):
                 # As the source writes and open reads them, so that the script's tables hold what the file's do
@@ -1545,13 +1566,15 @@ class Figure:
                     # Columns as their values, which a DataFrame takes by place, where Series would be aligned on the
                     # index, as the source sets the index after them
                     head = 'pd.DataFrame('
-                    return pack(head, [lit({c: v[c].values if str(v[c].dtype) == 'category' else v[c].to_numpy()
-                                            for c in v.columns}, col + len(head), hint)] + index, ')', col)
+                    return pack(head, [lit({c: v[c].values if str(v[c].dtype) == 'category' else
+                                            _pandas_array(v[c].array) for c in v.columns}, col + len(head), hint)] +
+                                index, ')', col)
                 if kind in ('Index', 'RangeIndex'):
                     return pack('pd.Index(', [lit(np.asarray(v), col + 9, hint)] + (
                         [] if v.name is None else [f'name = {lit(v.name, 0)}']), ')', col)
                 cat = v if kind == 'Categorical' else v.cat if str(v.dtype) == 'category' else None
-                values = lit(np.asarray(v, dtype = object) if cat is not None else v.to_numpy(), col + 15, hint)
+                values = lit(np.asarray(v, dtype = object) if cat is not None else _pandas_array(v.array), col + 15,
+                             hint)
                 if cat is not None:
                     values = pack('pd.Categorical(', [values, 'categories = ' + lit(list(cat.categories), 0),
                                                       f'ordered = {bool(cat.ordered)}'], ')', col + 10)
