@@ -4066,6 +4066,12 @@ class Axes:
         bx = x0 + w + right + 12.0 * k
         bh = min(h * 0.6, 170.0 * k)
         by = y0 + h - bh
+        # Every step-th tick, keeping zero where it shows, where labels one above the other would run together (a short bar's tenths)
+        for step in range(1, max(len(ticks), 1) + 1):
+            first = next((i % step for i, t in enumerate(ticks) if t == 0), 0)
+            if len(ticks[first::step]) < 2 or (ticks[first + step] - ticks[first]) / span * bh >= 8.4 * k:
+                break
+        ticks = ticks[first::step]
         n = len(c.ops)
         marks.polygon(c, [bx, bx + bar, bx + bar, bx], [by, by, by + bh, by + bh], None, 1.0,
                       ((bx, by, bx, by + bh), stops))

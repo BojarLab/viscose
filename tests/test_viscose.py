@@ -908,6 +908,19 @@ def test_colorbar_of_one_value_and_of_counts():
     assert [op['text'] for op in fig._canvas().ops if op['kind'] == 'text' and op['text'] != 'Runs'] == ['1', '2']
 
 
+def test_colorbar_ticks_of_a_short_bar_stay_apart():
+    # A short bar's tenths ran together, each label over the next
+    fig = vc.Figure(6, 1.2, 'poster')
+    ax = fig.add_axes([0.1, 0.2, 0.6, 0.6])
+    ax.scatter([1.0, 2.0], [1.0, 2.0], c = [0.3, 0.8])
+    ax.colorbar('Confidence')
+    ax.set_xticks([])
+    ax.set_yticks([])
+    fig.layout()
+    ys = [op['ctm'][5] + op['y'] for op in fig._canvas().ops if op['kind'] == 'text' and op['text'].startswith('0.')]
+    assert len(ys) >= 2 and min(b - a for a, b in zip(ys, ys[1:])) >= 8.4 * fig.pal.spacing
+
+
 def test_sideways_markers_and_a_library_palette():
     fig = vc.Figure(4, 3, 'poster')
     ax = fig.add_axes([0.1, 0.2, 0.8, 0.7])
