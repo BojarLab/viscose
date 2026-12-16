@@ -4758,6 +4758,21 @@ def test_colors_of_different_hues_are_moved_apart_for_color_blind_readers():
     assert [e[0] for e in fig.axes[0].legend_items] == list('ABCDEF') + ['added'] and '1 more' in fig.alt_text
 
 
+def test_a_moved_color_never_merges_two_groups():
+    # Six Aura groups: a1 and b0 run together for color-blind readers, and moving a1 lighter had put it 0.03 from a2,
+    # so that two of a glycowork PCA's groups were one pink for every reader (2026-12-16)
+    from viscose.palettes import CVD_MIN, _hex, apart
+    rng = np.random.default_rng(5)
+    for k in range(2, 9):
+        fig, ax = vc.subplots(figsize = (4, 4), palette = 'aura')
+        ax.scatter(rng.normal(size = 6 * k), rng.normal(size = 6 * k), hue = np.repeat([f'g{i}' for i in range(k)], 6))
+        fig.layout()
+        colors = [a['rgb'] for a in ax.artists if a['kind'] == 'points']
+        moved = {tuple(float(v) for v in _hex(b)) for _, b, _ in fig.adjusted}
+        assert len(set(colors)) == k
+        assert all(apart(c, d) >= CVD_MIN for c in colors for d in colors if c != d and tuple(c) in moved)
+
+
 def test_legibility_leaves_passing_colors_alone_and_can_be_switched_off():
     fig, ax = vc.subplots(figsize = (4, 3), palette = 'lumen')
     ax.plot([0, 1], [0, 1], color = 'a1')

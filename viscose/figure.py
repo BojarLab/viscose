@@ -2476,8 +2476,10 @@ class Figure:
         family = lambda rgb: hue(origin.get(rgb, rgb))
         def best(rgb, target, others, taken, kin = ()):
             # The least change in OKLab from the color as drawn that reaches the target, stays apart from the other
-            # hues' colors, keeps clear of the colors in `taken`, and keeps its place by lightness among the shades in
-            # `kin`, as two categories must never merge or trade places: its own hue at most 0.2 lighter or darker
+            # hues' colors, stays as far apart from the colors in `taken` for every reader as colors of different hues
+            # must (a clear of 0.03 had moved Aura's a1 next to a2, two groups in one pink), and keeps its place by
+            # lightness among the shades in `kin`, as two categories must never merge or trade places: its own hue at
+            # most 0.2 lighter or darker
             # with most of its chroma, which keeps the palette's effects through Palette.shades, or another shade of
             # its hue where that is nearer, so that a figure keeps the look it was drawn with
             L, C, h = _oklch(rgb)
@@ -2488,7 +2490,7 @@ class Figure:
             for d, cand in ranked:
                 lc = _oklch(cand)[0]
                 if (apca(cand, page) >= target and all(apart(cand, o) >= CVD_MIN for o in others)
-                        and all(np.linalg.norm(_oklab(cand) - _oklab(t)) >= 0.03 for t in taken)
+                        and all(apart(cand, t) >= CVD_MIN for t in taken)
                         and all((lc - _oklch(t)[0]) * (L - _oklch(t)[0]) > 0 for t in kin)):
                     return d, tuple(float(v) for v in cand)
             return None
