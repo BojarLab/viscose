@@ -4778,6 +4778,22 @@ def test_a_moved_color_never_merges_two_groups():
         assert all(apart(c, d) >= CVD_MIN for c in colors for d in colors if c != d and tuple(c) in moved)
 
 
+def test_a_pale_shade_beside_another_hues_pale_shade_stays_pale():
+    # Pale Aura pink and teal boxes side by side: the teal needs contrast and runs into the pink for color-blind
+    # readers; holding the teal apart on its own had darkened it at its low chroma into a gray (2026-12-17), while the
+    # pass over hues settles the pair with a small change
+    from viscose.palettes import CVD_MIN, _hex, _oklch, apart
+    fig, ax = vc.subplots(figsize = (4, 3), palette = 'aura')
+    rng = np.random.default_rng(0)
+    ax.boxplot([rng.random(30) for _ in range(4)], positions = [0, 1, 2, 3], colors = ['a1', 'a3', 'b1', 'b3'],
+               points = False, fliers = False, legend = False)
+    fig.layout()
+    moved = dict((a, b) for a, b, _ in fig.adjusted)
+    teal = _hex(moved.get('#C1EFE8', '#C1EFE8'))
+    pink = _hex(moved.get('#F6BFD0', '#F6BFD0'))
+    assert _oklch(teal)[0] > 0.85 and apart(teal, pink) >= CVD_MIN
+
+
 def test_legibility_leaves_passing_colors_alone_and_can_be_switched_off():
     fig, ax = vc.subplots(figsize = (4, 3), palette = 'lumen')
     ax.plot([0, 1], [0, 1], color = 'a1')

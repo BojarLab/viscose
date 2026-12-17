@@ -2555,15 +2555,18 @@ class Figure:
                                None)
         origin = {}
         family = lambda rgb: hue(origin.get(rgb, rgb))
-        def best(rgb, target, others, taken, kin = ()):
+        def best(rgb, target, others, taken, kin = (), strict = False):
             # The least change in OKLab from the color as drawn that reaches the target, stays apart from the other
-            # hues' colors, stays as far apart from the colors in `taken` for every reader as colors of different hues
-            # must (a clear of 0.03 had moved Aura's a1 next to a2, two groups in one pink), and keeps its place by
-            # lightness among the shades in `kin`, as two categories must never merge or trade places: its own hue at
-            # most 0.2 lighter or darker
+            # hues' colors, stays as far apart from its own hue's colors in `taken` for every reader as colors of
+            # different hues must (a clear of 0.03 had moved Aura's a1 next to a2, two groups in one pink) and 0.03
+            # clear of the rest, whose clashes for a reader the pass over hues settles by moving whichever color needs
+            # the smaller change (holding a pale shade apart from another hue's pale shade here had darkened it at its
+            # low chroma into a gray), and keeps its place by lightness among the shades in `kin`, as two categories
+            # must never merge or trade places: its own hue at most 0.2 lighter or darker
             # with most of its chroma, which keeps the palette's effects through Palette.shades, or another shade of
             # its hue where that is nearer, so that a figure keeps the look it was drawn with
             L, C, h = _oklch(rgb)
+            kin_hue = lambda t: strict or hue(rgb) is not None and family(t) == hue(rgb)
             own = [] if hue(rgb) is None else [s for s in hues[hue(rgb)] if not np.allclose(s, rgb, atol = 1e-3)]
             steps = [_hex(_from_oklch(L + k * 0.02, C, h)) for k in range(-10, 11) if k and 0 <= L + k * 0.02 <= 1]
             near = lambda v: float(np.linalg.norm(_oklab(v) - _oklab(rgb)))
@@ -2571,7 +2574,8 @@ class Figure:
             for d, cand in ranked:
                 lc = _oklch(cand)[0]
                 if (apca(cand, page) >= target and all(apart(cand, o) >= CVD_MIN for o in others)
-                        and all(apart(cand, t) >= CVD_MIN for t in taken)
+                        and all(apart(cand, t) >= CVD_MIN if kin_hue(t) else
+                                np.linalg.norm(_oklab(cand) - _oklab(t)) >= 0.03 for t in taken)
                         and all((lc - _oklch(t)[0]) * (L - _oklch(t)[0]) > 0 for t in kin)):
                     return d, tuple(float(v) for v in cand)
             return None
@@ -2581,59 +2585,74 @@ class Figure:
             # Colors a rounding apart move alike, and are listed once
             if (_css(rgb), _css(cand), why) not in self.adjusted:
                 self.adjusted.append((_css(rgb), _css(cand), why))
-        for ax in self.axes:
-            # Each color an axes shows, with what it must reach, and those that tell its data apart, in order
-            need, kinds = {}, []
-            for a in ax.artists:
-                # Labels that name a series take its color, made legible as they are drawn
-                if a['kind'] == 'text' and a.get('direct'):
-                    continue
-                if a['kind'] == 'text' and not a.get('glyph'):
-                    size, bold = a['size'] or ax.pal.tick_size, pal.text_bold if a['bold'] is None else a['bold']
-                    found, target = [a['rgb']], LC_LARGE if size >= 24 or bold and size >= 16 else LC_TEXT
-                elif a['kind'] in LEVELS and a.get('alpha', 1.0) >= 1.0 and not a.get('mapped'):
-                    # A mark with a rim is seen by whichever of its fill and rim stands out more against the page, as a
-                    # ring's white fill or a dot's white rim must not count, nor be moved for everything of their color
-                    found = a['rgb'] if isinstance(a['rgb'], list) else [
-                        max((v for v in (a['rgb'], (a.get('edge') or (None, ))[0]) if v is not None),
-                            key = lambda v: abs(apca(v, page)), default = None)]
-                    target = LC_MARK
-                    kinds += [tuple(float(v) for v in rgb) for rgb in found if rgb is not None]
-                else:
-                    continue
-                for rgb in found:
-                    if rgb is not None:
-                        key = tuple(float(v) for v in rgb)
-                        need[key] = max(need.get(key, 0.0), target)
-            # A mark keeps clear of the other marks; text may share a color with them
-            for rgb, target in need.items():
-                found = best(rgb, target, [], [swap.get(o, o) for o in kinds if o != rgb] if rgb in kinds else []) if (
-                    rgb not in swap and apca(rgb, page) < target) else None
-                if found:
-                    move(rgb, found[1], 'contrast')
-            kinds = list(dict.fromkeys(swap.get(rgb, rgb) for rgb in kinds))
-            apart_hues = lambda i, k: family(kinds[i]) is None or family(kinds[i]) != family(kinds[k])
-            # Only colors of different hues can run together for a reader; of a pair that does, whichever needs the
-            # smaller change moves
-            for j in range(1, len(kinds)):
-                for _ in range(len(kinds)):
-                    clash = [i for i in range(j) if apart_hues(i, j) and apart(kinds[i], kinds[j]) < CVD_MIN]
-                    if not clash:
-                        break
-                    options = []
-                    for k in [j] + clash:
-                        was = origin.get(kinds[k], kinds[k])
-                        found = best(was, need.get(was, LC_MARK), [kinds[i] for i in range(len(kinds))
-                                                                   if i != k and apart_hues(i, k)],
-                                     kinds[:k] + kinds[k + 1:], [kinds[i] for i in range(len(kinds))
-                                                                 if i != k and not apart_hues(i, k)])
-                        if found:
-                            options.append((found[0], k, was, found[1]))
-                    if not options:
-                        break
-                    _, k, was, cand = min(options)
-                    move(was, cand, 'color vision')
-                    kinds[k] = cand
+        # A color moved for contrast keeps 0.03 clear of other hues' colors and leaves their clashes for a reader to the
+        # pass over hues; where that pass cannot settle one, the whole check runs again with every move held apart from
+        # every color as far as different hues must be
+        start = list(self.adjusted)
+        for strict in (False, True):
+            swap.clear()
+            origin.clear()
+            self.adjusted[:] = start
+            unsettled = False
+            for ax in self.axes:
+                # Each color an axes shows, with what it must reach, and those that tell its data apart, in order
+                need, kinds = {}, []
+                for a in ax.artists:
+                    # Labels that name a series take its color, made legible as they are drawn
+                    if a['kind'] == 'text' and a.get('direct'):
+                        continue
+                    if a['kind'] == 'text' and not a.get('glyph'):
+                        size, bold = a['size'] or ax.pal.tick_size, pal.text_bold if a['bold'] is None else a['bold']
+                        found, target = [a['rgb']], LC_LARGE if size >= 24 or bold and size >= 16 else LC_TEXT
+                    elif a['kind'] in LEVELS and a.get('alpha', 1.0) >= 1.0 and not a.get('mapped'):
+                        # A mark with a rim is seen by whichever of its fill and rim stands out more against the page,
+                        # as a ring's white fill or a dot's white rim must not count, nor be moved for everything of
+                        # their color
+                        found = a['rgb'] if isinstance(a['rgb'], list) else [
+                            max((v for v in (a['rgb'], (a.get('edge') or (None, ))[0]) if v is not None),
+                                key = lambda v: abs(apca(v, page)), default = None)]
+                        target = LC_MARK
+                        kinds += [tuple(float(v) for v in rgb) for rgb in found if rgb is not None]
+                    else:
+                        continue
+                    for rgb in found:
+                        if rgb is not None:
+                            key = tuple(float(v) for v in rgb)
+                            need[key] = max(need.get(key, 0.0), target)
+                # A mark keeps clear of the other marks; text may share a color with them
+                for rgb, target in need.items():
+                    found = best(rgb, target, [], [swap.get(o, o) for o in kinds if o != rgb] if rgb in kinds else [],
+                                 strict = strict) if (
+                        rgb not in swap and apca(rgb, page) < target) else None
+                    if found:
+                        move(rgb, found[1], 'contrast')
+                kinds = list(dict.fromkeys(swap.get(rgb, rgb) for rgb in kinds))
+                apart_hues = lambda i, k: family(kinds[i]) is None or family(kinds[i]) != family(kinds[k])
+                # Only colors of different hues can run together for a reader; of a pair that does, whichever needs the
+                # smaller change moves
+                for j in range(1, len(kinds)):
+                    for _ in range(len(kinds)):
+                        clash = [i for i in range(j) if apart_hues(i, j) and apart(kinds[i], kinds[j]) < CVD_MIN]
+                        if not clash:
+                            break
+                        options = []
+                        for k in [j] + clash:
+                            was = origin.get(kinds[k], kinds[k])
+                            found = best(was, need.get(was, LC_MARK), [kinds[i] for i in range(len(kinds))
+                                                                       if i != k and apart_hues(i, k)],
+                                         kinds[:k] + kinds[k + 1:], [kinds[i] for i in range(len(kinds))
+                                                                     if i != k and not apart_hues(i, k)])
+                            if found:
+                                options.append((found[0], k, was, found[1]))
+                        if not options:
+                            unsettled |= any((_css(origin.get(kinds[k], kinds[k])), _css(kinds[k]), 'contrast') in
+                                             self.adjusted for k in [j] + clash)
+                            break
+                        _, k, was, cand = min(options)
+                        move(was, cand, 'color vision')
+                        kinds[k] = cand
+            if not unsettled:
+                break
         if not swap:
             return
         recolor = lambda rgb: swap.get(tuple(float(v) for v in rgb), rgb) if rgb is not None else None
