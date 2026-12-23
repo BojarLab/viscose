@@ -1206,8 +1206,9 @@ class Axes:
 
     def stem(self, x, y, color = None, lw = 3.0, label = None, cap = False, z = 4, names = None, highlight = None):
         """Vertical sticks from zero, as in a mass spectrum. `names` labels each stick, which draws nothing but names it
-        under the mouse, and `highlight` keeps the sticks it names in full shade while the rest recede (see
-        Axes.highlight)."""
+        under the mouse, with None for a stick without a name, and `highlight` keeps the sticks it names in full shade
+        while the rest recede (see Axes.highlight). An interactive SVG gives each stick's place to the decimals that
+        tell its neighbors apart, so a peak's m/z reads to four."""
         x, y = np.atleast_1d(self._at(x, 'x')), np.atleast_1d(self._at(y, 'y'))
         _check_lengths(x, y)
         _check_names(names, x.size)
@@ -3060,7 +3061,7 @@ class Axes:
         bar's category, or a box's or violin's group, or None where its elements have no names of their own."""
         k = a['kind']
         if k in ('points', 'vsegs', 'stems') and a.get('names') is not None:
-            return [[str(v)] for v in a['names']]
+            return [[] if v is None and k != 'points' else [str(v)] for v in a['names']]
         if k == 'bars':
             cats = {v: s for s, v in self._cats['y' if a['horizontal'] else 'x'].items()}
             return [[cats[x]] if x in cats else [] for x in a['x'].tolist()]
@@ -3131,18 +3132,36 @@ class Axes:
                 return False
         return True
 
-    def _number(self, v):
-        """A number as an interactive SVG's hover text gives it."""
-        return _minus(self.pal, ['%.4g' % v])[0]
+    def _number(self, v, places = 0):
+        """A number as an interactive SVG's hover text gives it: four digits, or `places` decimals if those say more."""
+        said = '%.4g' % v
+        if places and round(float(said), places) != round(float(v), places):
+            said = '%.*f' % (places, v)
+        return _minus(self.pal, [said])[0]
 
-    def _says(self, axis, v):
+    def _places(self):
+        """How many decimals tell the nearest two of the axes' sticks apart, and one more, up to four: a spectrum's
+        peaks 0.003 apart take four, as m/z is read, and sticks at whole numbers none."""
+        x = np.concatenate([a['x'] for a in self.artists if a['kind'] in ('vsegs', 'stems')]).astype(float)
+        x = np.unique(x[np.isfinite(x)])
+        if x.size < 2 or np.array_equal(x, np.round(x)):
+            return 0
+        return int(np.clip(math.ceil(-math.log10(np.diff(x).min())) + 1, 0, 4))
+
+    def _says(self, axis, v, places = 0):
         """A value along an axis as an interactive SVG's hover text gives it: its category, or the axis's name, or else
-        its letter, and the number."""
+        its letter, and the number, to `places` decimals where four digits stop short of them. An axis whose labels
+        read alike on either side of zero, as a mirrored spectrum's or a population pyramid's do, has no signs."""
         cats = {p: s for s, p in self._cats[axis].items()}
         if float(v) in cats:
             return cats[float(v)]
+        ticks, labels = (self._xticks, self._xtl) if axis == 'x' else (self._yticks, self._ytl)
+        if labels and v < 0 and not self._dated(axis):
+            named = dict(zip(map(float, ticks), labels))
+            below = [t for t in named if t < 0]
+            v = -v if below and all(named.get(-t) == named[t] for t in below) else v
         name = next((getattr(ax, axis + 'label') for ax in self._share[axis] if getattr(ax, axis + 'label')), '')
-        said = _date_text(v) if self._dated(axis) else self._number(v)
+        said = _date_text(v) if self._dated(axis) else self._number(v, places)
         return '%s %s' % (' '.join(''.join(t for t, _, _ in text.runs(name)).split()) or axis, said)
 
     def _describe(self, trees = False, focus = True):
@@ -3315,10 +3334,11 @@ class Axes:
             # As for points drawn in groups, the sticks fade with their panel, and an unpainted line over each, which
             # the pointer finds, fills in while it is lit
             marks.tag(c, n, hover = ((), ()))
+            names, places = self._own(a), self._places()
             for i, x, lo, hi, rgb in sticks:
-                at, own = len(c.ops), () if a['names'] is None else (str(a['names'][i]), )
+                at, own = len(c.ops), () if names is None else tuple(names[i])
                 marks.polyline(c, [x, x], [lo, hi], rgb, a['lw'], 0.0, cap = 0)
-                marks.tag(c, at, part = i, hit = True, hover = (own, own + (self._says('x', a['x'][i]),
+                marks.tag(c, at, part = i, hit = True, hover = (own, own + (self._says('x', a['x'][i], places),
                                                                             self._says('y', a['y1'][i]))))
 
     def _d_vspan(self, c, a):
@@ -3726,6 +3746,7 @@ class Axes:
         xs, ys = self._tx(a['x'][keep]), self._ty(a['y'][keep])
         zero = float(self._ty(self._base(0.0, self._yscale, self.ylim)))
         scale = {'needle': 0.35, 'flat': 1.6}.get(pal.bar, 1.0)
+        names, places = (self._own(a), self._places()) if getattr(c, 'hover', False) else (None, 0)
         for i, x, y, u, v in zip(keep.tolist(), xs, ys, a['x'][keep], a['y'][keep]):
             n = len(c.ops)
             if pal.bar in ('deep', 'soft'):
@@ -3745,8 +3766,8 @@ class Axes:
                 marks.polyline(c, [x, x], [zero, y], rgb, a['lw'] * scale, cap = 0)
             marks.tag(c, n, part = i)
             if getattr(c, 'hover', False):
-                own = () if a.get('names') is None else (str(a['names'][i]), )
-                marks.tag(c, n, hover = (own, own + (self._says('x', u), self._says('y', v))))
+                own = () if names is None else tuple(names[i])
+                marks.tag(c, n, hover = (own, own + (self._says('x', u, places), self._says('y', v))))
         if a['cap']:
             marks.points(c, pal, xs, ys, 26.0, rgb)
 

@@ -240,7 +240,7 @@ fig.save('proof.png', press = True)
 | **Positions** | `fig.layout` settles the page, and `ax.page` and `ax.data` turn data positions into page points and back, and `ax.boxes()` gives the page boxes of everything drawn, for placing things yourself clear of it or answering a mouse, and `ax.hidden(artist)` which points a density field holds |
 | **Display** | `fig.show()` works inline in Jupyter and slate, and in the system's image viewer from a terminal, with CI and coding agents kept silent |
 | **SVG hooks** | `gid` on `arrow` and `scatter` names elements for hover text and scripting |
-| **Names** | `names` on `scatter`, `boxplot`, `stripplot`, and `violinplot` labels each point, on `stem` and `vlines` each peak, and on `heatmap` each row and column, which draws nothing but lets slate show what is under the mouse, `highlight` find them, and an interactive SVG light up the same sample in every panel |
+| **Names** | `names` on `scatter`, `boxplot`, `stripplot`, and `violinplot` labels each point, on `stem` and `vlines` each peak (None for one without a name), and on `heatmap` each row and column, which draws nothing but lets slate show what is under the mouse, `highlight` find them, and an interactive SVG light up the same sample in every panel |
 | **Palettes** | `fig.in_palette('aura')` gives the same figure in another palette, exactly as if it had been drawn in that one, shades taken from `fig.pal` included |
 | **Source** | Every file `fig.save` writes carries the figure's own calls and data, a few kB of JSON, and `vc.open('fig3.pdf')` brings the figure back from that file alone: `vc.open('fig3.pdf', 'couture')` in another palette, `vc.open('fig3.pdf', 'aura-dark')` dark, `vc.open('fig3.pdf', size = (89, 70), unit = 'mm')` at a journal's column width, exactly as if drawn that way, and the numbers are there for anyone to read, as the PDF's attachment `figure-source.json`, and `fig.to_code()` turns it into a script; `source = False` leaves it out |
 | **State** | None hidden: a figure is an object, with no current figure and nothing to close |
@@ -480,6 +480,9 @@ editor that reads no CSS sees the light page. `themes = '#0D1117'` sets the dark
 a page with a theme switch of its own, `dark_when = 'body.quarto-dark'` (any CSS selector) makes a figure inline in it
 turn with that switch instead of the system: glycowork's docs and notebooks show their figures this way. The figure
 below is one such file: turn your system's dark mode on, and it turns with it.
+
+A page around such figures takes their colors from `vc.get_palette('lumen').stylesheet()`, the palette as CSS variables
+(`var(--vc-a1)`, `var(--vc-ink)`, `var(--vc-paper)`), light and dark, so page and figures turn together.
 
 <p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/themes.svg" alt="Response curves, tissue clusters, and stacked bars in Poster, as one SVG that turns dark with the reader's dark mode" width="100%"></p>
 

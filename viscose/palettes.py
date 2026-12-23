@@ -294,6 +294,22 @@ class Palette:
         """A color as '#RRGGBB', for writing it into HTML or SVG by hand."""
         return '#%02X%02X%02X' % tuple(int(round(v * 255)) for v in self.color(c))
 
+    def stylesheet(self, dark = True, dark_when = None, prefix = 'vc'):
+        """The palette as CSS custom properties, so that a web page wears the colors of the figures on it: --vc-a0 to
+        --vc-b3, --vc-ink, --vc-muted, --vc-faint, and --vc-paper on :root, to be used as var(--vc-a1). The dark version
+        follows (`dark`: True, a color for its page as in fig.save's `themes`, or False for none), in force where the
+        reader's system is dark, or, for a page with a theme switch of its own, within the CSS selector `dark_when`, as
+        in fig.save, so page and figures turn together."""
+        names = ['a0', 'a1', 'a2', 'a3', 'b0', 'b1', 'b2', 'b3', 'ink', 'muted', 'faint', 'paper']
+        rules = lambda pal, scheme: 'color-scheme:%s;%s' % (scheme, ''.join('--%s-%s:%s;' % (prefix, k, pal.css(k))
+                                                                             for k in names))
+        out = ':root{%s}\n' % rules(self, 'dark' if self.is_dark else 'light')
+        if dark and not self.is_dark:
+            night = rules(self.dark(None if dark is True else dark), 'dark')
+            out += (':is(%s){%s}\n' % (dark_when, night) if dark_when else
+                    '@media (prefers-color-scheme:dark){:root{%s}}\n' % night)
+        return out
+
     def colors(self, n = 6):
         """Categorical colors in fixed order, grouped by hue: related categories should take neighboring slots."""
         order = [_hex(c) for c in (self.a[0], self.a[1], self.a[2], self.b[1], self.b[2], self.b[0], self.a[3],

@@ -124,10 +124,10 @@ def runs(text):
 
 
 def reading(text):
-    """Text with its math and SNFG symbols as they read, as in runs, for shape names and hover text; anything else as
-    given, so that names without them stay as they were."""
+    """Text with its math, sub- and superscripts, and SNFG symbols as they read, as in runs, for shape names and hover
+    text; anything else as given, so that names without them stay as they were."""
     text = str(text)
-    if '$' not in text and not _SYMBOL_CHARS.search(text):
+    if not any(mark in text for mark in ('$', '_{', '^{')) and not _SYMBOL_CHARS.search(text):
         return text
     return ''.join(t for t, _, _ in runs(text))
 

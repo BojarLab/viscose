@@ -5370,6 +5370,45 @@ def test_sticks_take_names_a_highlight_and_hover_text():
         ax.vlines([1.0, 2.0], 0.0, 1.0, names = ['a'])
 
 
+def test_a_spectrums_peaks_read_to_the_decimals_that_tell_them_apart_and_need_no_name():
+    import json
+    fig, ax = vc.subplots(figsize = (4, 3), palette = 'lumen')
+    ax.vlines([204.0867, 204.0901, 1113.59214], 0.0, [100.0, 0.41234, 32.0], names = ['HexNAc', None, 'y10'])
+    ax.stem([12.5, 14.25], [1.0, 2.0], names = [None, 'late'])
+    ax.set_xlabel('m/z')
+    texts, table = json.loads(re.search(r'var T = (.*?), word = ', fig.to_svg(interactive = True)).group(1))
+    said = [[texts[k] for k in row[1]] for row in table]
+    assert ['HexNAc', 'm/z 204.0867', 'y 100'] in said and ['y10', 'm/z 1113.5921', 'y 32'] in said
+    # A peak without a name says where it is, and lights up nothing else
+    bare = next(row for row in table if [texts[k] for k in row[1]] == ['m/z 204.0901', 'y 0.4123'])
+    assert bare[0] == [] and not any('None' in s for s in texts)
+    assert ['late', 'm/z 14.25', 'y 2'] in said and ['m/z 12.5', 'y 1'] in said
+    # A call drawn over others reads as they do, a name as its label looks, and an axis without signs has none here
+    ax.vlines([1113.59214], 0.0, [-32.0], names = ['y_{10}/M'])
+    ax.set_yticks([-100, 0, 100], ['100', '0', '100'])
+    texts, table = json.loads(re.search(r'var T = (.*?), word = ', fig.to_svg(interactive = True)).group(1))
+    assert ['y10/M', 'm/z 1113.5921', 'y 32'] in [[texts[k] for k in row[1]] for row in table]
+    ax.set_yticks([-100, 0, 100], ['-100', '0', '100'])
+    assert '32' in ax._says('y', -32.0) and ax._says('y', -32.0) != ax._says('y', 32.0)
+    # and a highlight passes it by
+    ax.highlight(['y10'])
+    assert ax._focused(ax.artists[0], 3).tolist() == [False, False, True]
+
+
+def test_a_palette_dresses_a_web_page_in_both_themes():
+    lumen = vc.get_palette('lumen')
+    css = lumen.stylesheet()
+    light, dark = css.split('@media (prefers-color-scheme:dark)')
+    for k in ('a0', 'b2', 'ink', 'paper'):
+        assert '--vc-%s:%s;' % (k, lumen.css(k)) in light and '--vc-%s:%s;' % (k, lumen.dark().css(k)) in dark
+    assert '@media' not in lumen.stylesheet(dark = False) and lumen.stylesheet(dark = False) == light
+    # On a page with a switch and a dark background of its own
+    switched = lumen.stylesheet(dark = '#0D1117', dark_when = 'body.quarto-dark', prefix = 'site')
+    assert ':is(body.quarto-dark){' in switched and '--site-paper:#0D1117;' in switched and '@media' not in switched
+    night = lumen.dark().stylesheet()
+    assert night.startswith(':root{color-scheme:dark;') and '@media' not in night
+
+
 def test_a_ring_is_seen_by_its_rim_and_a_dot_by_its_fill():
     fig, ax = vc.subplots(palette = 'poster')
     ax.scatter([0, 1, 2], [0, 1, 2], color = 'white', edge = ('a0', 1.2))
