@@ -167,7 +167,7 @@ DRAGGABLE, FIND_REACH, SIZES = ('note', 'label', 'legend', 'text'), 3.0, ('s', '
 THEME_PAINT = ('fill_rgb', 'fill_alpha', 'fill_grad', 'stroke_rgb', 'stroke_alpha')
 THEME_LIGHT, THEME_DARK, THEME_PREFIX = 'vl', 'vd', '\x01'
 # What an op notes about what drew it, for PowerPoint and an interactive SVG, which is the same in either theme
-TAGS = ('scope', 'artist', 'part', 'name', 'line', 'glyph', 'hover', 'series', 'hit', 'tick', 'call', 'page')
+TAGS = ('scope', 'artist', 'part', 'name', 'line', 'glyph', 'hover', 'series', 'hit', 'grip', 'tick', 'call', 'page')
 # How far everything else in a panel fades while an interactive SVG lights up what the pointer names
 HOVER_FADE = 0.2
 # An interactive SVG's script, which needs no library. It runs where the SVG does as a document or inline in a page,

@@ -27,8 +27,8 @@ DESCRIBED = {'points': ('a scatter plot of %d point', 'a scatter plot of %d poin
              'dendro': ('a dendrogram', 'dendrograms')}
 LISTED = 6
 
-# How wide, in points, an interactive SVG lets the pointer find a named arrow
-ARROW_GRIP = 9.0
+# How wide, in points, an interactive SVG lets the pointer find a named arrow or stick
+GRIP = 9.0
 LEGEND_ROW = 16.0
 COLORBAR_WIDTH = 11.0
 LEGEND_SPOTS = ('direct', 'below', 'right', 'upper left', 'upper right', 'lower left', 'lower right')
@@ -721,12 +721,13 @@ class Axes:
 
     # --- plotting ---
     def plot(self, x, y = None, color = None, lw = None, label = None, marker = False, alpha = 1.0, dash = None,
-             ms = 42, z = 4, clip = True, y_fraction = False, offset = None, label_at = 'end'):
+             ms = 42, z = 4, clip = True, y_fraction = False, offset = None, label_at = 'end', name = None):
         """A line, with markers at its points if `marker` is True or a marker name; a NaN breaks it. `y_fraction` reads
         y as fractions of the axes' height and `offset` moves each point by (dx, dy) points, which together tie a line
         to a position beyond the data. With clip = False it may leave the axes, and shows while all its x are within the
         x limits. Its label names it directly at its right end, or with label_at = 'peak' over its highest point, as a
-        density curve reads."""
+        density curve reads. `name` is what it belongs to, one name or several, as a leader does to its peak: it is
+        drawn nowhere, but a highlight or an interactive SVG lights the line up with what has that name."""
         if label_at not in ('end', 'peak'):
             raise ValueError(f"A line's label goes at its 'end' or its 'peak', got {label_at!r}")
         x, y = (np.arange(len(x)), x) if y is None else (x, y)
@@ -735,7 +736,7 @@ class Axes:
         rgb = self._next_color(color)
         self._add('line', z, x = x, y = y, rgb = rgb, lw = lw, alpha = alpha, dash = dash, clip = clip,
                   frac = y_fraction, offset = None if offset is None else np.asarray(offset, dtype = float),
-                  at = label_at)
+                  at = label_at, names = _names(name))
         line = self.artists[-1]
         if marker:
             marker = 'o' if marker is True else marker
@@ -1450,7 +1451,7 @@ class Axes:
 
     def annotate(self, s, xy, offset = (0.0, 0.0), size = None, color = 'ink', bold = None, ha = 'left', va = 'center',
                  rotation = 0.0, halo = None, z = 20, svg_label = False, clip = True, spread = False,
-                 linespacing = 1.25, glyph = None, y_fraction = False, vertical = False, pin = False):
+                 linespacing = 1.25, glyph = None, y_fraction = False, vertical = False, pin = False, name = None):
         """Text next to a data point, offset in points, with a halo of the page's color that keeps it readable over the
         marks. With svg_label = True, SVG output writes it the way matplotlib writes text, so that glycowork's
         annotate_figure can replace it with a glycan drawing. As in matplotlib, it shows only while its point is within
@@ -1465,7 +1466,9 @@ class Axes:
         such a label takes no part in the limits and shows while its x is within them. vertical = True draws a glyph's
         vertical drawing, a glycan's reducing end lowest, narrow where drawings stand side by side, as under bars.
         pin = True keeps the label exactly where its offset puts it, as a figure editor leaves a label someone dragged:
-        on that side of its point whatever room there is, and joined to the point by a hairline once it stands apart."""
+        on that side of its point whatever room there is, and joined to the point by a hairline once it stands apart.
+        A highlight or an interactive SVG links the label to the point, stick, or other mark whose name it reads as;
+        `name` gives that name, or several, where it reads otherwise, as a drawing does or a part of a label."""
         if spread and y_fraction:
             raise ValueError('A label spread among the points needs its point in data, not y_fraction')
         k = self.pal.spacing
@@ -1475,7 +1478,7 @@ class Axes:
                   halo = 2.6 * k if halo is None else halo, dx = offset[0], dy = offset[1], frac = False,
                   tag = svg_label, clip = clip, spread = spread, linespacing = linespacing,
                   glyph = text.check_glyphs(glyph), grow = size is None, yfrac = bool(y_fraction),
-                  vertical = bool(vertical), pin = bool(pin))
+                  vertical = bool(vertical), pin = bool(pin), names = _names(name))
         return self
 
     def _anchor(self, a):
@@ -3062,12 +3065,32 @@ class Axes:
         k = a['kind']
         if k in ('points', 'vsegs', 'stems') and a.get('names') is not None:
             return [[] if v is None and k != 'points' else [str(v)] for v in a['names']]
+        if k == 'line' and a.get('names'):
+            return [list(a['names'])]
         if k == 'bars':
             cats = {v: s for s, v in self._cats['y' if a['horizontal'] else 'x'].items()}
             return [[cats[x]] if x in cats else [] for x in a['x'].tolist()]
         if k in ('box', 'violin'):
             return [self._group_names(a, i) for i in range(len(a['groups']))]
         return None
+
+    def _grips(self):
+        """How far to the left and right of each named stick an interactive SVG's pointer finds it, by its x on the page
+        and whether it stands up: half of GRIP, but no farther than halfway to the next named stick of any call that
+        stands the same way, so that each is found where it is nearest."""
+        found, zero = {True: [], False: []}, float(self._ty(self._base(0.0, self._yscale, self.ylim)))
+        for a in self.artists:
+            if a['kind'] in ('vsegs', 'stems') and a.get('names') is not None:
+                base, tip = (self._ty(a['y0']), self._ty(a['y1'])) if a['kind'] == 'vsegs' else (zero, self._ty(a['y']))
+                for x, up, own in zip(self._tx(a['x']).tolist(), (tip >= base).tolist(), self._own(a)):
+                    if own and math.isfinite(x):
+                        found[up].append(x)
+        out = {}
+        for up, xs in found.items():
+            xs = sorted(set(xs))
+            reach = np.minimum(np.diff(xs, prepend = -np.inf, append = np.inf), GRIP) / 2.0
+            out.update(((x, up), v) for x, v in zip(xs, zip(reach[:-1].tolist(), reach[1:].tolist())))
+        return out
 
     def _focused(self, a, n, own = False):
         """Which of an artist's `n` elements a highlight keeps in full shade: all where none is set or where it names
@@ -3315,9 +3338,12 @@ class Axes:
         xs, ys = self._tx(a['x']), y0 + a['y'] * h if a['frac'] else self._ty(a['y'])
         if a['offset'] is not None:
             xs, ys = xs + a['offset'][:, 0], ys + a['offset'][:, 1]
+        n = len(c.ops)
         for run in _runs(mask):
             if run.stop - run.start > 1:
                 marks.line(c, self.pal, xs[run], ys[run], rgb, a['lw'], a['alpha'], a['dash'])
+        if a.get('names'):
+            marks.tag(c, n, hover = (a['names'], ()))
 
     def _d_vsegs(self, c, a):
         pick, back = self._chosen(c, a, len(a['x']))
@@ -3332,14 +3358,20 @@ class Axes:
             marks.polylines(c, lines, rgb, a['lw'], a['alpha'], cap = 0, dash = a['dash'])
         if getattr(c, 'hover', False) and sticks:
             # As for points drawn in groups, the sticks fade with their panel, and an unpainted line over each, which
-            # the pointer finds, fills in while it is lit
+            # the pointer finds, fills in while it is lit; the named ones and their grips lie over the others
             marks.tag(c, n, hover = ((), ()))
-            names, places = self._own(a), self._places()
+            names, places = self._own(a) or [()] * len(a['x']), self._places()
+            sticks.sort(key = lambda s: len(names[s[0]]))
+            grips = self._grips()
             for i, x, lo, hi, rgb in sticks:
-                at, own = len(c.ops), () if names is None else tuple(names[i])
+                at, own = len(c.ops), tuple(names[i])
+                if own:
+                    _grip_stick(c, x, lo, hi, grips[float(x), bool(hi >= lo)])
+                n = len(c.ops)
                 marks.polyline(c, [x, x], [lo, hi], rgb, a['lw'], 0.0, cap = 0)
-                marks.tag(c, at, part = i, hit = True, hover = (own, own + (self._says('x', a['x'][i], places),
-                                                                            self._says('y', a['y1'][i]))))
+                marks.tag(c, n, hit = True)
+                marks.tag(c, at, part = i, hover = (own, own + (self._says('x', a['x'][i], places),
+                                                                self._says('y', a['y1'][i]))))
 
     def _d_vspan(self, c, a):
         _, y0, _, h = self.rect
@@ -3747,8 +3779,11 @@ class Axes:
         zero = float(self._ty(self._base(0.0, self._yscale, self.ylim)))
         scale = {'needle': 0.35, 'flat': 1.6}.get(pal.bar, 1.0)
         names, places = (self._own(a), self._places()) if getattr(c, 'hover', False) else (None, 0)
+        grips = {} if names is None else self._grips()
         for i, x, y, u, v in zip(keep.tolist(), xs, ys, a['x'][keep], a['y'][keep]):
             n = len(c.ops)
+            if names is not None and names[i]:
+                _grip_stick(c, x, zero, y, grips[float(x), bool(y >= zero)])
             if pal.bar in ('deep', 'soft'):
                 dark, base, light = pal.shades(rgb)
                 hw = a['lw'] / 2.0
@@ -3789,8 +3824,10 @@ class Axes:
         if getattr(c, 'hover', False) and a.get('name') is not None:
             # A thin arrow is hard to find, so an unpainted line along it, part of the same element, widens its grip
             if not a['bend']:
+                n = len(c.ops)
                 marks.polyline(c, [x0 + ux * s0, x1 - ux * s1], [y0 + uy * s0, y1 - uy * s1], a['rgb'],
-                               max(a['lw'], ARROW_GRIP), 0.0, cap = 0)
+                               max(a['lw'], GRIP), 0.0, cap = 0)
+                marks.tag(c, n, grip = True)
             marks.tag(c, at, hover = ((str(a['name']), ), (str(a['name']), )))
 
     def _d_aline(self, c, a):
@@ -4149,8 +4186,8 @@ class Axes:
                 for xy, kept in zip(zip(xs, ys), self._focused(r, len(xs)).tolist()):
                     (held if kept else left).add(xy)
         keys = set().union(*focus)
-        back = lambda a: (not a.get('direct') and not a['frac'] and not a.get('yfrac') and a['s'] not in keys
-                          and (a['x'], a['y']) in left
+        back = lambda a: (not a.get('direct') and not a['frac'] and not a.get('yfrac')
+                          and keys.isdisjoint(a.get('names') or (a['s'], )) and (a['x'], a['y']) in left
                           and (a['x'], a['y']) not in held)
         def fade(n):
             # A glyph's colors, its cut's included, recede all alike, as a heatmap's cells do, since SNFG's are fixed
@@ -4158,6 +4195,15 @@ class Axes:
                 for paint in ('fill_rgb', 'stroke_rgb'):
                     if op.get(paint) is not None:
                         op[paint] = tuple(float(v) for v in pal.recede(np.array([[op[paint]]], dtype = float))[0, 0])
+        # In an interactive SVG, an annotation lights up what it names or shares its text with, such as its point, and
+        # one that names something here answers the pointer in its whole box, not only on its letters
+        named = [r['names'] for r in self.artists if r['kind'] in ('points', 'vsegs', 'stems') and
+                 r.get('names') is not None] if getattr(c, 'hover', False) else []
+        known = {str(v) for names in named for v in names if v is not None}
+        called = lambda a: a.get('names') or (a['s'], )
+        def gripped(a, x, y, box, turn = 0.0):
+            if getattr(c, 'hover', False) and (a.get('names') or a['s'] in known):
+                _grip_box(c, x, y, box, turn)
         for a in texts:
             # What a build-up has not revealed yet keeps its place among the others and draws nothing
             if a['order'] in self._veil or (a.get('direct') and self._veiled(a['order'] - 10 ** 9)):
@@ -4169,12 +4215,13 @@ class Axes:
                 gx, gy, leader, pts = spots[id(a)]
                 if leader:
                     marks.polyline(c, leader[::2], leader[1::2], a['rgb'], 0.5 * pal.spacing, 0.6, cap = 0)
+                gripped(a, gx, gy, self._note(a)[0].extent(pts, self._note(a)[2]))
                 text.draw_glyph(c, self._note(a)[0], gx, gy, pts, (1.0, 1.0, 1.0) if pal.is_dark else
                                 pal.color('paper') if a['halo'] > 0 else None)
                 if focus and back(a):
                     fade(n)
-                # In an interactive SVG, a drawing lights up what shares its label, such as its point, and says it
-                marks.tag(c, n, hover = ((a['s'], ), (a['s'], )), call = a.get('call'))
+                # A drawing also says what it stands for
+                marks.tag(c, n, hover = (called(a), called(a)), call = a.get('call'))
                 continue
             if a.get('direct') in ('cloud', 'peak'):
                 px, py = self._place_direct()[id(a)]
@@ -4204,12 +4251,12 @@ class Axes:
                         marks.polyline(c, [px + 2.0 * k * ux / math.hypot(ux, uy), px + enter * ux],
                                        [py + 2.0 * k * uy / math.hypot(ux, uy), py + enter * uy], a['rgb'], 0.5 * k,
                                        0.6, cap = 0)
+                gripped(a, gx, gy, (left, bottom, right, top))
                 text.draw_glyph(c, g, gx, gy, pts, (1.0, 1.0, 1.0) if pal.is_dark else pal.color('paper') if
                                 a['halo'] > 0 else None)
                 if focus and back(a):
                     fade(n)
-                # In an interactive SVG, a drawing lights up what shares its label, such as its point, and says it
-                marks.tag(c, n, hover = ((a['s'], ), (a['s'], )), call = a.get('call'))
+                marks.tag(c, n, hover = (called(a), called(a)), call = a.get('call'))
                 continue
             ex, ey = px + a['_dx'] + nx - way * 1.5 * k, ty
             if a.get('pin') and math.hypot(ex - px, ey - py) > PIN_LEADER * k:
@@ -4230,6 +4277,8 @@ class Axes:
                     if op.get('stroke_rgb') is not None:
                         op['stroke_rgb'] = pal.recede(op['stroke_rgb'])
             n = len(c.ops)
+            if not a.get('direct') and not a['tag']:
+                gripped(a, px + a['_dx'] + nx, ty, _text_box(a, a['size'] or size, bold), a['rotation'])
             text.draw(c, px + a['_dx'] + nx, ty, a['s'], a['size'] or size, rgb, bold, ha = a['_ha'],
                       va = a['va'], rotation = a['rotation'], halo = a['halo'], halo_color = pal.color('paper'),
                       linespacing = a['linespacing'], tracking = a.get('tracking', 0.0))
@@ -4241,8 +4290,8 @@ class Axes:
             if a.get('direct'):
                 marks.tag(c, n, series = self.legend_items[a['order'] - 10 ** 9][0], hover = ((), ()))
             elif not a['frac'] and not a.get('placed'):
-                # An annotation lights up what shares its text, such as its point, and says nothing it does not show
-                marks.tag(c, n, hover = ((a['s'], ), ()))
+                # Text says nothing it does not show
+                marks.tag(c, n, hover = (called(a), tuple(v for v in called(a) if v not in a['s'])))
             marks.tag(c, n, call = a.get('call'))
             if a['tag']:
                 for op in c.ops[n:]:
@@ -4377,6 +4426,40 @@ class Axes:
                           halo_color = pal.color('paper'))
             # In an interactive SVG, it lights up what it names, and needs no hover text of its own
             marks.tag(c, n, name = 'legend ' + s, series = self.legend_items[i][0], hover = ((), ()))
+
+
+def _names(name):
+    """What a label or a line belongs to, one name or several, as a tuple, or None."""
+    return None if name is None else (name, ) if isinstance(name, str) else tuple(str(v) for v in name)
+
+
+def _grip_stick(c, x, base, tip, reach):
+    """An unpainted line over a stick, as wide as its grip and a little past its tip."""
+    n, (left, right) = len(c.ops), reach
+    tip += math.copysign(GRIP / 2.0, tip - base)
+    marks.polyline(c, [x + (right - left) / 2.0] * 2, [base, tip], (0.0, 0.0, 0.0), left + right, 0.0, cap = 0)
+    marks.tag(c, n, grip = True)
+
+
+def _grip_box(c, x, y, box, turn = 0.0):
+    """An unpainted box, (left, bottom, right, top) around (x, y) and turned about it, behind a label."""
+    n, (left, bottom, right, top) = len(c.ops), box
+    s, t = math.sin(math.radians(turn)), math.cos(math.radians(turn))
+    corners = [(x + u * t - v * s, y + u * s + v * t) for u, v in ((left, bottom), (right, bottom), (right, top),
+                                                                 (left, top))]
+    marks.polygon(c, [u for u, _ in corners], [v for _, v in corners], (0.0, 0.0, 0.0), 0.0)
+    marks.tag(c, n, grip = True)
+
+
+def _text_box(a, size, bold):
+    """The (left, bottom, right, top) of a text artist's lines around its place, before it is turned."""
+    lines, step = a['s'].count('\n'), size * a['linespacing']
+    w = text.width(a['s'], size, bold, a.get('tracking', 0.0))
+    left = {'left': 0.0, 'center': -w / 2.0, 'right': -w}[a['_ha']]
+    foot = {'baseline': 0.0, 'center': -text.CAP_HEIGHT * size / 2.0, 'top': -text.CAP_HEIGHT * size,
+            'bottom': 0.22 * size}[a['va']]
+    above = {'center': 0.5, 'bottom': 1.0}.get(a['va'], 0.0) * lines * step
+    return left, foot + above - lines * step - 0.22 * size, left + w, foot + above + text.CAP_HEIGHT * size
 
 
 def _recorded(method):

@@ -4401,9 +4401,12 @@ def test_named_arrows_and_annotations_answer_the_mouse():
     ax.off()
     plain = fig._canvas().ops
     hover = fig._canvas(hover = True, layout = False).ops
-    # Each named arrow gains an unpainted grip as wide as the pointer needs, and nothing else changes
-    grips = [o for o in hover if o['kind'] == 'path' and o['stroke'] and o['stroke_alpha'] == 0.0]
-    assert len(grips) == 2 and all(o['line_width'] == vc.axes.ARROW_GRIP for o in grips)
+    # Each named arrow gains an unpainted grip as wide as the pointer needs, and each label of a point its whole box,
+    # and nothing else changes
+    grips = [o for o in hover if o.get('grip')]
+    lines = [o for o in grips if o['stroke']]
+    assert len(lines) == 2 and all(o['line_width'] == vc.axes.GRIP and o['stroke_alpha'] == 0.0 for o in lines)
+    assert len(grips) == 4 and all(o['fill_alpha'] == 0.0 for o in grips if o['fill'])
     assert [{k: v for k, v in o.items() if k not in vc.figure.TAGS} for o in hover if o not in grips] == plain
     texts, table = json.loads(re.search(r'var T = (.*?), word = ', fig.to_svg(interactive = True)).group(1))
     rows = [([texts[k] for k in names], [texts[k] for k in said]) for names, said, *_ in table]
@@ -5281,7 +5284,8 @@ def test_an_interactive_svg_is_the_page_as_drawn_with_hover_text_and_links(palet
     plain = fig._canvas().ops
     hover = fig._canvas(hover = True, layout = False).ops
     # The same page, with an unpainted disc over each point that a flat palette draws in one path
-    assert [{k: v for k, v in o.items() if k not in vc.figure.TAGS} for o in hover if not o.get('hit')] == plain
+    assert [{k: v for k, v in o.items() if k not in vc.figure.TAGS} for o in hover
+            if not o.get('hit') and not o.get('grip')] == plain
     hits = [o for o in hover if o.get('hit')]
     assert all(o['fill_alpha'] == 0.0 for o in hits) and len(hits) == (24 if fig.pal.point == 'flat' else 0)
     svg = fig.to_svg(interactive = True)
@@ -5357,11 +5361,15 @@ def test_sticks_take_names_a_highlight_and_hover_text():
     stems = [(o.get('part'), bool(o.get('mark'))) for o in ops if o.get('artist') == 'stems 0']
     assert {p for p, _ in stems} == {0, 1} and all(mark == (p == 1) for p, mark in stems)
     assert max(i for i, (p, _) in enumerate(stems) if p == 0) < min(i for i, (p, _) in enumerate(stems) if p == 1)
-    # An interactive SVG is the same page, with an unpainted line over each stick, and names each under the mouse
+    # An interactive SVG is the same page, with an unpainted line over each stick and a wider one where the pointer
+    # finds it, and names each under the mouse
     hover = fig._canvas(hover = True, layout = False).ops
     hits = [o for o in hover if o.get('hit')]
     assert len(hits) == 3 and all(o['stroke_alpha'] == 0.0 for o in hits)
-    assert [{k: v for k, v in o.items() if k not in vc.figure.TAGS} for o in hover if not o.get('hit')] == plain
+    grips = [o for o in hover if o.get('grip')]
+    assert len(grips) == 5 and all(o['stroke_alpha'] == 0.0 and o['line_width'] == vc.axes.GRIP for o in grips)
+    assert [{k: v for k, v in o.items() if k not in vc.figure.TAGS} for o in hover
+            if not o.get('hit') and not o.get('grip')] == plain
     svg = fig.to_svg(interactive = True)
     texts, table = json.loads(re.search(r'var T = (.*?), word = ', svg).group(1))
     said = [[texts[k] for k in row[1]] for row in table]
@@ -5393,6 +5401,45 @@ def test_a_spectrums_peaks_read_to_the_decimals_that_tell_them_apart_and_need_no
     # and a highlight passes it by
     ax.highlight(['y10'])
     assert ax._focused(ax.artists[0], 3).tolist() == [False, False, True]
+
+
+def test_a_peak_its_label_and_its_leader_light_up_together():
+    import json
+    fig, ax = vc.subplots(figsize = (4, 3), palette = 'lumen')
+    ax.vlines([100.0, 100.5, 101.0, 180.0], 0.0, [100.0, 40.0, 60.0, 30.0], names = ['HexNAc-H2O', None, 'b_{2}', 'y'])
+    ax.annotate('abc', (150.0, 80.0), glyph = _beads, name = 'HexNAc-H2O')
+    ax.annotate('-H2O', (150.0, 80.0), offset = (20.0, 0.0), name = ['HexNAc-H2O'], rotation = 90.0)
+    ax.plot([100.0, 150.0], [100.0, 80.0], color = 'muted', lw = 0.5, name = 'HexNAc-H2O')
+    ax.annotate('b_{2}', (101.0, 60.0), offset = (0.0, 3.0))
+    ax.annotate('a note', (170.0, 80.0))
+    plain = fig._canvas().ops
+    hover = fig._canvas(hover = True, layout = False).ops
+    assert [{k: v for k, v in o.items() if k not in vc.figure.TAGS} for o in hover
+            if not o.get('hit') and not o.get('grip')] == plain
+    texts, table = json.loads(re.search(r'var T = (.*?), word = ', fig.to_svg(interactive = True)).group(1))
+    rows = [([texts[k] for k in names], [texts[k] for k in said]) for names, said, *_ in table]
+    # The leader, the drawing with the loss beside it, which are one element, and the stick share the peak's name, and
+    # all but the leader say it
+    assert sorted(len(said) for names, said in rows if names == ['HexNAc-H2O']) == [0, 1, 3]
+    assert (['b_{2}'], []) in rows and (['a note'], []) in rows
+    # Every named stick is found nearest to it, over the peak without a name between them, and no farther than its grip
+    grips = [o for o in hover if o.get('grip') and o['stroke']]
+    widths = [o['line_width'] for o in grips]
+    near = float(ax._tx(101.0) - ax._tx(100.0))
+    assert near < vc.axes.GRIP and widths == pytest.approx([(vc.axes.GRIP + near) / 2] * 2 + [vc.axes.GRIP])
+    # and so do those of another call, though not one that hangs from the axis
+    ax.vlines([100.7, 101.2], 0.0, [20.0, -20.0], names = ['z', 'w'])
+    grips = {round(x, 4): v for (x, up), v in ax._grips().items() if up}
+    at = lambda x: round(float(ax._tx(x)), 4)
+    assert len(grips) == 4 and grips[at(101.0)][0] == pytest.approx(0.15 * near) and grips[at(101.0)][1] == 4.5
+    ax.artists.pop()
+    # A label that names something here answers in its whole box, turned with it, and a note only on its letters
+    assert sum(1 for o in hover if o.get('grip') and o['fill']) == 3
+    left, bottom, right, top = vc.axes._text_box(ax.artists[2], 10.0, False)
+    assert (left, right) == (0.0, pytest.approx(vc.text.width('-H2O', 10.0))) and bottom < 0.0 < top
+    # A highlight of the peak keeps its leader too
+    ax.highlight(['HexNAc-H2O'])
+    assert ax._focused(ax.artists[3], 1).all() and not ax._focused(ax.artists[0], 4)[1:].any()
 
 
 def test_a_palette_dresses_a_web_page_in_both_themes():
