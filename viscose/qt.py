@@ -2,6 +2,7 @@
 the qt extra and is imported on its own, so that `import viscose` never loads Qt."""
 import math
 import os
+import re
 from functools import lru_cache
 from typing import NamedTuple
 import numpy as np
@@ -73,8 +74,8 @@ def save_dialog(parent, title, path):
     """Asks where to save a figure, in any format it saves as (SAVE_FORMATS), starting at `path`, whose suffix picks
     the file type offered first. Gives the path and what save takes for the file type chosen, so that
     figure.save(path, **how) writes it: an SVG with hover text gives {'interactive': True}, a name typed without a
-    suffix takes the file type's, and one typed with another suffix is saved as that suffix says; (None, None) when
-    cancelled."""
+    suffix, such as volcano_p0.05, takes the file type's, and one typed with another suffix is saved as that suffix
+    says; (None, None) when cancelled."""
     path = str(path)
     first = next((k for k, _ in SAVE_FORMATS if k.endswith(f'(*{os.path.splitext(path)[1].lower()})')),
                  SAVE_FORMATS[0][0])
@@ -82,7 +83,8 @@ def save_dialog(parent, title, path):
     if not path:
         return None, None
     suffix, typed = chosen[chosen.rfind('*') + 1:-1], os.path.splitext(path)[1].lower()
-    if not typed:
+    # What follows a dot is a suffix where it reads as one, a letter first
+    if not re.fullmatch(r'\.[a-z][a-z0-9]{1,4}', typed):
         path, typed = path + suffix, suffix
     return path, dict(SAVE_FORMATS).get(chosen, {}) if typed == suffix else {}
 
@@ -184,10 +186,16 @@ def paint_page(figure, dpi, layout = True):
     return image
 
 
+def _typed(s):
+    """Text as typed in a field of one line, where \\n is a line break, but not within math, where a command such as
+    \\nu starts so."""
+    return ''.join('$%s$' % v if i % 2 else v.replace('\\n', '\n') for i, v in enumerate(text._MATH.split(s)))
+
+
 def _limit_text(v, dated):
     """An axis limit as a field shows it: a number, or on an axis of dates its date, with its time where it has one."""
     if not dated:
-        return '%g' % v
+        return '%.12g' % v
     d = _date(v)
     return d.strftime('%Y-%m-%d %H:%M:%S.%f' if d.microsecond else '%Y-%m-%d %H:%M:%S' if d.second else
                       '%Y-%m-%d %H:%M' if d.hour or d.minute else '%Y-%m-%d')
@@ -352,9 +360,11 @@ class Canvas(QWidget):
             now = self.event_at(event)
             ax = self.figure.axes[0]
             x0, y0, w, h = ax.rect
-            dx, dy = (now.x - at.x) / w * (xlim[1] - xlim[0]), (now.y - at.y) / h * (ylim[1] - ylim[0])
-            ax.set_xlim(xlim[0] - dx, xlim[1] - dx)
-            ax.set_ylim(ylim[0] - dy, ylim[1] - dy)
+            # Moved in each axis's own scale, so that a log axis follows the mouse too
+            for moved, size, (lo, hi), (forward, back), setter in (
+                    (now.x - at.x, w, xlim, ax._xwarp, ax.set_xlim), (now.y - at.y, h, ylim, ax._ywarp, ax.set_ylim)):
+                lo, hi = (float(forward(np.float64(v))) for v in (lo, hi))
+                setter(*(float(back(v - moved / size * (hi - lo))) for v in (lo, hi)))
             self.draw_idle()
             return
         x0, y0, w, h = self.figure.axes[0].rect
@@ -531,6 +541,9 @@ class ChartView(QWidget):
                            size = (self.figure.width / 72, self.figure.height / 72))
         shown.set_size(shown.width / 72, shown.height / 72)
         self.finished, self.canvas.figure, self.canvas.span, self.canvas.rings = figure, shown, None, []
+        # Its toolbar's views were of the figure before
+        if self.canvas.toolbar is not None:
+            self.canvas.toolbar.views, self.canvas.toolbar.position = [], -1
         self.canvas.draw_idle()
         return shown
 
@@ -546,7 +559,10 @@ class ChartView(QWidget):
     def set_palette(self, palette):
         """Shows the chart in another palette, such as the dark version of its own when an app's window turns dark: the
         figure shown is drawn again in it on the page the view holds, and every figure after it takes it."""
+        was = self.figure.axes
         self.palette, self.canvas.figure = palette, self.figure.in_palette(palette)
+        # Selection rings on the same axes as drawn again
+        self.canvas.rings = [(self.figure.axes[was.index(ax)], x, y) for ax, x, y in self.canvas.rings if ax in was]
         self.canvas.draw_idle()
 
     def for_file(self):
@@ -787,7 +803,7 @@ class Sheet(QWidget):
                 typing.hide()
                 typing.deleteLater()
                 if keep:
-                    self.retyped.emit(element, typing.text().replace('\\n', '\n'))
+                    self.retyped.emit(element, _typed(typing.text()))
         typing.returnPressed.connect(lambda: done(True))
         typing.editingFinished.connect(lambda: done(False))
         self.typing = typing
@@ -949,8 +965,9 @@ class FigureEditor(QWidget):
             caption = CAPTIONS.get(prop, prop.capitalize())
             if prop in ('text', 'title', 'subtitle', 'label'):
                 field = QLineEdit(str(value or '').replace('\n', '\\n'))
-                field.editingFinished.connect(lambda p = prop, w = field: self.change(
-                    p, w.text().replace('\\n', '\n') or (None if p == 'label' else '')))
+                # A field left as it was changes nothing
+                field.editingFinished.connect(lambda p = prop, w = field, was = field.text(): w.text() == was or
+                                              self.change(p, _typed(w.text()) or (None if p == 'label' else '')))
             elif prop == 'color':
                 # The palette's shades as swatches, its text colors, any other color, and the palette's own choice
                 field = QWidget()
@@ -1014,8 +1031,8 @@ class FigureEditor(QWidget):
                         b.isChecked() for b in sides)))
             elif prop == 'highlight':
                 field = QLineEdit('; '.join(value or ()), placeholderText = 'nothing, names apart by ;')
-                field.editingFinished.connect(lambda w = field: self.change('highlight', [
-                    k.strip() for k in w.text().split(';') if k.strip()] or None))
+                field.editingFinished.connect(lambda w = field, was = field.text(): w.text() == was or self.change(
+                    'highlight', [k.strip() for k in w.text().split(';') if k.strip()] or None))
             elif prop in ('bold', 'grid', 'legible', 'highlit'):
                 field = QCheckBox()
                 field.setTristate(prop == 'bold')
@@ -1035,7 +1052,8 @@ class FigureEditor(QWidget):
                     row.addWidget(edge)
                     ends.append(edge)
                 for edge in ends:
-                    edge.editingFinished.connect(lambda p = prop, ends = ends, d = dated: self.limits(p, ends, d))
+                    edge.editingFinished.connect(lambda w = edge, was = edge.text(), p = prop, ends = ends, d = dated:
+                                                 w.text() == was or self.limits(p, ends, d))
             elif prop == 'shown':
                 field = QPushButton('Remove')
                 field.clicked.connect(self.remove)
@@ -1077,7 +1095,7 @@ class FigureEditor(QWidget):
         if path:
             try:
                 self.figure.save(path, **how)
-                self.status.setText('Saved ' + path)
+                self.status.setText(f'Saved {path}')
             except Exception as error:
                 self.status.setText(str(error))
 
@@ -1396,7 +1414,7 @@ class FigureBuilder(QWidget):
         except Exception as error:
             self.status.setText(f'Could not write {path}: {error}')
             return None
-        self.status.setText('Saved ' + path)
+        self.status.setText(f'Saved {path}')
         return path
 
 

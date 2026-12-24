@@ -283,7 +283,7 @@ def name_ops(ops):
             base += ' #%d' % k if k else ''
         n = seen.get(base, 0)
         seen[base] = n + 1
-        op['_name'] = MORPH + base + (' (%d)' % n if n else '')
+        op['_name'] = MORPH + text.clean(base) + (' (%d)' % n if n else '')
 
 
 class _Slide:
@@ -548,7 +548,7 @@ class _Slide:
                 body.append('<a:r><a:rPr lang="en-US"%s kern="0" dirty="0"><a:solidFill>%s</a:solidFill>%s'
                             '<a:latin typeface=%s/><a:cs typeface=%s/></a:rPr><a:t>%s</a:t></a:r>'
                             % (attrs, self.theme.color(op['fill_rgb'], op['fill_alpha'], 'glyph' in op), glow,
-                               quoteattr(_family(op['ttf'])), quoteattr(_family(op['ttf'])), escape(t)))
+                               quoteattr(_family(op['ttf'])), quoteattr(_family(op['ttf'])), escape(text.clean(t))))
         return ('<p:sp><p:nvSpPr><p:cNvPr id="%d" name=%s>%s</p:cNvPr><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>'
                 '<p:spPr><a:xfrm%s><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></a:xfrm><a:prstGeom prst="rect">'
                 '<a:avLst/></a:prstGeom><a:noFill/></p:spPr><p:txBody><a:bodyPr wrap="none" lIns="0" tIns="0" rIns="0" '
@@ -583,7 +583,7 @@ class _Slide:
         return ('<p:sp><p:nvSpPr><p:cNvPr id="%d" name="%sfigure" descr=%s/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>'
                 '<a:xfrm><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/>'
                 '</a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></p:spPr></p:sp>'
-                % (self._id(), MORPH, quoteattr(self.fig.alt_text), round(x), round(y), round(self.fig.width * self.k),
+                % (self._id(), MORPH, quoteattr(self.fig._told()), round(x), round(y), round(self.fig.width * self.k),
                    round(self.fig.height * self.k)))
 
 

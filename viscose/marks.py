@@ -589,12 +589,24 @@ def points(c, pal, xs, ys, area, rgb, alpha = 1.0, marker = 'o', edge = None, id
 
 
 def line(c, pal, xs, ys, rgb, lw = None, alpha = 1.0, dash = None):
-    """A line in the palette's manner, with its glow under it as strokes of its color, ever wider and fainter."""
+    """A line in the palette's manner, with its glow under it as strokes of its color, ever wider and fainter. Round
+    ends lengthen every dash by the line's width, which closes the gaps of a wide line. Where they would, each dash
+    gives them up, down to a dot, and each gap makes room for them, in a pattern large enough that the narrowest gap is
+    as wide as the line, and a dash at least as long as its gap is twice as long as wide."""
     lw = pal.line_width if lw is None else lw
     cap = 0 if pal.bar == 'needle' else 1
+    wide = lw * (pal.crust or 1.0)
+    if dash and cap:
+        dash = tuple(dash) * (1 + len(dash) % 2)
+        gap = min(dash[1::2])
+        if 0 < gap < 1.4 * wide:
+            on = max(dash[::2])
+            k = max(1.0, wide / gap, 2.0 * wide / on if on >= gap else 0.0)
+            dash = tuple(v * k + wide if i % 2 else max(v * k - wide, 0.01) for i, v in enumerate(dash))
     if pal.glow and getattr(c, 'stamp_dpi', None):
-        # Raster output blends strokes of one color once, the line too where it shares the glow's ends and has no dashes
-        both = dash is None and cap == 1
+        # Raster output blends strokes of one color once, the line too where it shares the glow's ends and has no
+        # dashes, and no crust to lie over
+        both = dash is None and cap == 1 and not pal.crust
         p = c.beginPath()
         p.moveTo(xs[0], ys[0])
         for x, y in zip(xs[1:], ys[1:]):

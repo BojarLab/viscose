@@ -26,10 +26,15 @@ def __getattr__(name):
         from .motion import animate
         globals().update(deck = deck, animate = animate)
         return globals()[name]
-    if name in ('drawingml', 'motion'):
+    # Qt loads only once vc.qt is asked for, and only where it is installed
+    if name in ('drawingml', 'motion', 'qt'):
         from importlib import import_module
         return import_module('.' + name, __name__)
     raise AttributeError(f"module 'viscose' has no attribute {name!r}")
+
+
+def __dir__():
+    return sorted({*globals(), *__all__})
 
 
 __all__ = ['Axes', 'Figure', 'Medium', 'Palette', 'Press', 'animate', 'clustermap', 'compose', 'dark_mode', 'deck',

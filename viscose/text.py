@@ -5,13 +5,15 @@ import math
 import os
 import re
 import threading
+import warnings
 from io import BytesIO
 from glycorender import pdfwrite
 from glycorender.pdfwrite import TTFont, italic_of, pdfmetrics
 
 
 CAP_HEIGHT = 0.72
-_RUN = re.compile(r'[_^]\{[^}]*\}|[^_^]+|[_^]')
+# A run in the line, a raised or lowered one, which can hold one of its own, or a bare mark
+_RUN = re.compile(r'[_^]\{(?:[^{}]|[_^]\{[^{}]*\})*\}|[^_^]+|[_^]')
 # Sub- and superscript characters, which fonts mostly lack, as runs of their own
 _SCRIPTS = str.maketrans({**{c: f'_{{{v}}}' for c, v in zip('₀₁₂₃₄₅₆₇₈₉₊₋', '0123456789+-')},
                           **{c: f'^{{{v}}}' for c, v in zip('⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻', '0123456789+-')}})
@@ -19,16 +21,17 @@ _SCRIPTS = str.maketrans({**{c: f'_{{{v}}}' for c, v in zip('₀₁₂₃₄₅�
 
 # The family a figure is laid out and drawn in, per thread, as figures can be drawn on worker threads side by side
 _family = threading.local()
-# Families whose files this machine lacks, so that each is looked for once
-_missing = set()
+# Families whose files this machine lacks, so that each is looked for once, and characters a font was found to lack
+_missing, _blank = set(), set()
+# What XML cannot hold, control characters among them, which text pasted from elsewhere can bring along
+_UNFIT = re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]')
 
 
 @contextlib.contextmanager
 def family(font, top = None, bottom = None):
     """Text measured and drawn in a palette's (name, regular file, bold file[, italic file, bold italic file]) family
-    while inside, or in the default
-    family for an empty one; lines at most `top` points large and no run of them, sub- and superscripts included,
-    under `bottom`, as a medium's type asks (see Figure.for_medium)."""
+    while inside, or in the default family for an empty one; lines at most `top` points large and no run of them, sub-
+    and superscripts included, under `bottom`, as a medium's type asks (see Figure.for_medium)."""
     before = getattr(_family, 'font', ()), getattr(_family, 'top', None), getattr(_family, 'bottom', None)
     _family.font, _family.top, _family.bottom = tuple(font), top, bottom
     try:
@@ -44,22 +47,24 @@ def fonts():
     are there ('X-Italic' and 'X-BoldItalic', which italic_of finds), so that italic never brings in another family;
     a family without them leans its upright faces by SLANT."""
     font = getattr(_family, 'font', ())
-    if font and font[0] not in _missing:
+    if font and font not in _missing:
         name, regular, bold, *italics = font
         if name + '-Bold' not in pdfmetrics.fonts:
             try:
                 pdfmetrics.registerFont(TTFont(name, regular))
                 pdfmetrics.registerFont(TTFont(name + '-Bold', bold))
             except FileNotFoundError:
-                _missing.add(name)
-            if name not in _missing and len(italics) == 2:
+                _missing.add(font)
+                warnings.warn(f"The palette's font {name} ({regular}, {bold}) is not on this machine, so its text is "
+                              'set in the house font', stacklevel = 2)
+            if font not in _missing and len(italics) == 2:
                 try:
                     faces = TTFont(name + '-Italic', italics[0]), TTFont(name + '-BoldItalic', italics[1])
                     pdfmetrics.registerFont(faces[0])
                     pdfmetrics.registerFont(faces[1])
                 except FileNotFoundError:
                     pass
-        if name not in _missing:
+        if font not in _missing:
             return name, name + '-Bold'
     # The house family, which glycorender registers once for GlycoDraw and viscose alike
     name = pdfwrite.register_bundled_fonts()
@@ -115,12 +120,26 @@ def runs(text):
     if '$' in text:
         text = ''.join(_reading(_parse(_tokens(v))) if i % 2 else v.replace('\\$', '$')
                        for i, v in enumerate(_MATH.split(text)))
-    for piece in _RUN.findall(text.translate(_SCRIPTS)):
+    if '{' in text or not text.isascii():
+        # A script character within a script, as in H_{x²}, reads as its plain digit there
+        text = ''.join(_flat(v) if v[0] in '_^' and len(v) > 2 else v.translate(_SCRIPTS) for v in _RUN.findall(text))
+    for piece in _RUN.findall(text):
         if piece[0] in '_^' and len(piece) > 2:
             out.append((piece[2:-1], -0.22 if piece[0] == '_' else 0.38, 0.7))
         else:
             out.append((piece, 0.0, 1.0))
     return out
+
+
+def _flat(script):
+    """A _{} or ^{} run without scripts of its own, whose characters stay in line."""
+    inner = re.sub(r'[_^]\{([^{}]*)\}', r'\1', script[2:-1].translate(_SCRIPTS))
+    return script[:2] + inner + '}'
+
+
+def clean(text):
+    """Text as an XML file can hold it: a control character, which some copied text brings along, is left out."""
+    return _UNFIT.sub('', text)
 
 
 def reading(text):
@@ -189,22 +208,27 @@ def _tokens(tex):
     return _TOKEN.findall(tex)
 
 
-def _parse(tokens, stop = None):
+def _parse(tokens, stop = None, one = False):
     """Math as nodes: ('t', text, italic), ('script', base, sub, sup), ('frac', num, den), ('sqrt', index, radicand),
     ('accent', name, base), ('snfg', glycan), and ('space', ems), from tokens, which it takes from the front, up to
-    `stop`."""
+    `stop`, or the first node alone with `one`."""
     out = []
+    def ahead():
+        # The next token past any space, which TeX skips before an argument
+        while tokens and tokens[0].isspace():
+            tokens.pop(0)
+        return tokens[0] if tokens else '}'
     def group():
-        # One argument: a braced group, or else the next single token
-        if not tokens:
+        # One argument: a braced group, or else the next piece whole, such as a command with arguments of its own
+        if ahead() == '}':
             return []
         if tokens[0] == '{':
             tokens.pop(0)
             return _parse(tokens, '}')
-        return _parse([tokens.pop(0)])
+        return _parse(tokens, one = True)
     def words():
         # Text as written, spaces and all, with symbols named by their commands
-        if not tokens or tokens[0] != '{':
+        if ahead() != '{':
             return tokens.pop(0) if tokens else ''
         tokens.pop(0)
         depth, got = 1, []
@@ -237,7 +261,7 @@ def _parse(tokens, stop = None):
                 node = ('frac', num, group())
             elif name == 'sqrt':
                 index = []
-                if tokens and tokens[0] == '[':
+                if ahead() == '[':
                     tokens.pop(0)
                     index = _parse(tokens, ']')
                 node = ('sqrt', index, group())
@@ -262,6 +286,8 @@ def _parse(tokens, stop = None):
             # Letters are variables, set in italic; a hyphen is a minus
             node = ('t', '−' if t == '-' else t, t.isascii() and t.isalpha())
         out.append(node)
+        if one:
+            break
     # A relation takes a thick space on either side and an operator between two operands a medium one, as TeX sets
     # them, while a sign that leads, such as a minus, takes none
     spaced = []
@@ -291,8 +317,8 @@ def _reading(nodes):
         elif kind == 'group':
             out.append(_reading(node[1]))
         elif kind == 'script':
-            out.append(_reading([node[1]]) + ('_{%s}' % _reading(node[2]) if node[2] else '') +
-                       ('^{%s}' % _reading(node[3]) if node[3] else ''))
+            out.append(_reading([node[1]]) + ''.join(_flat('%s{%s}' % (mark, _reading(part))) for mark, part in
+                                                     (('_', node[2]), ('^', node[3])) if part))
         elif kind == 'frac':
             out.append('%s/%s' % (wrap(_reading(node[1])), wrap(_reading(node[2]))))
         elif kind == 'sqrt':
@@ -412,9 +438,14 @@ def _set(nodes, name, size, x, rise, k, fit):
     return pieces, x, top, bottom
 
 
-def spaced(pal, text):
-    """A palette's treatment of axis names: capitals, where the palette asks for them."""
-    return str(text).upper() if pal.caps else str(text)
+def spaced(pal, text, caps = None):
+    """A palette's treatment of axis names, or with `caps` of another line: capitals, where the palette asks for them,
+    but never in math, whose commands and variables would come out as others, nor of Greek letters, as a capital alpha
+    or mu reads as an A or an M."""
+    if not (pal.caps if caps is None else caps):
+        return str(text)
+    return ''.join('$%s$' % part if i % 2 else re.sub('[^\u00b5\u0370-\u03ff]+', lambda m: m.group().upper(), part)
+                   for i, part in enumerate(_MATH.split(str(text))))
 
 
 # Characters set in a tabular figure's cell, and those of numbers whose kerning a tabular column leaves out
@@ -580,6 +611,12 @@ def draw(c, x, y, text, size, color, bold = False, ha = 'left', va = 'baseline',
         c.rotate(rotation)
     texts, rules = [p for p in pieces if isinstance(p[0], str)], [p for p in pieces if p[0] is None]
     symbols = [p for p in pieces if isinstance(p[0], int)]
+    # Said once for each character, as it draws as the font's empty box
+    ttf = pdfmetrics.fonts[name].ttf
+    lacking = {ch for p in texts for ch in p[0] if not ttf.gid(ch) and (name, ch) not in _blank and ch.isprintable()}
+    if lacking:
+        _blank.update((name, ch) for ch in lacking)
+        warnings.warn(f"The font {name} has no {', '.join(map(repr, sorted(lacking)))}, which draws as an empty box")
     def ruled(width, rgb):
         # A fraction's bar, a root's sign, and an accent's rule, as strokes in the text's color
         for _, points, thick in rules:
@@ -667,7 +704,8 @@ GLYPHS = {'glycan': _glycan}
 def register_glyphs(name, maker):
     """Makes `name` usable wherever labels take glyphs, such as tick_params(glyphs = name): `maker(label, vertical)`
     returns the label's drawing, as SVG or an object with as_svg(), or None to keep the label as text. `vertical` asks
-    for a drawing that runs up the page, as under a crowded x axis."""
+    for a drawing that runs up the page, as under a crowded x axis. The built-in 'glycan' draws with glycowork, whose
+    import makes Aura the palette of later figures unless set_palette has chosen one."""
     GLYPHS[name] = maker
     glyph.cache_clear()
 

@@ -1,6 +1,8 @@
 """Palettes: a few colors in shades, plus the special effects that belong to each palette, and the color science that
 keeps them legible on screen and true in print."""
+import functools
 import itertools
+import re
 import struct
 import threading
 from contextlib import contextmanager
@@ -52,7 +54,16 @@ CSS = {'aliceblue': '#F0F8FF', 'antiquewhite': '#FAEBD7', 'aqua': '#00FFFF', 'aq
 def _hex(c):
     # The short form only counts with its #, so that a three-letter typo stays an unknown color
     c = c[1] * 2 + c[2] * 2 + c[3] * 2 if len(c) == 4 and c[0] == '#' else c.lstrip('#')
+    if len(c) not in (6, 8):
+        raise ValueError(f'{c!r} is no hex color')
     return tuple(int(c[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+
+
+def _selector(dark_when):
+    """The CSS selector of a page's dark state, or None, checked, as another character could end the rule it opens."""
+    if dark_when is not None and re.search(r'[{}<&;@]', dark_when):
+        raise ValueError(f'dark_when has to be a CSS selector, such as body.quarto-dark, got {dark_when!r}')
+    return dark_when
 
 
 def mix(c, f, to = (1.0, 1.0, 1.0)):
@@ -150,17 +161,20 @@ def apca(color, page):
     return 0.0 if abs(sapc) < 0.1 else (abs(sapc) - 0.027) * 100.0
 
 
+@functools.lru_cache(maxsize = 4096)
 def seen(rgb):
-    """A color as normal vision and as protanopia, deuteranopia, and tritanopia see it, as OKLab rows."""
+    """A color, as a tuple, as normal vision and as protanopia, deuteranopia, and tritanopia see it, as OKLab rows."""
     lin = _linear(rgb)
-    rows = [lin] + [np.clip(m @ lin, 0.0, 1.0) for m in CVD.values()]
-    return np.cbrt(np.array(rows) @ _LMS.T) @ _LAB.T
+    rows = np.cbrt(np.array([lin] + [np.clip(m @ lin, 0.0, 1.0) for m in CVD.values()]) @ _LMS.T) @ _LAB.T
+    # Everyone who asks for the color shares it
+    rows.flags.writeable = False
+    return rows
 
 
 def apart(c1, c2):
     """How far apart two colors stay for every reader: their least OKLab distance under normal vision and the three
     simulated deficiencies."""
-    return float(np.linalg.norm(seen(c1) - seen(c2), axis = 1).min())
+    return float(np.linalg.norm(seen(tuple(c1)) - seen(tuple(c2)), axis = 1).min())
 
 
 def legible(rgb, page, target, step = 0.01):
@@ -265,6 +279,9 @@ class Palette:
                                  f'got {getattr(self, setting)!r}')
         if len(self.a) != 4 or len(self.b) != 4:
             raise ValueError('A palette has two hues of four shades each, from dark to pale')
+        for shade in (*self.a, *self.b, self.ink, self.muted, self.faint, self.paper):
+            # As hex, which marks, stylesheets, and dark versions read them as
+            _hex(shade)
         if self.font and len(self.font) not in (3, 5):
             raise ValueError("A palette's font is (name, regular file, bold file), with an italic and a bold italic "
                              "file after them where the family has them")
@@ -275,7 +292,11 @@ class Palette:
         """An RGB triple from a palette name (a0 to b3, ink, muted, faint, paper), a hex string, a CSS name or a
         tuple."""
         if c is None or isinstance(c, (tuple, list, np.ndarray)):
-            return None if c is None else tuple(float(v) for v in c[:3])
+            rgb = None if c is None else tuple(float(v) for v in c[:3])
+            if rgb is not None and (len(rgb) < 3 or not all(-1e-6 <= v <= 1.0 + 1e-6 for v in rgb)):
+                raise ValueError(f'A color in numbers is red, green, and blue from 0 to 1, got {tuple(c)!r}')
+            return rgb
+        c = str(c)
         if c in NAMED:
             return None if NAMED[c] is None else _hex(NAMED[c])
         if len(c) == 2 and c[0] in 'ab' and c[1] in '0123':
@@ -299,14 +320,20 @@ class Palette:
         --vc-b3, --vc-ink, --vc-muted, --vc-faint, and --vc-paper on :root, to be used as var(--vc-a1). The dark version
         follows (`dark`: True, a color for its page as in fig.save's `themes`, or False for none), in force where the
         reader's system is dark, or, for a page with a theme switch of its own, within the CSS selector `dark_when`, as
-        in fig.save, so page and figures turn together."""
+        in fig.save, so page and figures turn together. A palette that is dark already dresses a page that is always
+        dark."""
+        if dark_when is not None and (not dark or self.is_dark):
+            raise ValueError('dark_when names when a light palette turns into its dark version, which ' +
+                             ('dark = False leaves out' if not dark else f'{self.name} already is; use the light one'))
+        if not re.fullmatch(r'-?[A-Za-z_][\w-]*', prefix):
+            raise ValueError(f"A prefix starts the names of CSS properties, such as 'vc' in --vc-a0, got {prefix!r}")
         names = ['a0', 'a1', 'a2', 'a3', 'b0', 'b1', 'b2', 'b3', 'ink', 'muted', 'faint', 'paper']
         rules = lambda pal, scheme: 'color-scheme:%s;%s' % (scheme, ''.join('--%s-%s:%s;' % (prefix, k, pal.css(k))
                                                                              for k in names))
         out = ':root{%s}\n' % rules(self, 'dark' if self.is_dark else 'light')
         if dark and not self.is_dark:
             night = rules(self.dark(None if dark is True else dark), 'dark')
-            out += (':is(%s){%s}\n' % (dark_when, night) if dark_when else
+            out += (':is(%s){%s}\n' % (_selector(dark_when), night) if dark_when else
                     '@media (prefers-color-scheme:dark){:root{%s}}\n' % night)
         return out
 
@@ -532,14 +559,23 @@ def get_palette(name = None, default = None):
 palette = get_palette
 
 
+def _choice(name):
+    """What a choice of palette is kept as: its name, which leads to it in and out of dark mode, or the palette itself
+    where its name leads to another or to none, as with one changed by dataclasses.replace or never registered."""
+    pal = _named(name)
+    known = pal.name in palettes or pal.name.endswith('-dark') and pal.name[:-5] in palettes
+    return pal.name if known and _named(pal.name) is pal else pal
+
+
 def set_palette(name):
-    """Choose the palette that new figures use; None leaves the choice to a library's default_palette again."""
-    _default[:] = (_library[0], False) if name is None else (_named(name).name, True)
+    """Choose the palette that new figures use, by name or as a Palette; None leaves the choice to a library's
+    default_palette again."""
+    _default[:] = (_library[0], False) if name is None else (_choice(name), True)
 
 
 def default_palette(name):
     """A library's choice of palette: it applies unless the user has called set_palette, before or after."""
-    _library[0] = _named(name).name
+    _library[0] = _choice(name)
     if not _default[1]:
         _default[0] = _library[0]
 

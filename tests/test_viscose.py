@@ -3209,7 +3209,8 @@ def test_a_palette_font_is_used_where_the_machine_has_it_and_falls_back_where_no
     missing = _journal('nofont', font = ('NoSuchFamily', 'no_such_font.ttf', 'no_such_font_bold.ttf'))
     fig, ax = vc.subplots(figsize = (3, 3), palette = missing)
     ax.set_title('Falls back', size = 7)
-    fonts = {o['font'] for o in fig._canvas().ops if o['kind'] == 'text'}
+    with pytest.warns(UserWarning, match = 'NoSuchFamily'):
+        fonts = {o['font'] for o in fig._canvas().ops if o['kind'] == 'text'}
     assert fonts and fonts <= set(text.fonts())
     with pytest.raises(ValueError, match = 'font'):
         _journal('bad', font = ('Arial', ))
@@ -5163,8 +5164,8 @@ def test_shapes_stay_within_the_axes_and_halos_are_glows(tmp_path):
     for name, ox, oy, cx, cy in shapes:
         assert (x0 - 2) * k <= int(ox) and int(ox) + int(cx) <= (x0 + w + 2) * k, name
         assert (fig.height - y0 - h - 2) * k <= int(oy) and int(oy) + int(cy) <= (fig.height - y0 + 2) * k, name
-    # A round-capped dash takes its caps, which close Aura's narrow gaps as in every other format
-    assert '<a:custDash>' not in slides[0]
+    # A round-capped dash takes its caps, and Aura's wide line keeps its gaps, as in every other format
+    assert '<a:custDash>' in slides[0]
     assert '<a:glow rad=' in slides[0] and '<a:t>note</a:t>' in slides[0]
     path = fig.save(tmp_path / 'f.pptx')
     assert path.read_bytes()[:2] == b'PK'
@@ -5713,7 +5714,8 @@ def test_a_figure_describes_itself_in_every_format(tmp_path):
     assert 'name="!!figure" descr="Three growth curves &amp; a threshold &lt;2&gt;."' in slide
     assert slide.count('adec:decorative') == slide.count('<p:cNvPr') - 2
     animated = vc.animate([fig], tmp_path / 'f.svg').read_text(encoding = 'utf-8')
-    assert 'aria-labelledby="vmt vmd"' in animated and '<title id="vmt">Growth</title>' in animated
+    ids = re.search(r'aria-labelledby="(vm\w{8}t) (vm\w{8}d)"', animated).groups()
+    assert '<title id="%s">Growth</title><desc id="%s">Three' % ids in animated
     fig.alt_text = None
     assert fig.alt_text == said
 
@@ -6165,3 +6167,355 @@ def test_pandas_draws_every_kind_through_viscose_as_its_plotting_backend():
                 df.plot(cmap = 'viridis')
         finally:
             pd.options.plotting.backend = 'matplotlib'
+
+
+def test_positions_take_what_a_user_has_and_say_what_is_wrong():
+    from decimal import Decimal
+    fig, ax = vc.subplots(palette = 'aura')
+    ax.bar(['Liver', 'Colon'], [1, 2])
+    # A category stands for its place wherever one does, before its bars or after them
+    ax.annotate('hi', ('Colon', 1))
+    ax.text('Liver', 1, 'low')
+    ax.axvline('Colon')
+    assert [a['x'] for a in ax.artists if a['kind'] == 'text'] == [1.0, 0.0]
+    with pytest.raises(ValueError, match = 'Skin'):
+        ax.annotate('no', ('Skin', 1))
+    # Missing values and decimals are numbers
+    fig, ax = vc.subplots(palette = 'aura')
+    ax.plot([1, 2, 3], [Decimal('1.5'), None, Decimal(2)])
+    line = ax.artists[0]['y']
+    assert line.dtype == float and line[0] == 1.5 and np.isnan(line[1])
+    ax.vlines(['x', 'y'], 0, [1, 2])
+    for wrong, said in ((lambda: ax.plot([1, 2, 3], np.ones((3, 2))), 'one series at a time'),
+                        (lambda: ax.hlines([1, 2, 3], 0, [1, 2]), 'one value for all segments or one each'),
+                        (lambda: ax.text(1, 1, 'a', va = 'middle'), "va has to be"),
+                        (lambda: ax.plot([1, 2], [1, 2], linewidth = 2), 'lw'),
+                        (lambda: ax.imshow([[1]]), 'heatmap'), (lambda: fig.savefig('a.png'), 'save'),
+                        (lambda: vc.subplots(0, 2), 'at least one'), (lambda: vc.Figure(-3, 2), 'above zero'),
+                        (lambda: ax.scatter([1, 2, 3], [1, 2, 3], s = [1, 2]), '3'),
+                        (lambda: ax.plot([1, 2], [1, 2], color = (255, 0, 0)), 'color'),
+                        (lambda: fig.text(0.1, 0.1, 'x', color = 'nope'), 'nope'),
+                        (lambda: fig.add_axes((0.1, 0.1, 0.5)), 'four numbers')):
+        with pytest.raises((TypeError, ValueError, AttributeError), match = said):
+            wrong()
+
+
+def test_a_call_that_fails_leaves_the_figure_as_it_was():
+    fig, ax = vc.subplots(palette = 'aura')
+    with pytest.raises(Exception, match = 'nope'):
+        ax.bar(['q', 'r'], [1, 2], color = ['a0', 'nope'], label = 'gone')
+    ax.bar(['x'], [1], label = 'here')
+    fig.layout()
+    assert ax.xlabels == ['x'] and len(ax.artists) == 1 and [e[0] for e in ax.legend_items] == ['here']
+    # What was passed is copied, so changing it afterwards changes no replay
+    y = np.array([1.0, 2.0, 3.0])
+    ax.plot([0, 1, 2], y)
+    y[:] = 0.0
+    assert list(fig.in_palette('poster').axes[0].artists[1]['y']) == [1.0, 2.0, 3.0]
+
+
+def test_points_take_a_color_each_and_levels_in_the_order_of_any_group_plot():
+    pd = pytest.importorskip('pandas')
+    fig, ax = vc.subplots(palette = 'aura')
+    ax.scatter([1, 2, 3], [1, 2, 3], color = ['a0', 'b0', 'a0'])
+    assert sum(len(a['x']) for a in ax.artists) == 3 and len({tuple(a['rgb']) for a in ax.artists}) == 2
+    fig.to_png(40)
+    def levels(hue, **kw):
+        fig, ax = vc.subplots(palette = 'aura')
+        ax.scatter(range(len(hue)), range(len(hue)), hue = hue, **kw)
+        assert sum(len(a['x']) for a in ax.artists if a['kind'] == 'points') == len(hue)
+        return [e[0] for e in ax.legend_items]
+    assert levels([10, 2, 2, 10]) == ['2', '10'] and levels(['b', 'a'], hue_order = ['a', 'b']) == ['a', 'b']
+    assert levels(pd.Series(pd.Categorical(['b', 'a', 'b'], ['a', 'b']))) == ['a', 'b']
+    # A point without a level is drawn, and named by none
+    assert levels(['b', None, 'a']) == ['b', 'a']
+    with pytest.raises(ValueError, match = 'nothing for b'):
+        levels(['a', 'b'], colors = {'a': 'a0'})
+
+
+def test_shared_axes_share_limits_and_margins_and_a_turned_axis_stays_turned():
+    fig, (a, b) = vc.subplots(ncols = 2, sharey = True, palette = 'aura')
+    a.plot([0, 1], [0, 1])
+    b.plot([0, 1], [0, 5])
+    b.set_ylim((0, 3))
+    fig.layout()
+    assert a.get_ylim() == b.get_ylim() == (0.0, 3.0)
+    page = vc.Figure(5, 4, 'aura')
+    top = page.add_subplot(211)
+    top.plot([1, 10], [1, 2])
+    top.set_xscale('log')
+    low = page.add_subplot(2, 1, 2, sharex = top)
+    low.plot([1, 100], [1, 2])
+    page.layout()
+    assert top.get_xlim() == low.get_xlim() and low._xscale == 'log'
+    b.invert_yaxis()
+    b.set_ylim(*b.get_ylim())
+    assert b.get_ylim() == (3.0, 0.0) == a.get_ylim()
+    b.set_ylim(0, 4)
+    assert b.get_ylim() == (4.0, 0.0)
+
+
+def test_numbers_that_crowd_take_a_coarser_step_and_never_turn():
+    for palette in NAMES:
+        fig, ax = vc.subplots(figsize = (2.6, 2.4), palette = palette)
+        ax.plot([0, 90000], [0, 1])
+        fig.layout()
+        assert not ax.xrot and len(ax.xticks) >= 2 and len(set(np.round(np.diff(ax.xticks), 6))) == 1
+        # Every integer digit is written, and a wide label at the end of an axis set by hand stays on the page
+        assert all(re.fullmatch(r'\d+', v) for v in ax.xlabels)
+        fig, ax = vc.subplots(figsize = (5, 4), palette = palette)
+        ax.plot([0, 2.3e10], [0, 1])
+        ax.set_xlim(7e9, 1.4e10)
+        fig.layout()
+        ends = float(ax.page(ax.xticks[-1], 0)[0]) + width(ax.xlabels[-1], fig.pal.tick_size, fig.pal.tick_bold) / 2
+        assert ends <= fig.width
+
+
+def test_group_plots_check_their_counts_and_take_a_table_as_it_is():
+    pd = pytest.importorskip('pandas')
+    table = pd.DataFrame({'a': [1, 2, 3.0], 'b': [2, 3, 4], 's': list('xyz')})
+    fig, ax = vc.subplots(palette = 'aura')
+    ax.boxplot(table)
+    fig.layout()
+    assert ax.xlabels == ['a', 'b']
+    fig, ax = vc.subplots(palette = 'aura')
+    ax.violinplot([1.0, 2.0, 2.5, 4.0])
+    assert len(ax.artists[0]['groups']) == 1
+    for kw in (dict(positions = [0, 1]), dict(labels = ['a']), dict(order = [1, 0])):
+        with pytest.raises(ValueError):
+            vc.subplots()[1].boxplot([[1, 2], [2, 3], [3, 4]], **kw)
+    with pytest.raises(ValueError, match = 'nope'):
+        vc.subplots()[1].boxplot(table, x = 'nope', y = 'a')
+    # Error bars across the page, and a scale around zero whose one given end is zero
+    fig, ax = vc.subplots(palette = 'aura')
+    ax.barh(['a', 'b'], [1, 2])
+    ax.errorbar([1, 2], ['a', 'b'], xerr = [0.1, 0.5])
+    assert ax.get_xlim()[1] > 2.5
+    heat = vc.subplots(palette = 'aura')[1].heatmap(np.array([[-3.0, 1], [2, 5]]), vmin = 0, cmap = 'diverging',
+                                                    annot = True, fmt = 'd')
+    assert heat._scale['lo'] < heat._scale['hi']
+    heat.figure.to_png(30)
+
+
+def test_a_color_every_panel_shares_moves_only_where_it_suits_them_all():
+    # The line needs what marks need, though no step of its color brings the text of the other panel to what text needs
+    fig, (a, b) = vc.subplots(ncols = 2, palette = 'aura')
+    a.plot([0, 1], [0, 1], color = '#EFEFEF')
+    b.plot([0, 1], [0, 1])
+    b.text(0.5, 0.2, 'pale', color = '#EFEFEF')
+    fig.layout()
+    assert [n[2] for n in fig.adjusted] == ['contrast'] and np.allclose(a.artists[0]['rgb'], b.artists[1]['rgb'])
+    # Two panels with other neighbors beside one color: it ends apart from all of them
+    from viscose.palettes import CVD_MIN, apart
+    fig, axes = vc.subplots(ncols = 2, palette = 'aura')
+    for ax, other in zip(axes, ('b0', 'a2')):
+        for i, c in enumerate(('a1', other)):
+            ax.plot([0, 1], [i, i + 1], color = c)
+    fig.layout()
+    for ax, alike in zip(axes, (False, True)):
+        assert alike or apart(ax.artists[0]['rgb'], ax.artists[1]['rgb']) >= CVD_MIN - 1e-9
+    assert np.allclose(axes[0].artists[0]['rgb'], axes[1].artists[0]['rgb'])
+
+
+def test_a_figure_moves_to_another_page_or_palette_with_all_it_holds(tmp_path):
+    fig = vc.Figure(89, 60, unit = 'mm', palette = 'aura')
+    ax = fig.add_axes((15, 10, 60, 35), unit = 'mm')
+    ax.plot([1, 2], [1, 2], fig.pal.a[1])
+    fig.text(5, 5, 'note', unit = 'mm', color = fig.pal.a[0])
+    fig.layout()
+    share = [v / fig.width for v in ax.rect]
+    fig.save(tmp_path / 'f.pdf')
+    # Axes and texts in millimeters keep their place on a page of another size
+    for other in (fig.for_medium('nature-2'), vc.open(tmp_path / 'f.pdf', size = (178, 120), unit = 'mm')):
+        other.layout()
+        assert np.allclose([v / other.width for v in other.axes[0].rect], share, atol = 2e-3)
+    # A color worked out from the palette and given by position turns with it
+    twin = fig.in_palette('poster')
+    assert np.allclose(twin.axes[0].artists[0]['rgb'], twin.pal.color('a1'))
+    assert np.allclose(twin.pal.color(twin._texts[0]['color']), twin.pal.color('a0'))
+    # A size for a figure made for a medium is the size it prints at
+    lines = _lines()
+    lines.for_medium('nature-1').save(tmp_path / 'm.svg')
+    page = vc.open(tmp_path / 'm.svg', size = (120, 90), unit = 'mm')
+    page.layout()
+    assert abs(page.width * page._zoom / 72 * 25.4 - 120) < 1e-6
+    # A step of a build-up stays that step in its file and in another palette, and dark mode leaves both as drawn
+    step = lines.build()[1]
+    step.save(tmp_path / 's.svg')
+    assert vc.open(tmp_path / 's.svg').to_png(40) == step.to_png(40) != lines.to_png(40)
+    with pytest.raises(ValueError, match = 'step of a build-up'):
+        step.to_code()
+    was = vc.dark_mode(True)
+    try:
+        assert lines.build()[0].pal.name == lines.for_medium('nature-1').pal.name == lines.pal.name
+    finally:
+        vc.dark_mode(*was)
+
+
+def test_a_table_with_two_columns_of_one_name_comes_back(tmp_path):
+    pd = pytest.importorskip('pandas')
+    fig, ax = vc.subplots(figsize = (4, 3), palette = 'aura')
+    ax.boxplot(pd.DataFrame(np.arange(12.0).reshape(4, 3), columns = ['a', 'b', 'a']))
+    scope = {}
+    exec(fig.to_code(), scope)
+    assert vc.open(fig.save(tmp_path / 'd.pdf')).to_png(40) == fig.to_png(40) == scope['fig'].to_png(40)
+
+
+def test_saving_says_what_a_format_cannot_hold(tmp_path):
+    fig = _lines()
+    for name, kw in (('a', {}), ('a.pptx', {'source': True}), ('a.pdf', {'source': True, 'press': True}),
+                     ('a.png', {'dark_when': 'body.x'}), ('a.svg', {'build': 'series', 'themes': True})):
+        with pytest.raises((TypeError, ValueError)):
+            fig.save(tmp_path / name, **kw)
+        assert not (tmp_path / name).exists()
+    # Characters that no XML can hold leave every format readable
+    import xml.dom.minidom
+    import zipfile
+    fig, ax = vc.subplots(palette = 'aura')
+    ax.scatter([1, 2], [1, 2], names = ['a\x0bb', 'c'], label = 'x\x0cy')
+    ax.set_title('T\x0b1')
+    ax.legend()
+    fig.suptitle('S\x0b')
+    xml.dom.minidom.parseString(fig.to_svg(interactive = True).encode())
+    slide = zipfile.ZipFile(fig.save(tmp_path / 'c.pptx')).read('ppt/slides/slide1.xml')
+    assert b'a' in slide and xml.dom.minidom.parseString(slide)
+
+
+def test_math_takes_arguments_without_braces_and_capitals_leave_symbols_alone():
+    from viscose import text
+    read = lambda s: ''.join(t for t, _, _ in runs(s))
+    assert read(r'$k_\mathrm{B}T$') == 'kBT' and read(r'$x^\frac{1}{2}$') == 'x1/2'
+    assert read(r'$\sqrt x$') == '√x' and read(r'$\frac 1 2$') == read(r'$\frac12$') == '1/2'
+    couture = get_palette('couture')
+    assert text.spaced(couture, 'dose (µM)') == 'DOSE (µM)' and text.spaced(couture, 'α2-3 link') == 'α2-3 LINK'
+    assert text.spaced(couture, r'$\log_2$ change') == r'$\log_2$ CHANGE'
+    with pytest.warns(UserWarning, match = 'No-Such-Font'):
+        vc.subplots(palette = dataclasses.replace(couture, font = ('No-Such-Font', 'nope.ttf', 'nopebd.ttf'),
+                                                  name = 'fontless'))[0].to_svg()
+
+
+@pytest.mark.parametrize('palette', NAMES)
+def test_a_wide_lines_dashes_stay_apart(palette):
+    fig, ax = vc.subplots(figsize = (4, 3), palette = palette)
+    pal = fig.pal
+    for i, dash in enumerate(('--', '-.', ':', (6, 6), (4, 3))):
+        ax.plot([0, 1], [i, i], dash = dash, lw = 0.8 if i == 4 else None)
+    lines = [op for op in fig._canvas().ops if op.get('stroke') and op.get('dash') and op['dash'][0]]
+    assert len(lines) == 5
+    for op in lines[:4]:
+        on, off, cap = op['dash'][0][::2], op['dash'][0][1::2], op['line_width'] if op['cap'] else 0.0
+        # What shows of a gap is what the round ends leave of it
+        assert min(off) - cap >= (0.4 * pal.line_width if cap else 1.0)
+        assert min(on) + cap >= min(1.0, pal.line_width)
+    # A thin line keeps the dash it was given, to the point
+    assert tuple(lines[4]['dash'][0]) == (4, 3)
+
+
+def test_a_palette_of_ones_own_is_kept_and_checked():
+    larger = dataclasses.replace(get_palette('aura'), tick_size = 20.0)
+    try:
+        vc.set_palette(larger)
+        assert get_palette() is larger
+    finally:
+        vc.set_palette(None)
+    with pytest.raises(ValueError, match = 'hex color'):
+        dataclasses.replace(larger, ink = '#12')
+    for kw in (dict(dark = False, dark_when = 'body.dark'), dict(prefix = 'a b'), dict(dark_when = 'a{b')):
+        with pytest.raises(ValueError):
+            larger.stylesheet(**kw)
+    assert vc.qt.__name__ == 'viscose.qt' and {'qt', 'deck', 'animate'} <= set(dir(vc))
+
+
+def test_an_animation_of_figures_for_a_medium_plays_at_the_size_they_print(tmp_path):
+    def bars(values):
+        fig, ax = vc.subplots(figsize = (5, 4), palette = 'aura')
+        ax.bar(['a', 'b'], values)
+        return fig.for_medium('nature-1')
+    first = bars([1, 2])
+    svg = vc.animate([first, bars([2, 1])], tmp_path / 'm.svg').read_text(encoding = 'utf-8')
+    size = lambda s: [float(v) for v in re.search(r'<svg[^>]*? width="([\d.]+)[^"]*" height="([\d.]+)', s).groups()]
+    assert np.allclose(size(svg), size(first.to_svg()), atol = 0.01)
+    # Two animations on one page share no id
+    ids = lambda s: set(re.findall(r'\bid="([^"]+)"', s))
+    assert not ids(svg) & ids(vc.animate(bars([3, 1]), tmp_path / 'n.svg').read_text(encoding = 'utf-8'))
+    for kw in (dict(fps = 0), dict(hold = -1), dict(step = True)):
+        with pytest.raises(ValueError):
+            vc.animate([first], tmp_path / 'z.png', **kw)
+
+
+def test_the_pandas_backend_says_which_arguments_a_kind_leaves_out():
+    pd = pytest.importorskip('pandas')
+    df = pd.DataFrame({'a': [1.0, 2, 3, 2], 'b': [2.0, 1, 4, 3], 'e': [0.1, 0.2, 0.1, 0.3]}, index = list('xyxz'))
+    pd.options.plotting.backend = 'viscose'
+    try:
+        for kind, kw in (('bar', dict(lw = 2)), ('line', dict(width = 0.4)), ('hist', dict(bw_method = 0.3)),
+                         ('box', dict(bins = 4)), ('kde', dict(stacked = True)), ('line', dict(c = 'a'))):
+            with pytest.raises(ValueError, match = next(iter(kw))):
+                df.plot(kind = kind, **kw)
+        # Rows of one name keep a place each on a line
+        ax = df[['a', 'b']].plot()
+        ax.figure.layout()
+        assert list(ax.artists[0]['x']) == [0.0, 1.0, 2.0, 3.0] and ax.xlabels == list('xyxz')
+        assert {a['kind'] for a in df.reset_index(drop = True).plot(y = 'a', yerr = 'e').artists} == {'line', 'errors'}
+        with pytest.raises(ValueError, match = 'nope'):
+            df.plot(y = 'a', yerr = 'nope')
+        shades = lambda ax: len(set(map(tuple, ax.artists[0]['rgb'])))
+        assert shades(df[['a', 'b']].plot.box(color = 'b1')) == 1 and shades(df[['a', 'b']].plot.box(
+            color = ['a0', 'b0'])) == 2
+        assert df.plot.bar(stacked = True, alpha = 0.4).artists[0]['alpha'] == 0.4
+    finally:
+        pd.options.plotting.backend = 'matplotlib'
+
+
+def test_the_editor_changes_only_what_was_typed_and_a_log_axis_pans_with_the_mouse():
+    pytest.importorskip('PySide6.QtWidgets')
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication, QLineEdit
+    from viscose import qt
+    app = QApplication.instance() or QApplication([])
+    fig, ax = vc.subplots(figsize = (5, 4), palette = 'aura')
+    ax.scatter([1.23456789, 1000], [1, 2])
+    ax.set_xlabel('x')
+    ax.set_xlim(1.23456789, 1234567.891)
+    editor = qt.FigureEditor(fig)
+    editor.select(next(e for e in fig.elements() if e.kind == 'axes'))
+    shown = [w for w in editor.findChildren(QLineEdit) if w.text()]
+    assert {'1.23456789', '1234567.891'} <= {w.text() for w in shown}
+    before = editor.figure
+    for field in shown:
+        field.editingFinished.emit()
+    assert editor.figure is before
+    # A line break is typed as \n, and a command of math that starts so stays one
+    editor.select(next(e for e in fig.elements() if e.kind not in ('axes', 'figure') and
+                       fig.properties(e).get('text') == 'x'))
+    field = [w for w in editor.findChildren(QLineEdit) if w.text() == 'x'][-1]
+    field.setText(r'$\nu$ (Hz)\nsecond')
+    field.editingFinished.emit()
+    assert editor.figure.axes[0].xlabel == '$\\nu$ (Hz)\nsecond'
+    editor.deleteLater()
+    # What the mouse takes hold of stays under it, on a log axis too
+    fig = vc.Figure(5, 4, 'aura')
+    ax = fig.add_subplot()
+    ax.plot([1, 1000], [1, 5])
+    ax.set_xscale('log')
+    canvas = qt.Canvas(fig)
+    canvas.resize(500, 400)
+    bar = qt.Toolbar(canvas)
+    bar.set_mode('pan', True)
+    x0, y0, w, h = ax.rect
+    def send(kind, share):
+        at = QPointF(*canvas.to_widget(x0 + share * w, y0 + h / 2))
+        return QMouseEvent(kind, at, at, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+    held = ax.data(x0 + 0.3 * w, y0 + h / 2)[0]
+    canvas.mousePressEvent(send(QEvent.MouseButtonPress, 0.3))
+    canvas.mouseMoveEvent(send(QEvent.MouseMove, 0.6))
+    assert abs(math.log10(ax.data(x0 + 0.6 * w, y0 + h / 2)[0] / held)) < 1e-6
+    canvas.mouseReleaseEvent(send(QEvent.MouseButtonRelease, 0.6))
+    # A dot in a name starts no suffix unless what follows reads as one
+    png = next(kind for kind, _ in qt.SAVE_FORMATS if '*.png' in kind)
+    def saved(name):
+        with patch.object(qt.QFileDialog, 'getSaveFileName', lambda *a: (name, png)):
+            return Path(qt.save_dialog(None, 'Save', 'chart.pdf')[0]).name
+    assert [saved(v) for v in ('volcano_p0.05', 'a', 'a.svg')] == ['volcano_p0.05.png', 'a.png', 'a.svg']
+    app.processEvents()

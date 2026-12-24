@@ -8,12 +8,13 @@ from xml.sax.saxutils import escape
 import math
 import shutil
 import subprocess
+import zlib
 from pathlib import Path
 import numpy as np
 from glycorender import raster
 from . import marks
 from .drawingml import name_ops
-from .figure import SHADOW_DPI, _css, _shadow_layer
+from .figure import SHADOW_DPI, THEME_PREFIX, _css, _shadow_layer
 
 # What a transition's time does on its way, as SMIL's spline and as the same curve for frames drawn here
 EASE = '0.42 0 0.58 1'
@@ -29,8 +30,10 @@ goal=null;}else requestAnimationFrame(tick);}
 function go(i){if(i<0||i>=holds.length)return;if(i===k+1){k=i;goal=holds[i];s.unpauseAnimations();tick();}
 else{k=i;goal=null;s.pauseAnimations();s.setCurrentTime(holds[i]);}}
 s.addEventListener('click',function(){s.focus();go(k+1);});
-s.addEventListener('keydown',function(e){if(e.key==='ArrowRight'||e.key===' '||e.key==='PageDown'){go(k+1);
-e.preventDefault();}else if(e.key==='ArrowLeft'||e.key==='PageUp'){go(k-1);e.preventDefault();}});
+var alone=document.documentElement===s||document.documentElement.hasAttribute('data-viscose');
+(alone?document:s).addEventListener('keydown',function(e){
+if(e.key==='ArrowRight'||e.key===' '||e.key==='PageDown'){go(k+1);e.preventDefault();}
+else if(e.key==='ArrowLeft'||e.key==='PageUp'){go(k-1);e.preventDefault();}});
 })();]]></script>
 '''
 
@@ -47,9 +50,21 @@ def _ease(t):
     return 3 * (1 - u) ** 2 * u * y1 + 3 * (1 - u) * u * u * y2 + u ** 3
 
 
-def _named(fig, dx, dy):
+def _moved(m, dx, dy, k):
+    """A transform followed by a scale of k and a move by (dx, dy)."""
+    return tuple(v * k for v in m[:4]) + (m[4] * k + dx, m[5] * k + dy)
+
+
+def _swell(op):
+    """How much larger than its own units an op's transform draws its lines."""
+    m = op['ctm']
+    return math.sqrt(abs(m[0] * m[3] - m[1] * m[2]))
+
+
+def _named(fig, dx, dy, k = 1.0):
     """A figure's display list as PowerPoint's shapes come from it, each op named, a line of text's further runs and
-    its halo after the line, and moved by (dx, dy) points onto a page that holds every figure of the animation."""
+    its halo after the line, and scaled by k and moved by (dx, dy) points onto a page that holds every figure of the
+    animation."""
     ops = fig._shapes()
     name_ops(ops)
     lines, count = {}, {}
@@ -61,10 +76,10 @@ def _named(fig, dx, dy):
             base = lines.get(op['line'][0], 'piece') if op.get('line') else 'piece'
             n = count[base] = count.get(base, 0) + 1
             op['_name'] = '%s ~%d' % (base, n)
-        if dx or dy:
-            op['ctm'] = op['ctm'][:4] + (op['ctm'][4] + dx, op['ctm'][5] + dy)
+        if dx or dy or k != 1:
+            op['ctm'] = _moved(op['ctm'], dx, dy, k)
             if op.get('clip'):
-                op['clip'] = [(box, m[:4] + (m[4] + dx, m[5] + dy)) for box, m in op['clip']]
+                op['clip'] = [(box, _moved(m, dx, dy, k)) for box, m in op['clip']]
     return ops
 
 
@@ -163,9 +178,16 @@ class _Film:
         if how not in TRANSITIONS:
             raise ValueError(f'how is one of {TRANSITIONS}, got {how!r}')
         self.figures, self.how = figures, how
-        self.width, self.height = max(f.width for f in figures), max(f.height for f in figures)
-        self.states = [{op['_name']: op for op in _named(f, (self.width - f.width) / 2, (self.height - f.height) / 2)}
-                       for f in figures]
+        # Figures for a medium at the size they print at, on a page in the first one's points, `zoom` times as large
+        # on screen, so that figures of one medium keep their own points
+        self.zoom = figures[0]._zoom
+        for f in figures:
+            f.layout()
+        self.width = max(f.width * f._zoom for f in figures) / self.zoom
+        self.height = max(f.height * f._zoom for f in figures) / self.zoom
+        self.places = [((self.width - f.width * k) / 2, (self.height - f.height * k) / 2, k)
+                       for f, k in ((f, f._zoom / self.zoom) for f in figures)]
+        self.states = [{op['_name']: op for op in _named(f, *place)} for f, place in zip(figures, self.places)]
         self.order = _merged([list(s) for s in self.states])
 
     def frame(self, i, j, t, dpi):
@@ -246,10 +268,9 @@ class _Film:
                                                                           papers[0], animate('fill', papers)))
         # Each figure's soft shadow, an image that fades in and out with its figure
         for i, f in enumerate(self.figures):
-            op = f._shadow_op(SHADOW_DPI)
+            op = f._shadow_op(SHADOW_DPI, False)
             if op is not None:
-                dx, dy = (self.width - f.width) / 2, (self.height - f.height) / 2
-                op['ctm'] = op['ctm'][:4] + (op['ctm'][4] + dx, op['ctm'][5] + dy)
+                op['ctm'] = _moved(op['ctm'], *self.places[i])
                 body.append(_image(op, animate('opacity', ['1' if k == i else '0' for k in range(n)])))
         for name in self.order:
             runs = []
@@ -269,19 +290,21 @@ class _Film:
             x, y, w, h = rects[0]
             moving = ''.join(animate(attr, [_num(r[k]) for r in rects]) for k, attr in enumerate(('x', 'y', 'width',
                                                                                                    'height')))
-            defs.append('<clipPath id="vm%s"><rect x="%s" y="%s" width="%s" height="%s">%s</rect></clipPath>'
-                        % (cid, _num(x), _num(y), _num(w), _num(h), moving))
+            defs.append('<clipPath id="%sm%s"><rect x="%s" y="%s" width="%s" height="%s">%s</rect></clipPath>'
+                        % (THEME_PREFIX, cid, _num(x), _num(y), _num(w), _num(h), moving))
         # What the last figure shows, which a build-up's last step shows whole, for a screen reader
-        said = '<title id="vmt">%s</title><desc id="vmd">%s</desc>\n' % (escape(self.figures[-1]._name()),
-                                                                        escape(self.figures[-1].alt_text))
+        said = '<title id="{0}t">%s</title><desc id="{0}d">%s</desc>\n'.format(THEME_PREFIX) % (
+            escape(self.figures[-1]._name()), escape(self.figures[-1]._told()))
         svg = ('<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="%s" height="%s" '
-               'viewBox="0 0 %s %s" role="img" aria-labelledby="vmt vmd">\n<metadata>viscose</metadata>\n%s%s'
-               '<g transform="matrix(1 0 0 -1 0 %s)">\n%s\n</g>\n'
-               % (_num(self.width), _num(self.height), _num(self.width), _num(self.height), said,
+               'viewBox="0 0 %s %s" role="img" aria-labelledby="{0}t {0}d">\n<metadata>viscose</metadata>\n%s%s'
+               '<g transform="matrix(1 0 0 -1 0 %s)">\n%s\n</g>\n'.replace('{0}', THEME_PREFIX)
+               % (_num(self.width * self.zoom), _num(self.height * self.zoom), _num(self.width), _num(self.height),
+                  said,
                   '<defs>%s</defs>\n' % ''.join(defs) if defs else '', _num(self.height), '\n'.join(body)))
         if step:
             svg += STEP_SCRIPT.replace('__HOLDS__', json.dumps([round(i * span + hold, 6) for i in range(n)]))
-        return svg + '</svg>\n'
+        # Ids of its own, by its content, as several animations can stand in one page
+        return (svg + '</svg>\n').replace(THEME_PREFIX, 'vm%08x' % zlib.crc32(svg.encode('utf-8')))
 
     def _track(self, found, n, animate, defs, clips):
         """One element over the figures, from its op in each figure that has it here: in the others it is
@@ -299,7 +322,7 @@ class _Film:
         if filled:
             grad = op.get('fill_grad')
             if grad is not None:
-                gid = 'vg%d' % len(defs)
+                gid = '%sg%d' % (THEME_PREFIX, len(defs))
                 defs.append(_gradient(gid, [o for o, _ in seq], animate))
                 attrs.append('fill="url(#%s)"' % gid)
             else:
@@ -315,8 +338,7 @@ class _Film:
             attrs.append('fill="none"')
         if op['kind'] == 'path' and op['stroke']:
             strokes = [_css(o['stroke_rgb']) for o, _ in seq]
-            widths = [_num(o['line_width'] * math.sqrt(abs(o['ctm'][0] * o['ctm'][3] - o['ctm'][1] * o['ctm'][2])))
-                      for o, _ in seq]
+            widths = [_num(o['line_width'] * _swell(o)) for o, _ in seq]
             alphas = [_num(o['stroke_alpha']) for o, _ in seq]
             attrs += ['stroke="%s"' % strokes[0], 'stroke-width="%s"' % widths[0], 'stroke-opacity="%s"' % alphas[0]]
             moving += [animate('stroke', strokes), animate('stroke-width', widths), animate('stroke-opacity', alphas)]
@@ -325,13 +347,13 @@ class _Film:
             if op['join']:
                 attrs.append('stroke-linejoin="%s"' % ('miter', 'round', 'bevel')[op['join']])
             if op.get('dash') and op['dash'][0]:
-                attrs.append('stroke-dasharray="%s"' % ','.join(_num(v) for v in op['dash'][0]))
+                attrs.append('stroke-dasharray="%s"' % ','.join(_num(v * _swell(op)) for v in op['dash'][0]))
         el = '<path %s>%s</path>' % (' '.join(attrs), ''.join(moving))
         boxes = [_clip_box(o) for o, _ in seq]
         if any(b is not None for b in boxes):
             rects = tuple(b or (-1e5, -1e5, 2e5, 2e5) for b in boxes)
             cid = clips.setdefault((rects, None), len(clips))
-            el = '<g clip-path="url(#vm%s)">%s</g>' % (cid, el)
+            el = '<g clip-path="url(#%sm%s)">%s</g>' % (THEME_PREFIX, cid, el)
         return el
 
 
@@ -398,7 +420,7 @@ def _gradient(gid, ops, animate):
         m, geo = op['ctm'], op['fill_grad'][1]
         if kind == 'radial':
             cx, cy = _page(m, geo[0], geo[1])
-            geos.append((cx, cy, geo[2] * math.sqrt(abs(m[0] * m[3] - m[1] * m[2]))))
+            geos.append((cx, cy, geo[2] * _swell(op)))
         else:
             geos.append(_page(m, geo[0], geo[1]) + _page(m, geo[2], geo[3]))
     names = ('cx', 'cy', 'r') if kind == 'radial' else ('x1', 'y1', 'x2', 'y2')
@@ -472,30 +494,37 @@ def animate(figures, path, hold = 1.0, transition = 0.8, how = 'morph', fps = 30
     name, as PowerPoint's Morph does: draw them with the same calls on new data, at new limits, in another palette, or
     with a highlight, and bars grow, points fly to their new places, ticks slide, and colors turn, while what only one
     figure has fades; 'fade', 'wipe', and 'iris' blend whole pages instead (PNG and MP4). Pages of other sizes are
-    centered on one as large as the largest. `fps` and `dpi` are for PNG and MP4, and `loop` plays it again and again
-    (PNG and SVG). With `step` an SVG or HTML page waits at each figure for a click, the space bar, or an arrow key, as
-    a talk's slides do, while as an <img> it plays. Fig.build gives the figures of a build-up. Returns the path."""
-    figures = list(figures)
+    centered on one as large as the largest, and figures for a medium play at the size they print at. `fps` and `dpi`
+    are for PNG and MP4, and `loop` plays it again and again (PNG and SVG), with the last figure carried back into the
+    first, which lets an MP4 repeat without a jump. With `step` an SVG or HTML page waits at each figure for a click,
+    the space bar, or an arrow key, as a talk's slides do, while as an <img> it plays. Fig.build gives the figures of a
+    build-up. Returns the path."""
+    figures = [figures] if hasattr(figures, '_calls') else list(figures)
     path = Path(path)
     suffix = path.suffix.lower()
     if suffix not in ('.png', '.apng', '.mp4', '.svg', '.html'):
         raise ValueError(f'Unsupported format {suffix!r}; use .png, .mp4, .svg, or .html')
+    if not (fps > 0 and dpi > 0 and hold >= 0 and transition >= 0):
+        raise ValueError('fps and dpi are above zero, and hold and transition are seconds from zero up, got '
+                         f'fps = {fps}, dpi = {dpi}, hold = {hold}, and transition = {transition}')
+    if step and suffix not in ('.svg', '.html'):
+        raise ValueError(f'Only an SVG or an HTML page waits for a click at each step; {suffix} plays through')
     film = _Film(figures, how)
     if suffix in ('.svg', '.html'):
         if how != 'morph':
             raise ValueError(f"An animated SVG morphs; {how!r} blends pixels, so save it as .png or .mp4")
         svg = film.svg(hold, transition, loop, step)
         if suffix == '.html':
-            svg = ('<!doctype html>\n<html><head><meta charset="utf-8"><title>%s</title><style>body{margin:0;'
-                   'display:grid;place-items:center;min-height:100vh;background:%s}svg{max-width:100vw;max-height:'
-                   '100vh;height:auto}</style></head><body>\n%s</body></html>\n'
-                   % (path.stem, _css(figures[0].pal.color('paper')), svg[svg.index('<svg'):]))
+            svg = ('<!doctype html>\n<html data-viscose><head><meta charset="utf-8"><title>%s</title><style>'
+                   'body{margin:0;display:grid;place-items:center;min-height:100vh;background:%s}svg{max-width:100vw;'
+                   'max-height:100vh;height:auto}</style></head><body>\n%s</body></html>\n'
+                   % (escape(path.stem), _css(figures[0].pal.color('paper')), svg[svg.index('<svg'):]))
         path.write_text(svg, encoding = 'utf-8')
         return path
-    frames = film.frames(hold, transition, fps, dpi, loop)
+    frames = film.frames(hold, transition, fps, dpi * film.zoom, loop)
     if suffix == '.mp4':
         _mp4(frames, path, fps)
     else:
         path.write_bytes(raster.encode_apng([px for px, _ in frames], [t for _, t in frames], 0 if loop else 1,
-                                            (('Description', figures[-1].alt_text), ), (dpi, dpi)))
+                                            (('Description', figures[-1]._told()), ), (dpi, dpi)))
     return path
