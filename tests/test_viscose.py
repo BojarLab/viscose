@@ -275,8 +275,7 @@ def qt():
     pytest.importorskip('PySide6.QtWidgets')
     from PySide6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication([])
-    from viscose import qt
-    yield qt
+    yield vc.qt
     app.processEvents()
 
 
@@ -286,9 +285,14 @@ def test_importing_viscose_does_not_load_qt():
     subprocess.run([sys.executable, '-c', code], check = True)
     # decks and animations, with the xml and urllib modules behind them, load when first asked for
     code = ("import sys, viscose; assert not {'viscose.drawingml', 'viscose.motion', 'xml.sax'} & set(sys.modules); "
+            "assert {'deck', 'animate'} <= set(dir(viscose)); "
             "assert callable(viscose.deck) and callable(viscose.animate) and 'viscose.motion' in sys.modules; "
             "assert isinstance(viscose.__version__, str)")
     subprocess.run([sys.executable, '-c', code], check = True)
+    # Without Qt, vc.qt says how to install it
+    code = "import sys, viscose; sys.modules['PySide6'] = None; viscose.qt"
+    run = subprocess.run([sys.executable, '-c', code], capture_output = True, text = True)
+    assert run.returncode and 'ImportError: viscose.qt needs PySide6' in run.stderr and 'viscose[qt]' in run.stderr
 
 
 def test_a_canvas_drafts_while_redraws_come_and_settles_after(qt):
@@ -6423,7 +6427,6 @@ def test_a_palette_of_ones_own_is_kept_and_checked():
     for kw in (dict(dark = False, dark_when = 'body.dark'), dict(prefix = 'a b'), dict(dark_when = 'a{b')):
         with pytest.raises(ValueError):
             larger.stylesheet(**kw)
-    assert vc.qt.__name__ == 'viscose.qt' and {'qt', 'deck', 'animate'} <= set(dir(vc))
 
 
 def test_an_animation_of_figures_for_a_medium_plays_at_the_size_they_print(tmp_path):
