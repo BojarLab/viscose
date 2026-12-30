@@ -6767,6 +6767,40 @@ def test_long_titles_headings_and_corner_legends_break_at_their_words():
     assert len(named) > 1 and max(named) < ax.rect[0] + ax.rect[2]
 
 
+def test_long_titles_leave_the_plot_its_room_on_a_page_held_to_its_size():
+    title = 'Colorectal cancer glycomics across many tissue samples'
+    long = title + ', by stage and by site, before and after treatment, with every sample that passed quality control'
+    def held(name, size, *said):
+        fig, ax = vc.subplots(figsize = size, palette = name)
+        ax.bar(['a', 'b'], [1, 2])
+        fig.suptitle(*said)
+        fig.set_size(*size).layout()
+        heads = [op for op in fig._shapes() if op.get('name') in ('title', 'subtitle')]
+        # Lines keep to the page, and the plot starts under the last one
+        assert max(op['ctm'][4] + op['x'] + width(op['text'], op['size'], 'Bold' in op['font'],
+                                                  op.get('char_space', 0.0)) for op in heads) < fig.width
+        assert min(op['ctm'][5] + op['y'] for op in heads) > ax.rect[1] + ax.rect[3]
+        return fig, ax.rect[3] / fig.height, [op for op in heads if op['name'] == 'title']
+    for name, pal in vc.palettes.items():
+        for size in ((3, 2.6), (4, 3), (5, 3.5)):
+            fig, share, lines = held(name, size, title)
+            # The title shrinks no further than the axis names, and is all there
+            assert share > 0.35 and pal.label_size <= lines[0]['size'] <= pal.title_size
+            assert ' '.join(op['text'] for op in lines) == title
+            for said in ((long * 2, ), ('Glycans', long * 2), (long, long)):
+                assert held(name, size, *said)[1] > 0.2
+        # A title that fits is set as ever
+        assert [op['size'] for op in held(name, (4, 3), 'Glycans')[2]] == [pal.title_size]
+    # What is left out ends in an ellipsis on the page alone: the figure keeps its whole title
+    fig, _, lines = held('aura', (3, 2.6), long * 2)
+    assert lines[-1]['text'].endswith('…') and fig._title == long * 2 and long in fig.alt_text
+    # A page that can grow makes the room instead
+    fig, ax = vc.subplots(figsize = (3, 2.6), palette = 'aura')
+    ax.bar(['a', 'b'], [1, 2])
+    fig.suptitle(title).layout()
+    assert {op['size'] for op in fig._shapes() if op.get('name') == 'title'} == {fig.pal.title_size}
+
+
 def test_mistakes_that_drew_something_else_raise_where_they_are_made():
     pd = pytest.importorskip('pandas')
     _, ax = vc.subplots()

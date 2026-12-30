@@ -180,6 +180,9 @@ THEME_LIGHT, THEME_DARK, THEME_PREFIX = 'vl', 'vd', '\x01'
 TAGS = ('scope', 'artist', 'part', 'name', 'line', 'glyph', 'hover', 'series', 'hit', 'grip', 'tick', 'call', 'page')
 # How far everything else in a panel fades while an interactive SVG lights up what the pointer names
 HOVER_FADE = 0.2
+# The share of a held page's height, subtitle included, to which a title too long for one line shrinks, and the share
+# past which it and its subtitle end in an ellipsis
+TITLE_SHARE = 0.35, 0.5
 # An interactive SVG's script, which needs no library. It runs where the SVG does as a document or inline in a page,
 # though not as an <img>, and only on the pointer: hover text for the element under it, in a box in the page's colors,
 # and every element of the same names lit up in every panel, and in every other such figure on the page, while the rest
@@ -996,6 +999,15 @@ def _carried(made, force, size):
         return None, (f"the figure's source ({len(packed) / 1024:.0f} kB) is larger than the file and stays out of it; "
                       'source = True keeps it')
     return (raw, packed), None
+
+
+def _first_lines(s, size, bold, room, lines, tracking = 0.0):
+    """Text broken at its words to `room` points, ending in an ellipsis where it would take more than `lines` lines."""
+    wrapped = _wrap_words(s, size, bold, room, tracking)
+    if wrapped.count('\n') + 1 <= lines:
+        return wrapped
+    room -= text.width('…', size, bold, tracking)
+    return '\n'.join(_wrap_words(s, size, bold, room, tracking).split('\n')[:int(lines)]).rstrip(' ,;:') + '…'
 
 
 def _asked(pal):
@@ -2612,28 +2624,39 @@ class Figure:
         return self
 
     def _titles(self):
-        """The title and the line under it as set, how far each one's lines past its first reach down, and how wide
-        they run, broken at their words where they would run off a page that cannot grow to hold them: one held to a
-        window's size or a medium's width, and any past three times its own."""
+        """The title and the line under it as set, the title's size and how far its first line stands below the page's
+        top, how far down the subtitle's first line and the plots follow it, and how wide they run. Lines break at
+        their words where they would run off a page that cannot grow to hold them: one held to a window's size or a
+        medium's width, and any past three times its own. On a page held to its size, a title that breaks is set at the
+        largest size, down to that of the axis names, that leaves the plots their room (TITLE_SHARE), and where even
+        that is too much, only the lines that fit, as is the subtitle."""
         pal = self.pal
         caps = bool(pal.extra.get('subtitle_caps'))
         room = self._base[0] - 36.0 if self._held else 3.0 * self._base[0] - 48.0
-        out, down, wide, top = [], [], 0.0, self._type_range()[0] or math.inf
-        for s, size, bold, track in ((self._title, pal.title_size, pal.title_bold, 0.0),
-                                     (text.spaced(pal, self._subtitle, caps), pal.subtitle_size, pal.subtitle_bold,
-                                      0.9 if caps else 0.0)):
-            if text.width(s, size, bold, track) > room:
-                s = _wrap_words(s, size, bold, room, track)
-            out.append(s)
-            down.append(1.25 * min(size, top) * s.count('\n'))
-            wide = max(wide, text.width(s, size, bold, track))
-        return *out, *down, wide
-
-    def _head(self):
-        if not self._title:
-            return 10.0
-        _, subtitle, down, under, _ = self._titles()
-        return 46.0 + down + (20.0 + under if subtitle else 0.0)
+        top, track = self._type_range()[0] or math.inf, 0.9 if caps else 0.0
+        most = TITLE_SHARE[1] * self._base[1] if self._held is True else math.inf
+        subtitle, line = text.spaced(pal, self._subtitle, caps), 1.25 * min(pal.subtitle_size, top)
+        if text.width(subtitle, pal.subtitle_size, pal.subtitle_bold, track) > room:
+            subtitle = _first_lines(subtitle, pal.subtitle_size, pal.subtitle_bold, room,
+                                    1 + max((most - 66.0) / line, 0), track)
+        under = 20.0 + line * subtitle.count('\n') if subtitle else 0.0
+        title, size, first, down = self._title, pal.title_size, 38.0, 0.0
+        if text.width(title, size, pal.title_bold) > room:
+            least = min(size, max(pal.label_size, 9.0 * pal.spacing)) if self._held is True else size
+            for size in np.linspace(size, least, 9):
+                title = _wrap_words(self._title, size, pal.title_bold, room)
+                # The first line's capitals keep their distance from the page's top
+                first = 38.0 - text.CAP_HEIGHT * (pal.title_size - size)
+                down = 1.25 * min(size, top) * title.count('\n')
+                if first + 8.0 + down + under <= TITLE_SHARE[0] * self._base[1]:
+                    break
+            line = 1.25 * min(size, top)
+            title = _first_lines(self._title, size, pal.title_bold, room,
+                                 1 + max((most - first - 8.0 - under) / line, 0))
+            down = line * title.count('\n')
+        wide = max(text.width(title, size, pal.title_bold),
+                   text.width(subtitle, pal.subtitle_size, pal.subtitle_bold, track))
+        return title, subtitle, float(size), first, first + down + 20.0, first + 8.0 + down + under, wide
 
     def set_size(self, width, height):
         """A new size in inches, for a figure that follows a window: the page keeps exactly this size from now on, and
@@ -2866,7 +2889,7 @@ class Figure:
     def _place(self):
         """Rectangles for all axes. Labels that would take most of a cell, or run off the page, widen the figure instead
         of squeezing the plot, as matplotlib's bbox_inches = 'tight' does."""
-        pad, gap, head = 16.0, 10.0, self._head()
+        pad, gap, head = 16.0, 10.0, self._titles()[5] if self._title else 10.0
         self.width, self.height = self._base
         if self._title and not self._held:
             self.width = max(self.width, 32.0 + pad + self._titles()[-1])
@@ -3009,14 +3032,13 @@ class Figure:
             ax._draw_axes(c, False)
             marks.tag(c, n, scope = ('a%d' % i, 'frame'))
         if self._title:
-            y = self.height - 38.0
-            title, subtitle, down, _, _ = self._titles()
+            title, subtitle, size, first, second, _, _ = self._titles()
             n = len(c.ops)
-            text.draw(c, 30.0, y, title, pal.title_size, pal.color(pal.title_color or pal.ink), pal.title_bold)
+            text.draw(c, 30.0, self.height - first, title, size, pal.color(pal.title_color or pal.ink), pal.title_bold)
             marks.tag(c, n, name = 'title')
             if subtitle:
                 n = len(c.ops)
-                text.draw(c, 30.0, y - down - 20.0, subtitle, pal.subtitle_size,
+                text.draw(c, 30.0, self.height - second, subtitle, pal.subtitle_size,
                           pal.color(pal.subtitle_color or pal.muted), pal.subtitle_bold,
                           tracking = 0.9 if pal.extra.get('subtitle_caps') else 0.0)
                 marks.tag(c, n, name = 'subtitle')
