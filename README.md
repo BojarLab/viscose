@@ -3,7 +3,7 @@
 <p align="center"><strong>Scientific plots that are pieces of art.</strong><br>
 Pick a palette. It brings its own colors, type, axes, and special effects.</p>
 
-<p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/hero.png" alt="Ridgeline plots in all four palettes, above an embedding, a clustermap, a volcano plot, and a line and bar figure" width="100%"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/hero.png" alt="Ridgeline plots in Lumen, Couture, Poster, and Aura, above an embedding, a clustermap, a volcano plot, and a line and bar figure" width="100%"></p>
 
 ```bash
 pip install viscose   # numpy and glycorender are all it needs, clustermaps included
@@ -26,9 +26,9 @@ fig.save('volcano.pdf')
 Same data, same code, and only `palette` changes. Spheres become rings, gradients become solid shapes, hairline axes become
 heavy rounded ones, and titles go from light and wide to bold and tight. No styling code, no `rcParams`, and no theme files.
 
-<p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/one_word.png" alt="The same volcano plot in Lumen, Couture, Poster, and Aura" width="100%"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/one_word.png" alt="The same volcano plot in Lumen, Couture, Poster, Aura, Relief, and Ember" width="100%"></p>
 
-## Four palettes, four personalities
+## Six palettes, six personalities
 
 Each palette has two hues in four shades, and effects to match. Few colors, in shades of those few colors, on white: figures
 that look composed in a paper and striking on a slide.
@@ -58,6 +58,20 @@ Heavy rounded axes, big bold type, and thick solid marks cut apart by crisp whit
 Marks float on soft shadows in their own color, above rounded heatmap cells, with no axis lines at all.
 
 <p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/aura.png" alt="A clustermap, a line and bar figure, and an embedding in Aura" width="100%"></p>
+
+### `relief`: slate and sunflower
+
+Every mark is cut out and lifted off the page: points, bars, lines, ridges, and heatmap cells each stand on a slab of
+their own darker shade.
+
+<p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/relief.png" alt="A clustermap, stacked bars, and a volcano plot in Relief" width="100%"></p>
+
+### `ember`: fire and ice
+
+Marks heat from yellow through orange to crimson the higher they reach, bars end in soft corners, lines glow, and large
+light titles stand over small capitals.
+
+<p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/ember.png" alt="A ridgeline plot, a line and bar figure, and a mass spectrum in Ember" width="100%"></p>
 
 ## Out of the box
 
@@ -459,7 +473,7 @@ vc.register_palette(vc.Palette('midnight', ['#14213D', '#27477E', '#5C85C5', '#C
 fig, ax = vc.subplots(palette = 'midnight')
 ```
 
-A palette can also bring a house or journal font (`font = ('Arial', 'arial.ttf', 'arialbd.ttf')`, with its italic and bold italic files after them where the family has them), a true minus sign (`minus = '−'`), `spacing` that tightens every gap, pad, and legend row for six-point type, and color scales of its own (`sequential_stops`, `diverging_stops`), so a journal's figure style is one palette.
+A palette can also bring a house or journal font (`font = ('Arial', 'arial.ttf', 'arialbd.ttf')`, with its italic and bold italic files after them where the family has them), a true minus sign (`minus = '−'`), `spacing` that tightens every gap, pad, and legend row for six-point type, and color scales of its own (`sequential_stops`, `diverging_stops`), so a journal's figure style is one palette. Effects are settings too: `lip = 2.2` lifts every mark off the page as Relief does, and `bar_round = 5` gives bars Ember's soft corners at their value, in any palette.
 
 Century Gothic is used where it is installed, and elsewhere glycorender's bundled Pyranova, which has Century Gothic's metrics, so a figure lays out alike on every machine.
 

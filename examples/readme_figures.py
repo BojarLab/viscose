@@ -22,9 +22,12 @@ import gallery
 OUT = Path(__file__).parent / 'readme'
 EFFECTS = {'lumen': 'Spheres, gradients, glow, soft shadows', 'couture': 'Rings, needles, hairlines, spaced capitals',
            'poster': 'White-cut marks, heavy rounded axes, bold type',
-           'aura': 'Marks floating on shadows of their own color'}
+           'aura': 'Marks floating on shadows of their own color',
+           'relief': 'Every mark cut out and lifted off the page',
+           'ember': 'Marks that heat up the higher they reach'}
 STRIPS = {'lumen': ('embedding', 'trial', 'ridges'), 'couture': ('spectrum', 'stacked', 'volcano'),
-          'poster': ('volcano', 'stacked', 'ridges'), 'aura': ('heatmap', 'trial', 'embedding')}
+          'poster': ('volcano', 'stacked', 'ridges'), 'aura': ('heatmap', 'trial', 'embedding'),
+          'relief': ('heatmap', 'stacked', 'volcano'), 'ember': ('ridges', 'trial', 'spectrum')}
 
 
 def tile(fig, side, dpi = 200):
@@ -579,7 +582,7 @@ def word_scene(palette, colors, span, caption, at):
 
 def wall_scene(u, s):
     """The wall through every palette, each wiping in over the last, and then into the night."""
-    seq = [*vc.palettes, 'aura-dark']
+    seq = [*list(vc.palettes)[:4], 'aura-dark']
     k = int(np.clip(u // 1.1, 0, 4))
     now, share = ('wall', seq[k], round(s, 4)), (u - 1.1 * k) / (.6 if k == 4 else .35)
     return [(('wall', seq[k - 1], round(s, 4)), None), (now, ('iris' if k == 4 else 'wipe', float(ease(share))))] if (
@@ -848,7 +851,7 @@ def poster_frame(s):
                  swept(piece(('light', )), piece(('dark', )), dark), wide)]
     tiles = [np.vstack([piece(('caption', width, title, subtitle)), shown]) for title, subtitle, shown, width in
              features]
-    looks = [piece(('look', p, round(s % LOOP, 4))) for p in vc.palettes]
+    looks = [piece(('look', p, round(s % LOOP, 4))) for p in list(vc.palettes)[:4]]
     rows = [word, tagline, np.hstack(tiles[:3]), np.hstack(tiles[3:]),
             piece(('caption', POSTER[0] * 2, 'One word, four palettes',
                    "palette = 'lumen', 'couture', 'poster', or 'aura'")), np.hstack(looks), piece(('footer', ))]
@@ -923,12 +926,12 @@ if __name__ == '__main__':
     morph_video(OUT / 'talk.pptx', 'talk.webp')
     names = list(vc.palettes)
     figures = {f.__name__: f for f in gallery.FIGURES.values()}
-    arrange([[tile(gallery.ridges(p), 640) for p in names],
+    arrange([[tile(gallery.ridges(p), 640) for p in names[:4]],
              [tile(figures[k](p), 640) for k, p in zip(('embedding', 'heatmap', 'volcano', 'trial'), names)]],
             'hero.png')
-    arrange([[tile(gallery.volcano(p), 900) for p in names[:2]], [tile(gallery.volcano(p), 900) for p in names[2:]]],
+    arrange([[tile(gallery.volcano(p), 900) for p in names[:3]], [tile(gallery.volcano(p), 900) for p in names[3:]]],
             'one_word.png')
-    arrange([[tile(card(p), 900) for p in names[:2]], [tile(card(p), 900) for p in names[2:]]], 'palettes.png')
+    arrange([[tile(card(p), 900) for p in names[:3]], [tile(card(p), 900) for p in names[3:]]], 'palettes.png')
     for p in names:
         arrange([[tile(figures[k](p), 640) for k in STRIPS[p]]], f'{p}.png')
     arrange([[fit(seaborn_volcano(), 900, 900), tile(gallery.volcano('aura'), 900)]], 'versus.png')

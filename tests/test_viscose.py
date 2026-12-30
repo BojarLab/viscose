@@ -268,6 +268,114 @@ def test_every_plot_draws_seared_in_every_format(tmp_path):
         del vc.palettes['seared']
 
 
+def _corners(op):
+    """A path op's points where its outline turns or ends, and whether any of it is curved."""
+    return (np.array([step[-2:] for step in op['path'] if step[0] in 'mlc'], dtype = float),
+            any(step[0] == 'c' for step in op['path']))
+
+
+def test_a_lip_stands_every_mark_on_a_slab_of_its_darker_shade():
+    pal = vc.get_palette('relief')
+    fig, axes = vc.subplots(palette = 'relief')
+    axes.bar(['a'], [1.0], color = 'a1')
+    under, bar = [op for op in fig.display_list() if op['kind'] == 'path' and op.get('mark')]
+    assert np.allclose(under['fill_rgb'], pal.color('a0')) and np.allclose(bar['fill_rgb'], pal.color('a1'))
+    (slab, _), (shape, _) = _corners(under), _corners(bar)
+    # To the right of the bar and short of its top by the lip, and never below its base, which stands on the axis
+    assert np.isclose(slab[:, 0].max(), shape[:, 0].max() + pal.lip)
+    assert np.isclose(slab[:, 1].max(), shape[:, 1].max() - pal.lip) and np.isclose(slab[:, 1].min(), shape[:, 1].min())
+    # The darkest shade has none darker, so its slab is its own color darkened
+    fig, axes = vc.subplots(palette = 'relief')
+    axes.bar(['a'], [1.0], color = 'a0')
+    under = [op for op in fig.display_list() if op['kind'] == 'path' and op.get('mark')][0]
+    assert max(under['fill_rgb']) < min(pal.color('a0'))
+    fig, axes = vc.subplots(palette = 'relief')
+    axes.scatter([1.0], [1.0], s = 900, color = 'b1')
+    axes.plot([0, 2], [0.5, 0.5], color = 'a1', lw = 8.0)
+    axes.set_xlim(0, 2)
+    axes.set_ylim(0, 2)
+    fig.layout()
+    rgba, (px, py), (lx, ly) = fig.to_rgba(200), axes.page(1.0, 1.0), axes.page(1.0, 0.5)
+    seen = lambda x, y: rgba[rgba.shape[0] - 1 - int(y * 200 / 72), int(x * 200 / 72), :3].astype(int)
+    # A point of 900 points squared, scaled by the palette, with its slab showing just past it, down and to the right
+    off = (math.sqrt(900 * pal.point_scale) / 2 + 0.8) * math.sqrt(0.5)
+    assert np.abs(seen(px, py) - np.array(pal.color('b1')) * 255).max() <= 2
+    assert np.abs(seen(px + off, py - off) - np.array(pal.color('b0')) * 255).max() <= 2
+    assert np.abs(seen(px - off, py + off) - 255).max() <= 2
+    assert np.abs(seen(lx, ly) - np.array(pal.color('a1')) * 255).max() <= 2
+    assert np.abs(seen(lx, ly - 4.7) - np.array(pal.color('a0')) * 255).max() <= 2
+    assert np.abs(seen(lx, ly + 4.7) - 255).max() <= 2
+    # Without a lip nothing lies under a mark
+    fig, axes = vc.subplots(palette = dataclasses.replace(pal, name = 'level', lip = 0.0))
+    axes.bar(['a'], [1.0], color = 'a1')
+    assert len([op for op in fig.display_list() if op['kind'] == 'path' and op.get('mark')]) == 1
+
+
+def test_fire_heats_bars_on_the_plots_scale_and_bar_round_softens_their_value_end():
+    pal = vc.get_palette('ember')
+    fig, axes = vc.subplots(palette = 'ember')
+    axes.bar(['a', 'b'], [1.0, 2.0], color = 'a1')
+    low, high = [op for op in fig.display_list() if op['kind'] == 'path' and op.get('mark')]
+    (short, curved), (tall, _) = _corners(low), _corners(high)
+    # One scale for both bars, from their base to the far side of the plot, from the lighter shade to the darker
+    assert low['fill_grad'][1][1] == high['fill_grad'][1][1] and low['fill_grad'][1][3] == high['fill_grad'][1][3]
+    assert low['fill_grad'][1][3] > tall[:, 1].max() > short[:, 1].max()
+    assert [stop[1][:3] for stop in low['fill_grad'][2]] == [pal.color(shade) for shade in ('a2', 'a1', 'a0')]
+    # Soft corners at the value, square ones at the base: the outline is as wide as the bar only below its top
+    assert curved and np.isclose(np.ptp(short[short[:, 1] == short[:, 1].min(), 0]), np.ptp(short[:, 0]))
+    assert np.isclose(np.ptp(short[short[:, 1] == short[:, 1].max(), 0]), np.ptp(short[:, 0]) - 2 * pal.bar_round)
+    # A bar that runs down has them at its lower end
+    fig, axes = vc.subplots(palette = 'ember')
+    axes.bar(['a'], [-1.0], color = 'a1')
+    down, _ = _corners([op for op in fig.display_list() if op['kind'] == 'path' and op.get('mark')][0])
+    assert np.isclose(np.ptp(down[down[:, 1] == down[:, 1].min(), 0]), np.ptp(down[:, 0]) - 2 * pal.bar_round)
+    # A stack's pieces are flat, with every corner soft, and a box, whose two ends are both data, stays square
+    fig, axes = vc.subplots(palette = 'ember')
+    axes.stacked_bar(['a', 'b'], [[1.0, 2.0], [2.0, 1.0]], labels = ['x', 'y'])
+    pieces = [op for op in fig.display_list() if op['kind'] == 'path' and op.get('mark')]
+    assert len(pieces) == 4 and all(op.get('fill_grad') is None and _corners(op)[1] for op in pieces)
+    fig, axes = vc.subplots(palette = 'ember')
+    axes.boxplot([np.arange(20.0)], points = False, fliers = False)
+    boxes = [op for op in fig.display_list() if op['kind'] == 'path' and op['fill'] and op.get('mark')]
+    assert boxes and not any(_corners(op)[1] for op in boxes)
+    # The corners are a setting of their own, for any palette's bars
+    fig, axes = vc.subplots(palette = dataclasses.replace(vc.get_palette('aura'), name = 'soft', bar_round = 4.0))
+    axes.barh(['a'], [1.0])
+    across, curved = _corners([op for op in fig.display_list() if op['kind'] == 'path' and op.get('mark')][0])
+    assert curved and np.isclose(np.ptp(across[across[:, 0] == across[:, 0].max(), 1]), np.ptp(across[:, 1]) - 8.0)
+    fig, axes = vc.subplots(palette = 'aura')
+    axes.barh(['a'], [1.0])
+    assert not _corners([op for op in fig.display_list() if op['kind'] == 'path' and op.get('mark')][0])[1]
+
+
+@pytest.mark.parametrize('palette', ['relief', 'ember', 'relief-dark', 'ember-dark', 'lifted', 'kiln'])
+def test_every_plot_draws_with_a_lip_and_with_soft_corners_in_every_format(tmp_path, palette):
+    # A lip and soft corners with every other effect too: spheres, glow, gradients, shadows, needles, rounded cells
+    own = {'lifted': dataclasses.replace(vc.get_palette('lumen'), name = 'lifted', lip = 2.0, bar_round = 3.0),
+           'kiln': dataclasses.replace(vc.get_palette('couture'), name = 'kiln', lip = 1.5, bar_round = 3.0,
+                                       heat_round = 0.2, bar = 'fire', point = 'cut')}
+    rng = np.random.default_rng(3)
+    fig, axes = vc.subplots(2, 4, palette = own.get(palette, palette))
+    axes[0, 0].bar(['a', 'b'], [1.0, -2.0])
+    axes[0, 1].barh(['a', 'b'], [1.0, 2.0])
+    axes[0, 2].boxplot([rng.normal(size = 20), rng.normal(size = 20)], points = True)
+    axes[0, 3].violinplot([rng.normal(size = 20), rng.normal(size = 20)])
+    axes[1, 0].stacked_bar(['a', 'b'], [[1.0, 2.0], [2.0, 1.0]], labels = ['x', 'y'])
+    axes[1, 1].ridgeline(np.linspace(0, 1, 30), [np.sin(np.linspace(0, 3, 30))] * 3)
+    axes[1, 2].stem([1.0, 2.0, 3.0], [1.0, -2.0, 0.5])
+    axes[1, 2].plot([1.0, 2.0, 3.0], [0.5, 1.0, 0.2], dash = 'dashed', label = 'line')
+    axes[1, 3].scatter(rng.normal(size = 80), rng.normal(size = 80), hue = rng.integers(0, 2, 80))
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        for suffix in ('png', 'pdf', 'svg', 'pptx', 'eps'):
+            fig.save(tmp_path / f'plots.{suffix}')
+            assert (tmp_path / f'plots.{suffix}').stat().st_size > 1000
+        assert fig.to_svg(interactive = True) and fig.to_svg(themes = True)
+        assert vc.open(tmp_path / 'plots.pdf').to_png(72) == fig.to_png(72)
+        heat = vc.clustermap(rng.normal(size = (6, 5)), palette = own.get(palette, palette))[0]
+        assert heat.to_png(72)[:4] == b'\x89PNG'
+
+
 @pytest.fixture
 def qt():
     # Never a window: offscreen, and no widget is shown

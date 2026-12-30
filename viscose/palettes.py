@@ -206,8 +206,11 @@ class Palette:
     """Two hues in four shades each (dark to pale), with text colors and effect settings.
 
     `point` is flat, ring, cut, sphere, or crust (a darker rim around the point's color). `bar` is flat, deep (gradient
-    from the dark base), soft (gradient from the pale base), needle, or sear (browning from a pale base with height, on
-    one scale across the plot, so that a taller bar reaches a darker tip). `ridge` is flat, deep, tint, or sear.
+    from the dark base), soft (gradient from the pale base), needle, sear (browning from a pale base with height, on
+    one scale across the plot, so that a taller bar reaches a darker tip), or fire (as sear, with the pieces of a stack
+    flat). `ridge` is flat, deep, tint, or sear. `bar_round` is the radius, in points, of the corners at a bar's value,
+    while its base stays square. `lip` is how far, in points, every mark stands off the page, on a slab of its darker
+    shade that shows below it and to its right.
     `crust` is the width, in line widths, of a darker line under every line, 0 for none. `shadow` is the strength of a
     soft shadow that every mark casts in its own color. `caps` sets axis names in small spaced capitals. `paper` is the
     page's color, for a dark page with a light `ink`, where shades run from the strongest against the page to the
@@ -268,11 +271,13 @@ class Palette:
     dark_settings: dict = field(default_factory = dict)
     extra: dict = field(default_factory = dict)
     crust: float = 0.0
+    bar_round: float = 0.0
+    lip: float = 0.0
 
     def __post_init__(self):
         # A misspelled effect would otherwise quietly draw the flat one
         for setting, allowed in (('point', ('flat', 'ring', 'cut', 'sphere', 'crust')),
-                                 ('bar', ('flat', 'deep', 'soft', 'needle', 'sear')),
+                                 ('bar', ('flat', 'deep', 'soft', 'needle', 'sear', 'fire')),
                                  ('ridge', ('flat', 'deep', 'tint', 'sear'))):
             if getattr(self, setting) not in allowed:
                 raise ValueError(f"A palette's {setting} has to be one of {', '.join(allowed)}, "
@@ -525,7 +530,24 @@ AURA = Palette('aura', ['#5A0F2E', '#A3214E', '#DB4F7A', '#F6BFD0'], ['#0C4A4F',
                point = 'flat', point_scale = 1.25, line_width = 3.6, bar = 'soft', ridge = 'flat', ridge_crest = 1.1,
                heat_gap = 2.0, heat_round = 0.2, shadow = 0.62, spines = (), tick_length = 0.0, tick_size = 10.0,
                tick_color = '#7F5A68', label_color = '#7F5A68', title_color = '#A3214E', subtitle_color = '#7F5A68')
-palettes = {p.name: p for p in (LUMEN, COUTURE, POSTER, AURA)}
+RELIEF = Palette('relief', ['#14171F', '#454B5A', '#8E95A5', '#D6DAE2'], ['#7A5200', '#F2B705', '#F9D45C', '#FDF0BF'],
+                 '#14171F', '#636978', '#E9EBEF', 'Slate and sunflower: every mark cut out and lifted off the page.',
+                 point = 'flat', point_scale = 1.35, line_width = 3.2, bar = 'flat', bar_width = 0.72, ridge = 'flat',
+                 ridge_crest = 1.6, heat_gap = 1.6, spine_width = 1.6, spine_color = '#14171F', tick_length = 5.0,
+                 tick_size = 10.5, tick_color = '#14171F', label_size = 11.5, label_bold = True,
+                 label_color = '#14171F', title_size = 26.0, title_color = '#14171F', subtitle_color = '#7A5200',
+                 lip = 2.2)
+EMBER = Palette('ember', ['#5C0A2A', '#D62839', '#F8811F', '#FFC83D'], ['#0B2B66', '#1668D6', '#2FB7E8', '#A9E8F2'],
+                '#3D071C', '#86656D', '#F5E9E6',
+                'Fire and ice: marks heat from yellow to crimson the higher they reach, lines glow, and large light '
+                'titles stand over small capitals.',
+                point = 'crust', point_scale = 1.25, line_width = 2.8, glow = True, crust = 1.5, bar = 'fire',
+                bar_width = 0.74, bar_round = 5.0, ridge = 'sear', ridge_crest = 1.5, heat_gap = 1.4, heat_round = 0.2,
+                spines = ('bottom', ), spine_width = 0.6, spine_offset = 7.0, spine_color = '#3D071C',
+                tick_length = 5.0, tick_size = 9.4, tick_color = '#86656D', label_size = 10.0, label_color = '#86656D',
+                title_size = 36.0, title_bold = False, title_color = '#5C0A2A', subtitle_size = 8.0,
+                subtitle_bold = True, subtitle_color = '#D62839', extra = {'subtitle_caps': True})
+palettes = {p.name: p for p in (LUMEN, COUTURE, POSTER, AURA, RELIEF, EMBER)}
 _default = ['lumen', False]
 _library = ['lumen']
 _dark = [False, None]

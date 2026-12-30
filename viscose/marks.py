@@ -482,48 +482,68 @@ def polygon(c, xs, ys, rgb, alpha = 1.0, grad = None):
     c.restoreState()
 
 
-def rounded(c, x, y, w, h, r, rgb):
-    """A rectangle with rounded corners."""
-    r = min(r, w / 2, h / 2)
-    k = r * (1 - KAPPA)
+def rounded(c, x, y, w, h, r, rgb, alpha = 1.0, grad = None):
+    """A rectangle with rounded corners; r is one radius, or one each for the lower left, lower right, upper right,
+    and upper left corner, and grad is as in `polygon`."""
+    bl, br, tr, tl = (min(v, w / 2, h / 2) for v in (r if isinstance(r, tuple) else (r, ) * 4))
+    kbl, kbr, ktr, ktl = (v * (1 - KAPPA) for v in (bl, br, tr, tl))
     p = c.beginPath()
-    p.moveTo(x + r, y)
-    p.lineTo(x + w - r, y)
-    p.curveTo(x + w - k, y, x + w, y + k, x + w, y + r)
-    p.lineTo(x + w, y + h - r)
-    p.curveTo(x + w, y + h - k, x + w - k, y + h, x + w - r, y + h)
-    p.lineTo(x + r, y + h)
-    p.curveTo(x + k, y + h, x, y + h - k, x, y + h - r)
-    p.lineTo(x, y + r)
-    p.curveTo(x, y + k, x + k, y, x + r, y)
+    p.moveTo(x + bl, y)
+    p.lineTo(x + w - br, y)
+    if br:
+        p.curveTo(x + w - kbr, y, x + w, y + kbr, x + w, y + br)
+    p.lineTo(x + w, y + h - tr)
+    if tr:
+        p.curveTo(x + w, y + h - ktr, x + w - ktr, y + h, x + w - tr, y + h)
+    p.lineTo(x + tl, y + h)
+    if tl:
+        p.curveTo(x + ktl, y + h, x, y + h - ktl, x, y + h - tl)
+    p.lineTo(x, y + bl)
+    if bl:
+        p.curveTo(x, y + kbl, x + kbl, y, x + bl, y)
     p.close()
     c.saveState()
-    _style(c, rgb)
+    if grad is not None:
+        c.setFillColorRGB(0.0, 0.0, 0.0, alpha = alpha)
+        c.setFillGradient('linear', grad[0], [(i / (len(grad[1]) - 1), col) for i, col in enumerate(grad[1])])
+    else:
+        _style(c, rgb, alpha)
     c.drawPath(p, fill = 1, stroke = 0)
     c.restoreState()
+
+
+def slab(pal, rgb):
+    """The color of the slab a mark with a lip stands on: its next darker shade, or its own color darkened where it
+    has none."""
+    dark, base, _ = pal.shades(rgb)
+    return mix(base, 0.55, (0.0, 0.0, 0.0)) if np.allclose(dark, base, atol = 1e-3) else dark
 
 
 def _layers(pal, xs, ys, r, rgb, edge):
     """A group of points in the palette's manner, as (xs, ys, radii, color, stroke, stroke width) from the bottom up."""
     if edge is not None:
         return [(xs, ys, r, rgb, edge[0], edge[1])]
+    # A small point's slab stays within its reach, or it would read as a second point
+    d = np.minimum(pal.lip * 0.7, 0.5 * r)
+    under = [(xs + d, ys - d, r, slab(pal, rgb), None, 0.0)] if pal.lip else []
     if pal.point == 'sphere':
         dark, base, light = pal.shades(rgb)
         # Light falls on a sphere the same way on any page, while a dark palette's next shade is a lighter one
         if pal.is_dark:
             dark, light = light, dark
         big = r > 2.0
-        return [(xs, ys, r * 1.2, dark, None, 0.0), (xs, ys, r, base, None, 0.0),
-                (xs[big] - r[big] * 0.22, ys[big] + r[big] * 0.22, r[big] * 0.5, light, None, 0.0)]
+        return under + [(xs, ys, r * 1.2, dark, None, 0.0), (xs, ys, r, base, None, 0.0),
+                        (xs[big] - r[big] * 0.22, ys[big] + r[big] * 0.22, r[big] * 0.5, light, None, 0.0)]
     if pal.point == 'crust':
         # The rim keeps its width on large points, as a share of the radius would turn them into targets
-        return [(xs, ys, r, pal.shades(rgb)[0], None, 0.0), (xs, ys, r - np.minimum(0.3 * r, 1.3), rgb, None, 0.0)]
+        return under + [(xs, ys, r, pal.shades(rgb)[0], None, 0.0),
+                        (xs, ys, r - np.minimum(0.3 * r, 1.3), rgb, None, 0.0)]
     if pal.point == 'ring':
-        return [(xs, ys, r, rgb, pal.color('paper'), 0.35)]
+        return under + [(xs, ys, r, rgb, pal.color('paper'), 0.35)]
     if pal.point == 'cut':
         # A ring as wide as a small point's radius would eat the point
-        return [(xs, ys, r, rgb, pal.color('paper'), min(1.1, 0.25 * float(np.min(r))))]
-    return [(xs, ys, r, rgb, None, 0.0)]
+        return under + [(xs, ys, r, rgb, pal.color('paper'), min(1.1, 0.25 * float(np.min(r))))]
+    return under + [(xs, ys, r, rgb, None, 0.0)]
 
 
 def points(c, pal, xs, ys, area, rgb, alpha = 1.0, marker = 'o', edge = None, ids = None, hovers = None):
@@ -605,8 +625,8 @@ def line(c, pal, xs, ys, rgb, lw = None, alpha = 1.0, dash = None):
             dash = tuple(v * k + wide if i % 2 else max(v * k - wide, 0.01) for i, v in enumerate(dash))
     if pal.glow and getattr(c, 'stamp_dpi', None):
         # Raster output blends strokes of one color once, the line too where it shares the glow's ends and has no
-        # dashes, and no crust to lie over
-        both = dash is None and cap == 1 and not pal.crust
+        # dashes, and no crust or slab to lie over
+        both = dash is None and cap == 1 and not pal.crust and not pal.lip
         p = c.beginPath()
         p.moveTo(xs[0], ys[0])
         for x, y in zip(xs[1:], ys[1:]):
@@ -620,6 +640,10 @@ def line(c, pal, xs, ys, rgb, lw = None, alpha = 1.0, dash = None):
     elif pal.glow:
         for k, a in GLOW:
             polyline(c, xs, ys, rgb, lw * k, a * alpha)
+    if pal.lip:
+        d = min(0.6 * pal.lip, 0.42 * lw)
+        polyline(c, np.asarray(xs, dtype = float) + d, np.asarray(ys, dtype = float) - d, slab(pal, rgb), lw, alpha,
+                 cap = cap, dash = dash)
     if pal.crust:
         polyline(c, xs, ys, pal.shades(rgb)[0], lw * pal.crust, alpha, cap = cap, dash = dash)
     polyline(c, xs, ys, rgb, lw, alpha, cap = cap, dash = dash)
@@ -649,35 +673,43 @@ def arrow(c, pal, x0, y0, x1, y1, rgb, lw, alpha = 1.0, head = None, bend = 0.0)
     polygon(c, [x1, bx - uy * half, bx + uy * half], [y1, by + ux * half, by - ux * half], rgb, alpha)
 
 
-def bar(c, pal, x, y, w, h, rgb, horizontal = False, alpha = 1.0, flip = False, reach = 0.7):
+def bar(c, pal, x, y, w, h, rgb, horizontal = False, alpha = 1.0, flip = False, reach = 0.7, corners = True):
     """A bar in the palette's manner; (x, y) is its lower left corner, and the base is at y, or at x if horizontal, or
-    at the opposite end if `flip`. A needle's top reaches past either side by `reach` bar widths."""
+    at the opposite end if `flip`. A needle's top reaches past either side by `reach` bar widths. Without `corners`
+    it stays square where the palette rounds a bar's value end, as a box does, whose two ends are both data."""
     if w <= 0 or h <= 0:
         return
     dark, base, light = pal.shades(rgb)
     xs, ys = [x, x + w, x + w, x], [y, y, y + h, y + h]
     axis = (x, y, x + w, y) if horizontal else (x, y, x, y + h)
     axis = (axis[2], axis[3], axis[0], axis[1]) if flip else axis
+    grad = None
     if pal.bar == 'deep':
-        polygon(c, xs, ys, None, alpha, (axis, (dark, base, light)))
+        grad = (axis, (dark, base, light))
     elif pal.bar == 'soft':
-        polygon(c, xs, ys, None, alpha, (axis, (light, base)))
-    elif pal.bar == 'sear':
+        grad = (axis, (light, base))
+    elif pal.bar in ('sear', 'fire'):
         # One scale from the bar's base to the far side of the plot, so that its height sets how brown its tip gets
         (bx, by, bw, bh), _ = c.state['clip'][0] if c.state['clip'] else ((x, y, w, h), None)
-        along = (axis[0], axis[1], bx if flip else bx + bw, axis[3]) if horizontal else (
-            axis[0], axis[1], axis[2], by if flip else by + bh)
-        polygon(c, xs, ys, None, alpha, (along, (light, base, dark)))
-    elif pal.bar == 'needle':
-        polygon(c, xs, ys, rgb, alpha)
-        if horizontal:
-            tip = x if flip else x + w
-            polyline(c, [tip, tip], [y - h * reach, y + h * (1 + reach)], dark, 0.9, alpha, cap = 0)
-        else:
-            tip = y if flip else y + h
-            polyline(c, [x - w * reach, x + w * (1 + reach)], [tip, tip], dark, 0.9, alpha, cap = 0)
+        grad = ((axis[0], axis[1], bx if flip else bx + bw, axis[3]) if horizontal else (
+            axis[0], axis[1], axis[2], by if flip else by + bh), (light, base, dark))
+    if pal.lip:
+        # The slab shows below the bar and to its right, though never past the bar's base, which stands on its axis
+        d = min(pal.lip, 0.3 * min(w, h))
+        right, low = x + w if horizontal and flip else x + w + d, y if not horizontal and not flip else y - d
+        polygon(c, [x + d, right, right, x + d], [low, low, y + h - d, y + h - d], slab(pal, rgb), alpha)
+    r = min(pal.bar_round, 0.3 * (h if horizontal else w)) if corners and pal.bar != 'needle' else 0.0
+    if r > 0:
+        rounded(c, x, y, w, h, ((r, 0.0, 0.0, r) if flip else (0.0, r, r, 0.0)) if horizontal else (
+            (r, r, 0.0, 0.0) if flip else (0.0, 0.0, r, r)), rgb, alpha, grad)
     else:
-        polygon(c, xs, ys, rgb, alpha)
+        polygon(c, xs, ys, None if grad else rgb, alpha, grad)
+    if pal.bar == 'needle' and horizontal:
+        tip = x if flip else x + w
+        polyline(c, [tip, tip], [y - h * reach, y + h * (1 + reach)], dark, 0.9, alpha, cap = 0)
+    elif pal.bar == 'needle':
+        tip = y if flip else y + h
+        polyline(c, [x - w * reach, x + w * (1 + reach)], [tip, tip], dark, 0.9, alpha, cap = 0)
 
 
 def turn(horizontal, xs, ys):
@@ -699,12 +731,13 @@ def box(c, pal, x, w, stats, rgb, alpha = 1.0, horizontal = False):
     # A needle's wide top would read as part of the data here
     if pal.bar == 'needle':
         polygon(c, *turn(horizontal, [x, x + w, x + w, x], [q1, q1, q3, q3]), rgb, alpha)
-    elif pal.bar == 'sear' and q3 > q1:
+    elif pal.bar in ('sear', 'fire') and q3 > q1:
         # A box's place on the axis is its data, and on the plot's scale one low down would lose its group's color
         polygon(c, *turn(horizontal, [x, x + w, x + w, x], [q1, q1, q3, q3]), None, alpha,
                 ((q1, x, q3, x) if horizontal else (x, q1, x, q3), pal.shades(rgb)[1:][::-1]))
     else:
-        bar(c, pal, *((q1, x, q3 - q1, w) if horizontal else (x, q1, w, q3 - q1)), rgb, horizontal, alpha)
+        bar(c, pal, *((q1, x, q3 - q1, w) if horizontal else (x, q1, w, q3 - q1)), rgb, horizontal, alpha,
+            corners = False)
     # A receded box's median recedes with it
     on = pal.color(pal.on(rgb))
     polyline(c, *turn(horizontal, [x, x + w], [median, median]), pal.recede(on) if pal.receded(rgb) else on,
@@ -718,7 +751,10 @@ def violin(c, pal, xs, ys, cx, half, rgb, alpha = 1.0, horizontal = False):
     dark, base, light = pal.shades(rgb)
     across = (ys[0], cx - half, ys[0], cx + half) if horizontal else (cx - half, ys[0], cx + half, ys[0])
     xs, ys = turn(horizontal, xs, ys)
-    if pal.bar in ('deep', 'sear'):
+    if pal.lip:
+        polygon(c, np.asarray(xs, dtype = float) + pal.lip, np.asarray(ys, dtype = float) - pal.lip, slab(pal, rgb),
+                alpha)
+    if pal.bar in ('deep', 'sear', 'fire'):
         polygon(c, xs, ys, None, alpha, (across, (dark, light, dark)))
     elif pal.bar == 'soft':
         polygon(c, xs, ys, None, alpha, (across, (light, base, light)))
@@ -758,12 +794,20 @@ def segment(c, pal, x, y, w, h, rgb, gap, alpha = 1.0):
     if h0 <= 0:
         return
     xs, ys = [x, x + w, x + w, x], [y0, y0, y0 + h0, y0 + h0]
+    grad = None
     if pal.bar in ('deep', 'soft'):
-        polygon(c, xs, ys, None, alpha, ((x, y0, x, y0 + h0), (base, light)))
+        grad = ((x, y0, x, y0 + h0), (base, light))
     elif pal.bar == 'sear':
-        polygon(c, xs, ys, None, alpha, ((x, y0, x, y0 + h0), (base, dark)))
+        grad = ((x, y0, x, y0 + h0), (base, dark))
+    if pal.lip:
+        d = min(pal.lip, 0.3 * min(w, h0))
+        polygon(c, [x + d, x + w + d, x + w + d, x + d], [y0 - d, y0 - d, y0 + h0 - d, y0 + h0 - d], slab(pal, rgb),
+                alpha)
+    if pal.bar_round:
+        # Every corner, as a piece has no base of its own, and less than a bar's, as pieces are short
+        rounded(c, x, y0, w, h0, min(0.6 * pal.bar_round, 0.2 * w), rgb, alpha, grad)
     else:
-        polygon(c, xs, ys, rgb, alpha)
+        polygon(c, xs, ys, None if grad else rgb, alpha, grad)
 
 
 def ridge(c, pal, xs, base, ys, rgb, top_rgb, peak):
@@ -771,6 +815,9 @@ def ridge(c, pal, xs, base, ys, rgb, top_rgb, peak):
     paper = pal.color('paper')
     px = np.r_[xs, xs[::-1]]
     py = np.r_[ys, np.full(len(xs), base)]
+    if pal.lip:
+        # A ridge's color is a mix along the stack, so its slab is that color darkened
+        polygon(c, px + pal.lip, np.maximum(py - pal.lip, base), mix(rgb, 0.6, (0.0, 0.0, 0.0)))
     if pal.ridge == 'deep':
         polygon(c, px, py, paper)
         polygon(c, px, py, None, 1.0, ((xs[0], base, xs[0], base + peak), (rgb, top_rgb)))
@@ -790,6 +837,16 @@ def ridge(c, pal, xs, base, ys, rgb, top_rgb, peak):
 def heat_cell(c, pal, x, y, w, h, rgb):
     # A gap that suits a large cell would swallow a small one
     g = min(pal.heat_gap, 0.2 * min(w, h)) / 2.0
+    if pal.lip:
+        # Cell and slab share the cell's room, as its neighbors leave no other; a scale's color has no darker shade
+        d = min(0.6 * pal.lip, 0.12 * min(w, h))
+        under = mix(rgb, 0.68, (0.0, 0.0, 0.0))
+        if pal.heat_round:
+            rounded(c, x + g + d, y + g, w - 2 * g - d, h - 2 * g - d, pal.heat_round * min(w, h), under)
+        else:
+            polygon(c, [x + g + d, x + w - g, x + w - g, x + g + d], [y + g, y + g, y + h - g - d, y + h - g - d],
+                    under)
+        x, y, w, h = x, y + d, w - d, h - d
     if pal.heat_round:
         rounded(c, x + g, y + g, w - 2 * g, h - 2 * g, pal.heat_round * min(w, h), rgb)
     else:

@@ -4013,13 +4013,21 @@ class Axes:
             return
         xs, ys = self._tx(a['x'][keep]), self._ty(a['y'][keep])
         zero = float(self._ty(self._base(0.0, self._yscale, self.ylim)))
-        scale = {'needle': 0.35, 'flat': 1.6}.get(pal.bar, 1.0)
+        scale = {'needle': 0.35, 'flat': 1.3 if pal.lip else 1.6, 'fire': 1.4}.get(pal.bar, 1.0)
         names, (places, grips) = self._own(a) if getattr(c, 'hover', False) else None, c.sticks
         for i, x, y, u, v in zip(keep.tolist(), xs, ys, a['x'][keep], a['y'][keep]):
             n = len(c.ops)
             if names is not None and names[i]:
                 _grip_stick(c, x, zero, y, grips[float(x), bool(y >= zero)])
-            if pal.bar in ('deep', 'soft'):
+            if pal.lip:
+                # As a line's: the slab keeps within the stem's own width of it
+                d = min(0.6 * pal.lip, 0.42 * a['lw'])
+                marks.polyline(c, [x + d, x + d], [zero, y - d], marks.slab(pal, rgb), a['lw'] * scale, cap = 0)
+            if pal.bar == 'fire':
+                # A slender bar, with its scale across the plot and its corners
+                hw = a['lw'] * scale / 2.0
+                marks.bar(c, pal, x - hw, min(zero, y), 2 * hw, abs(y - zero), rgb, flip = y < zero)
+            elif pal.bar in ('deep', 'soft'):
                 dark, base, light = pal.shades(rgb)
                 hw = a['lw'] / 2.0
                 grad = ((x, zero, x, y), (dark, light) if pal.bar == 'deep' else (light, base))
@@ -4194,9 +4202,9 @@ class Axes:
 
     def _d_dendro(self, c, a):
         pal = self.pal
-        lw = {'deep': 1.2, 'needle': 0.45, 'flat': 2.6, 'soft': 1.5, 'sear': 1.3}[pal.bar]
+        lw = {'deep': 1.2, 'needle': 0.45, 'flat': 2.6, 'soft': 1.5, 'sear': 1.3, 'fire': 1.3}[pal.bar]
         rgb = {'deep': pal.color('a1'), 'needle': pal.color('ink'), 'flat': pal.color('a0'), 'soft': pal.color('a2'),
-               'sear': pal.color('a1')}[pal.bar]
+               'sear': pal.color('a1'), 'fire': pal.color('a1')}[pal.bar]
         lines = {}
         for k, (ic, dc) in enumerate(zip(a['ic'], a['dc'])):
             pos, dep = np.asarray(ic) / 10.0, np.asarray(dc, dtype = float)
