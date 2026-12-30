@@ -1,6 +1,7 @@
 """Axes: records what to draw, then lays it out and draws it once the figure is rendered."""
 import datetime
 import functools
+import inspect
 import math
 import numbers
 import re
@@ -145,6 +146,17 @@ def _days(values):
     return (arr - np.datetime64('1970-01-01')) / np.timedelta64(1, 'D')
 
 
+def _spans(values):
+    """Spans of time, numpy's timedelta64, pandas' or Python's, one or many, as days, as dates are day numbers, NaN
+    where one is missing; anything else as it is."""
+    arr = np.asarray(values) if isinstance(values, (datetime.timedelta, np.timedelta64)) or np.iterable(
+        values) and not isinstance(values, str) else None
+    if arr is not None and arr.dtype.kind == 'O' and any(isinstance(u, datetime.timedelta) for u in arr.ravel()):
+        arr = np.array([np.timedelta64('NaT') if _missing(u) else u for u in arr.ravel()],
+                       dtype = 'timedelta64[us]').reshape(arr.shape)
+    return values if arr is None or arr.dtype.kind != 'm' else arr / np.timedelta64(1, 'D')
+
+
 def _date(day):
     """A day number as a datetime, to the microsecond."""
     return datetime.datetime(1970, 1, 1) + datetime.timedelta(microseconds = round(day * 86400e6))
@@ -275,8 +287,14 @@ def _floats(values):
 
 def _levels(values, order):
     """Category or hue labels as text, None where one is missing, and their levels in order: as given, else a pandas
-    categorical's own, else numbers by size, else in order of first appearance."""
+    categorical's own, else numbers by size and dates by time, else in order of first appearance."""
     order = list(values.cat.categories) if order is None and hasattr(values, 'cat') else order
+    days = _days(values)
+    if days is not None:
+        days = np.ravel(days)
+        given = np.unique(days[np.isfinite(days)]) if order is None else _days(order)
+        return (np.array([_date_text(d) if math.isfinite(d) else None for d in days], dtype = object),
+                [str(u) for u in order] if given is None else [_date_text(d) for d in given])
     raw = list(np.asarray(values, dtype = object).ravel())
     missing = [_missing(u) for u in raw]
     labels = np.array([None if gone else str(u) for u, gone in zip(raw, missing)], dtype = object)
@@ -379,6 +397,12 @@ def _check_limits(lo, hi):
     if any(v is not None and not math.isfinite(v) for v in (lo, hi)):
         raise ValueError(f'Axis limits have to be finite, got {lo} and {hi}')
     return None if lo is None and hi is None else tuple(None if v is None else float(v) for v in (lo, hi))
+
+
+def _check_fmt(fmt):
+    """A format in another style, such as '%.2f', would write itself at every tick."""
+    if isinstance(fmt, str) and fmt and '{' not in fmt:
+        raise ValueError(f"fmt is a format string such as '{{:.2f}}' or a function of the value, got {fmt!r}")
 
 
 def _check_marker(marker):
@@ -978,11 +1002,12 @@ class Axes:
         if size is not None:
             if _numeric(size):
                 v = _floats(size)
-                low, high = np.nanmin(v), np.nanmax(v)
+                known = v[np.isfinite(v)]
+                low, high = (known.min(), known.max()) if known.size else (0.0, 0.0)
                 span = (sizes[1] - sizes[0]) / (high - low if high > low else 1.0)
                 scale = lambda u: sizes[0] + (np.asarray(u) - low) * span
-                area = np.nan_to_num(scale(v), nan = 0.0)
-                ticks = nice_ticks(float(low), float(high), 4)
+                area = np.where(np.isfinite(v), scale(v), 0.0)
+                ticks = nice_ticks(float(low), float(high), 4) if known.size else []
                 size_key = [(name, float(scale(t))) for name, t in zip(tick_labels(ticks), ticks)]
             else:
                 # Not `names`, which holds the points' own labels
@@ -1011,17 +1036,17 @@ class Axes:
         if hue is None:
             self._labeled(label, plain, 'point', marker, source = by_hue.get(''))
         if hue is not None:
-            if sections > 1:
+            if sections > 1 and any(h in by_hue for h in hue_levels):
                 self.legend_items.append((hue_label or 'Color', None, 'header', 'o', 0.0))
             for h in (h for h in hue_levels if h in by_hue):
                 self._labeled(h, hue_rgb[h], 'point', marker, source = by_hue[h])
         if style is not None:
-            if sections > 1:
+            if sections > 1 and any(st in seen for st in style_levels):
                 self.legend_items.append((style_label or 'Shape', None, 'header', 'o', 0.0))
             for st in (st for st in style_levels if st in seen):
                 self._labeled(st, plain, 'point', style_marker[st])
         if size is not None:
-            if sections > 1:
+            if sections > 1 and size_key:
                 self.legend_items.append((size_label or 'Size', None, 'header', 'o', 0.0))
             for name, a in size_key:
                 self._labeled(name, plain, 'point', marker, a)
@@ -1033,16 +1058,17 @@ class Axes:
     def bar(self, x, height, width = None, bottom = 0.0, color = None, label = None, alpha = 1.0, stacked = False,
             z = 3, highlight = None):
         """Vertical bars; several colors go to the bars in turn, and string positions become category labels. `width`
-        can hold one value per bar. `highlight` keeps the categories it names in full shade, or all with the bars'
-        label, and the rest recede (see Axes.highlight)."""
+        can hold one value per bar, and on an axis of dates a span of time. `highlight` keeps the categories it names in
+        full shade, or all with the bars' label, and the rest recede (see Axes.highlight)."""
         x = np.atleast_1d(self._pos(x, 'x'))
         if np.size(height) not in (1, x.size):
             raise ValueError(f'bar needs one height per bar, got {x.size} bars and {np.size(height)} heights')
-        h = np.broadcast_to(np.asarray(height, dtype = float), x.shape)
-        b = np.broadcast_to(np.asarray(bottom, dtype = float), x.shape)
+        h = np.broadcast_to(np.asarray(_spans(height), dtype = float), x.shape)
+        b = np.broadcast_to(self._at(bottom, 'y'), x.shape)
         # A bar running from one infinity to the other has no end, and is left out as a missing one is
         h = np.where(np.isinf(b) & np.isinf(h) & (np.sign(b) != np.sign(h)), np.nan, h)
-        width = np.broadcast_to(np.asarray(self.pal.bar_width if width is None else width, dtype = float), x.shape)
+        width = np.broadcast_to(np.asarray(self.pal.bar_width if width is None else _spans(width), dtype = float),
+                                x.shape)
         cols = self._shades(color, len(x))
         self._add('bars', z, x = x, h = h, b = b, w = width, rgb = cols, alpha = alpha, horizontal = False,
                   stacked = stacked, focus = _keyset(highlight))
@@ -1052,14 +1078,16 @@ class Axes:
 
     def barh(self, y, width, height = None, left = 0.0, color = None, label = None, alpha = 1.0, stacked = False,
              z = 3, highlight = None):
-        """Horizontal bars; `height` can hold one value per bar, and `highlight` is as in bar."""
+        """Horizontal bars; `height` can hold one value per bar, and `highlight` is as in bar. With dates as `left` and
+        spans of time as `width`, they are the tasks of a schedule."""
         y = np.atleast_1d(self._pos(y, 'y'))
         if np.size(width) not in (1, y.size):
             raise ValueError(f'barh needs one width per bar, got {y.size} bars and {np.size(width)} widths')
-        w = np.broadcast_to(np.asarray(width, dtype = float), y.shape)
-        b = np.broadcast_to(np.asarray(left, dtype = float), y.shape)
+        w = np.broadcast_to(np.asarray(_spans(width), dtype = float), y.shape)
+        b = np.broadcast_to(self._at(left, 'x'), y.shape)
         w = np.where(np.isinf(b) & np.isinf(w) & (np.sign(b) != np.sign(w)), np.nan, w)
-        height = np.broadcast_to(np.asarray(self.pal.bar_width if height is None else height, dtype = float), y.shape)
+        height = np.broadcast_to(np.asarray(self.pal.bar_width if height is None else _spans(height), dtype = float),
+                                 y.shape)
         cols = self._shades(color, len(y))
         self._add('bars', z, x = y, h = w, b = b, w = height, rgb = cols, alpha = alpha, horizontal = True,
                   stacked = stacked, focus = _keyset(highlight))
@@ -1089,7 +1117,14 @@ class Axes:
 
     def hist(self, x, bins = 20, color = None, label = None, density = False, alpha = 1.0, frequency = False):
         """A histogram, with its bars touching except for the palette's gap. `density` scales it to an area of one, and
-        `frequency` gives counts per unit of x."""
+        `frequency` gives counts per unit of x. It takes one sample, so several take a call each."""
+        try:
+            shape = np.shape(x)
+        except ValueError:
+            # Samples of different lengths
+            shape = (2, 2)
+        if len(shape) > 1 and min(shape) > 1:
+            raise ValueError('hist takes one sample: call it once for each, with a label and the same bins')
         x = self._at(x, 'x')
         bins = self._at(bins, 'x') if np.ndim(bins) else bins
         counts, edges = np.histogram(x[np.isfinite(x)], bins = bins, density = density)
@@ -1118,7 +1153,7 @@ class Axes:
                 z = 2):
         """Lines of equal value over a grid, where `values` has one row per y and one column per x. `levels` is how many
         evenly spaced levels to draw between the extremes, or a list of levels."""
-        x, y, m = np.asarray(x, dtype = float), np.asarray(y, dtype = float), np.asarray(values, dtype = float)
+        x, y, m = self._pos(x, 'x'), self._pos(y, 'y'), np.asarray(values, dtype = float)
         if m.shape != (len(y), len(x)):
             raise ValueError(f'values have to have one row per y and one column per x, got {m.shape} for {len(y)} y '
                              f'and {len(x)} x')
@@ -1135,7 +1170,7 @@ class Axes:
 
     def errorbar(self, x, y, yerr = None, color = 'ink', lw = 1.2, capsize = 3.0, z = 5, xerr = None):
         """Error bars around y, and with `xerr` around x, as beside horizontal bars; each is one value, one per point,
-        or two rows of those, for below and above."""
+        or two rows of those, for below and above, and around dates spans of time."""
         x, y = np.atleast_1d(self._pos(x, 'x')), np.atleast_1d(self._pos(y, 'y'))
         _check_lengths(x, y)
         for err, at, v, across in ((yerr, x, y, False), (xerr, y, x, True)):
@@ -1147,7 +1182,7 @@ class Axes:
                                  f'for {v.size} points')
             # An infinite value and error give no bar, as a missing one does, without a warning
             with np.errstate(invalid = 'ignore'):
-                lo, hi = v - _floats(below), v + _floats(above)
+                lo, hi = v - _floats(_spans(below)), v + _floats(_spans(above))
             self._add('errors', z, x = at, lo = lo, hi = hi, rgb = self.pal.color(color), lw = lw, cap = capsize,
                       across = across)
         return self
@@ -1203,6 +1238,8 @@ class Axes:
                 by = {str(k): v for k, v in data.items()}
                 keys = [str(k) for k in (order if order is not None else data)]
                 cat_levels = keys if labels is None else [str(k) for k in labels]
+                if lost := [k for k in keys if k not in by]:
+                    raise ValueError(f'order names {_listed(lost)}, but the groups are {_listed(by)}')
                 groups = [by[k] for k in keys]
                 named = {str(k): v for k, v in names.items()} if isinstance(names, dict) else None
                 tags = names if named is None else [named.get(k) for k in keys]
@@ -1452,12 +1489,14 @@ class Axes:
         return self
 
     def axline(self, xy, slope = None, xy2 = None, color = 'muted', lw = 0.8, dash = (1, 3), label = None, z = 1):
-        """A straight line through a data point at a slope, or through a second point, across the whole axes, such as
-        the diagonal of observed against predicted values; it leaves the limits to the data."""
+        """A straight line through a data point at a slope, per day along an axis of dates, or through a second point,
+        across the whole axes, such as the diagonal of observed against predicted values; it leaves the limits to the
+        data."""
         if (slope is None) == (xy2 is None):
             raise ValueError('axline takes a slope or a second point, and only one of them')
-        x2, y2 = (xy[0] + 1.0, xy[1] + slope) if xy2 is None else xy2
-        self._add('aline', z, x0 = float(xy[0]), y0 = float(xy[1]), x1 = float(x2), y1 = float(y2),
+        x1, y1 = float(self._at(xy[0], 'x')), float(self._at(xy[1], 'y'))
+        x2, y2 = (x1 + 1.0, y1 + slope) if xy2 is None else (self._at(xy2[0], 'x'), self._at(xy2[1], 'y'))
+        self._add('aline', z, x0 = x1, y0 = y1, x1 = float(x2), y1 = float(y2),
                   rgb = self.pal.color(color), lw = lw, dash = dash)
         self._labeled(label, self.pal.color(color), 'line', dash)
         return self
@@ -1468,17 +1507,20 @@ class Axes:
         axes, such as a box in a schematic or a card behind text. `edge` is (color, width), `radius` rounds its corners
         by that many points, and color = 'none' leaves only the edge."""
         self._add('rect', z, x = float(x) if axes_fraction else float(self._at(x, 'x')),
-                  y = float(y) if axes_fraction else float(self._at(y, 'y')), w = float(width), h = float(height),
-                  rgb = self.pal.color(color), edge = None if edge is None else (self.pal.color(edge[0]), edge[1]),
+                  y = float(y) if axes_fraction else float(self._at(y, 'y')), w = float(_spans(width)),
+                  h = float(_spans(height)), rgb = self.pal.color(color),
+                  edge = None if edge is None else (self.pal.color(edge[0]), edge[1]),
                   radius = float(radius), alpha = alpha, frac = axes_fraction)
         return self
 
     def axhline(self, y = 0.0, color = 'muted', lw = 0.8, dash = (1, 3), label = None, z = 1):
+        """A line across the axes at a y value, such as a threshold; dash = None draws it solid."""
         self._add('hline', z, v = float(self._at(y, 'y')), rgb = self.pal.color(color), lw = lw, dash = dash)
         self._labeled(label, self.pal.color(color), 'line', dash, source = [self.artists[-1]])
         return self
 
     def axvline(self, x = 0.0, color = 'muted', lw = 0.8, dash = (1, 3), label = None, z = 1):
+        """A line up the axes at an x value, as axhline draws one across."""
         self._add('vline', z, v = float(self._at(x, 'x')), rgb = self.pal.color(color), lw = lw, dash = dash)
         self._labeled(label, self.pal.color(color), 'line', dash, source = [self.artists[-1]])
         return self
@@ -1488,13 +1530,13 @@ class Axes:
                 annot = False, fmt = '.2f', annot_size = None, names = None, highlight = None):
         """A matrix of cells, first row at the top, where NaN is left empty. Labels are given per column and row, True
         numbers them, and False or None leaves them out. `cmap` is diverging, sequential, or sequential_r, which puts
-        the darkest color at the lowest value. Too many labels are thinned unless show_all,
-        which can also be a pair for the x and y axes; the page grows for those that must all show. `annot` writes each
-        cell's value into it, formatted by `fmt`, a format spec or a function of the value, in whichever of ink or white
-        reads over the cell. `names` holds the
-        rows' and the columns' labels as a pair, by default the tick labels, which draws nothing but tells a viewer such
-        as slate what the cell under the mouse is. `highlight` keeps the rows and columns it names, by those names, in
-        full shade, and the other cells recede (see Axes.highlight)."""
+        the darkest color at the lowest value. `vmin` and `vmax` are the scale's ends; a diverging one runs equally far
+        to both sides of `center`, as far as the farther of them. Too many labels are thinned unless show_all, which can
+        also be a pair for the x and y axes; the page grows for those that must all show. `annot` writes each cell's
+        value into it, formatted by `fmt`, a format spec or a function of the value, in whichever of ink or white reads
+        over the cell. `names` holds the rows' and the columns' labels as a pair, by default the tick labels, which
+        draws nothing but tells a viewer such as slate what the cell under the mouse is. `highlight` keeps the rows and
+        columns it names, by those names, in full shade, and the other cells recede (see Axes.highlight)."""
         _check_cmap(cmap)
         m = _floats(data).reshape(np.shape(data))
         if m.ndim != 2 or not m.size:
@@ -1736,6 +1778,7 @@ class Axes:
         values, whose labels turn by `rotation` degrees. `fmt` writes the values, as a format string such as '{:.0%}'
         or a function of the value, which on an axis of dates is a datetime, as in '{:%b %Y}'. `emphasis` maps labels to
         a color they are set in, bold, such as the method a figure is about."""
+        _check_fmt(fmt)
         self._xticks, self._xtl, self._xemph = self._marked('x', ticks, labels, emphasis)
         self._xrot, self._xfmt = rotation, fmt
         return self
@@ -1743,6 +1786,7 @@ class Axes:
     def set_yticks(self, ticks = None, labels = None, fmt = None, emphasis = None):
         """Ticks at these positions, numbers or dates, or automatic ones with ticks = None, with these labels or their
         values. `fmt` writes the values, as in set_xticks. `emphasis` maps labels to a color they are set in, bold."""
+        _check_fmt(fmt)
         self._yticks, self._ytl, self._yemph = self._marked('y', ticks, labels, emphasis)
         self._yfmt = fmt
         return self
@@ -1757,7 +1801,7 @@ class Axes:
         """Ticks of the x axis, the y axis, or both, as in matplotlib: their `length` and the `pad` between them and
         their labels in points, the labels' size, and labels = False to leave the labels out, as beside a panel
         that shares them. top = True writes the x labels above the axes, as over a table of scores, where a positive
-        `rotation` turns them up and to the right. fit = False keeps every label as set, level or turned as asked,
+        `labelrotation` turns them up and to the right. fit = False keeps every label as set, level or turned as asked,
         where viscose would otherwise turn or thin labels that crowd. `glyphs` draws the labels instead, where it
         can: 'glycan' as glycowork's SNFG drawings, or a name given to register_glyphs, or a function of (label,
         vertical) returning SVG; glyphs = False turns it off. A glyph's root, such as a glycan's reducing end, sits
@@ -1807,10 +1851,13 @@ class Axes:
         return self
 
     def invert_xaxis(self):
+        """The x axis from right to left; calling it again changes nothing."""
         self._xinv = True
         return self
 
     def invert_yaxis(self):
+        """The y axis from top to bottom, as heatmaps and groups that lie across the page have it already, their first
+        on top; calling it again changes nothing."""
         self._yinv = True
         return self
 
@@ -1823,6 +1870,7 @@ class Axes:
         return self
 
     def grid(self, on = True):
+        """Grid lines behind the marks, on or off, whatever the palette's own choice."""
         self.grid_on = on
         return self
 
@@ -2060,7 +2108,8 @@ class Axes:
                 # Fliers the plot does not show take up no room in it
                 vals = np.array([u for v in a['stats'] if v for u in (v[0], v[4], *(v[5] if a['fliers'] else ()))])
             elif k == 'violin':
-                vals = np.concatenate([np.zeros(0)] + [v if s is None else s[0][[0, -1]]
+                # On a log axis, a kernel's lower end can lie at zero or below, and then the values set the limit
+                vals = np.concatenate([np.zeros(0)] + [v if s is None else np.r_[v, s[0][[0, -1]]]
                                                        for v, s in zip(a['values'], a['shapes'])])
             elif k == 'bars' and (axis == 'x') != a['horizontal']:
                 # A little room beside the outer bars, in their own scale, as a histogram's can be of any
@@ -2726,6 +2775,10 @@ class Axes:
         return (abs(self._gscale[axis] - before[0]) > 0.01 * before[0] or self.xrot != before[1]
                 or len(getattr(self, axis + 'ticks')) != before[2] or self._gcols != before[3])
 
+    def _lean(self):
+        """How far turned x tick labels lie across the page rather than up it, 0 for those that run straight up."""
+        return round(abs(math.cos(math.radians(self.xrot))), 12)
+
     def _xtick_height(self):
         """How far the x tick labels reach below their start."""
         sx = self._tick_sizes()[0]
@@ -2738,10 +2791,10 @@ class Axes:
             if not labels:
                 return tall
         if self.xrot:
-            sin = abs(math.sin(math.radians(self.xrot)))
-            return max(tall, max((text.width(s, sx, self.pal.tick_bold, tabular = self._numbers['x']) for s in labels),
-                                 default = 0.0) * sin
-                       + sx * 0.4)
+            sin, cos = abs(math.sin(math.radians(self.xrot))), self._lean()
+            return max(tall, max((text.width(s, sx, self.pal.tick_bold, tabular = self._numbers['x']) * sin +
+                                  1.25 * sx * _extra_lines(s) * cos for s in labels), default = 0.0)
+                       + sx * 0.4 + text.CAP_HEIGHT * sx * cos)
         return max(tall, sx * (1.0 + 1.25 * max(map(_extra_lines, labels), default = 0)))
 
     def _coarser(self, axis, n, drop = ()):
@@ -2883,9 +2936,12 @@ class Axes:
         return None if self._legend_loc in ('right', 'below') else self.pal.color('paper')
 
     def _legend_room(self):
-        """How wide a legend's entry may be below the plot, its axes' cell less the page's margin, once the axes are
-        placed; None elsewhere, where entries keep one line."""
-        return self._room[2] - 6.0 * self.pal.spacing if self._legend_loc == 'below' and self._room[2] > 1.0 else None
+        """How wide a legend's entry may be once the axes are placed: below the plot its axes' cell less the page's
+        margin, and inside it the plot's width; None elsewhere, where entries keep one line."""
+        if self._room[2] <= 1.0 or self._legend_loc == 'right':
+            return None
+        return self._room[2] - 6.0 * self.pal.spacing if self._legend_loc == 'below' else (
+            self.rect[2] - 18.0 * self.pal.spacing)
 
     def _legend_natural(self):
         """Legend size before the axes are placed: one row or one column."""
@@ -3000,11 +3056,16 @@ class Axes:
                     break
                 self._coarser('x', self._tick_n['x'], [self.xticks[out]])
                 changed = True
-            # Two dates left that still run off the page, or any other lying label that does, take room on it, as
-            # annotations do, where it can grow
+            # Two dates left that still run off the page, or any other lying label that does, or a turned one that
+            # leans off it, take room on it, as annotations do, where it can grow
             lying = not self.xrot and widest + 6.0 * pal.spacing <= gap
-            if (dates or lying) and self.xticks and not self.figure._held:
-                ends = [(float(v) - w / 2, float(v) + w / 2) for v, w in zip(
+            leaning = bool(self.xrot) and self._lean() > 0.0
+            if (dates or lying or leaning) and self.xticks and not self.figure._held:
+                # A turned label ends at its tick, below the axes, or starts there, above them
+                left = (0.5 if not leaning else self._lean() * ((self.xrot > 0) != self._tick_opts['x'].get(
+                    'top', False)))
+                right = 0.5 if not leaning else self._lean() - left
+                ends = [(float(v) - w * left, float(v) + w * right) for v, w in zip(
                     self._tx(self.xticks), (text.width(s, sx, pal.tick_bold, tabular = self._numbers['x'])
                                             for s in self.xlabels))]
                 for side, past in enumerate((3.0 * pal.spacing - min(u for u, _ in ends),
@@ -3828,7 +3889,11 @@ class Axes:
         hover = getattr(c, 'hover', False)
         own, series = (self._own(a), self._series().get(id(a))) if hover else (None, None)
         across, along = ('y', 'x') if a['horizontal'] else ('x', 'y')
-        for i, (x, b, v, w, rgb, free) in enumerate(zip(a['x'], a['b'], a['h'], a['w'], a['rgb'], room)):
+        rows = list(enumerate(zip(a['x'], a['b'], a['h'], a['w'], a['rgb'], room)))
+        if self.pal.lip:
+            # A slab reaches right and down, so of bars that touch, the one there draws over it
+            rows.sort(key = lambda row: -self._ty(row[1][0]) if a['horizontal'] else self._tx(row[1][0]))
+        for i, (x, b, v, w, rgb, free) in rows:
             # A base and height each finite can still add up past the largest float, which Python floats reach quietly
             if rgb is None or not pick[i] or not np.isfinite((x, b, v, w, float(b) + float(v))).all():
                 continue
@@ -3841,13 +3906,14 @@ class Axes:
                 x1, x2 = self._tx(x - w / 2), self._tx(x + w / 2)
                 y1, y2 = self._ty(self._base(b, self._yscale, self.ylim)), self._ty(b + v)
             lx, ly, bw, bh = float(min(x1, x2)), float(min(y1, y2)), float(abs(x2 - x1)), float(abs(y2 - y1))
+            # Its base lies at the far end if it runs down or left on the page
+            flip = bool(x2 < x1 if a['horizontal'] else y2 < y1)
             if a['stacked']:
                 marks.segment(c, self.pal, lx, ly, bw, bh, rgb, 0.0 if b == 0 else max(self.pal.heat_gap, 0.8),
-                              a['alpha'])
+                              a['alpha'], a['horizontal'], flip)
             else:
-                # Its base lies at the far end if it runs down or left on the page
-                marks.bar(c, self.pal, lx, ly, bw, bh, rgb, a['horizontal'], a['alpha'],
-                          x2 < x1 if a['horizontal'] else y2 < y1, min(0.7, free / w) if w else 0.0)
+                marks.bar(c, self.pal, lx, ly, bw, bh, rgb, a['horizontal'], a['alpha'], flip,
+                          min(0.7, free / w) if w else 0.0)
             marks.tag(c, n, part = i)
             if hover:
                 marks.tag(c, n, hover = (tuple(own[i]), tuple(t for t in (
@@ -3988,6 +4054,11 @@ class Axes:
             n = len(c.ops)
             if shape is not None and pick[i]:
                 grid, half = shape
+                low, scale = min(self.xlim if a['horizontal'] else self.ylim), (
+                    self._xscale if a['horizontal'] else self._yscale)
+                if scale == 'log' and grid[0] < low < grid[-1]:
+                    # Cut at the axis, as a kernel's end at zero or below has no place on it
+                    grid, half = np.r_[low, grid[grid > low]], np.r_[np.interp(low, grid, half), half[grid > low]]
                 ys = along(grid)
                 left, right = across(x - half), across(x + half)
                 marks.violin(c, pal, np.r_[left, right[::-1]], np.r_[ys, ys[::-1]], cx,
@@ -4019,10 +4090,12 @@ class Axes:
             n = len(c.ops)
             if names is not None and names[i]:
                 _grip_stick(c, x, zero, y, grips[float(x), bool(y >= zero)])
-            if pal.lip:
-                # As a line's: the slab keeps within the stem's own width of it
-                d = min(0.6 * pal.lip, 0.42 * a['lw'])
-                marks.polyline(c, [x + d, x + d], [zero, y - d], marks.slab(pal, rgb), a['lw'] * scale, cap = 0)
+            # As a line's: the slab keeps within the stem's own width of it, and on its side of zero; one drawn as a
+            # bar has a bar's
+            d = min(0.6 * pal.lip, 0.42 * a['lw'] * min(scale, 1.0)) if pal.bar != 'fire' else 0.0
+            tip = y - d if y < zero else max(y - d, zero)
+            if d and tip != zero:
+                marks.polyline(c, [x + d, x + d], [zero, tip], marks.slab(pal, rgb), a['lw'] * scale, cap = 0)
             if pal.bar == 'fire':
                 # A slender bar, with its scale across the plot and its corners
                 hw = a['lw'] * scale / 2.0
@@ -4142,13 +4215,15 @@ class Axes:
         xs, ys = self._tx(np.arange(nx + 1)), self._ty(ny - np.arange(ny + 1))
         # The rows and columns a highlight names keep their shades, and the other cells recede
         rgb, kept = a['rgb'], None
+        # The slab each cell stands on in a palette with a lip: its color darkened, as a scale's has no darker shade
+        under = 0.68 * rgb
         if c.passing is not None:
             kept = np.ones((ny, nx), dtype = bool)
             focus = a['focus'] if a.get('focus') is not None else self._focus
             if focus is not None:
                 named = lambda given, n: np.isin(np.array([str(v) for v in (given or range(n))]), list(focus))
                 kept = named(a['rows'], ny)[:, None] | named(a['columns'], nx)[None, :]
-                rgb = np.where(kept[..., None], rgb, self.pal.recede(rgb))
+                rgb, under = (np.where(kept[..., None], v, self.pal.recede(v)) for v in (rgb, under))
         if nx * ny > HEAT_IMAGE_CELLS:
             # One image holds the context and the focus alike
             if c.passing == 'focus':
@@ -4173,7 +4248,7 @@ class Axes:
                 if np.isfinite(a['m'][r, j]) and (kept is None or kept[r, j] == (c.passing == 'focus')):
                     n = len(c.ops)
                     marks.heat_cell(c, self.pal, float(min(xs[j], xs[j + 1])), float(min(ys[r], ys[r + 1])), cw, ch,
-                                    tuple(rgb[r, j]))
+                                    tuple(rgb[r, j]), tuple(under[r, j]))
                     marks.tag(c, n, part = '%s | %s' % (rows[r], columns[j]))
                     if hover:
                         named = tuple(str(v[i]) for v, i in ((a['rows'], r), (a['columns'], j)) if v)
@@ -4288,10 +4363,11 @@ class Axes:
                               bold, ha = 'left' if self.xrot > 0 else 'right', rotation = self.xrot, va = 'baseline',
                               tabular = figures)
                 elif self.xrot:
-                    # The label's end sits at its tick, and it hangs below the axis either way
-                    text.draw(c, x + small * 0.36 * math.sin(math.radians(self.xrot)) - across, y0 - pad, s, small,
-                              rgb, bold, ha = 'right' if self.xrot > 0 else 'left', rotation = self.xrot,
-                              va = 'baseline', tabular = figures)
+                    # The label's end sits at its tick, and it hangs below the axis either way, its capitals too
+                    text.draw(c, x + small * 0.36 * math.sin(math.radians(self.xrot)) - across,
+                              y0 - pad - text.CAP_HEIGHT * small * self._lean(), s, small, rgb, bold,
+                              ha = 'right' if self.xrot > 0 else 'left', rotation = self.xrot, va = 'baseline',
+                              tabular = figures)
                 else:
                     text.draw(c, x, rise if above else y0 - pad, s, small, rgb, bold, ha = 'center',
                               va = 'bottom' if above else 'top', tabular = figures)
@@ -4780,7 +4856,8 @@ def _recorded(method):
                         del v[size:]
             # An argument by matplotlib's name, which this method takes by another
             for k in kwargs if isinstance(err, TypeError) else ():
-                if k in ARGUMENTS and f'unexpected keyword argument {k!r}' in str(err):
+                if (k in ARGUMENTS and f'unexpected keyword argument {k!r}' in str(err) and
+                        ARGUMENTS[k].split()[0] in inspect.signature(method).parameters):
                     raise TypeError(f'{err}; viscose calls it {ARGUMENTS[k]}') from None
             raise
         finally:

@@ -21,7 +21,7 @@ from glycorender import pdfwrite, raster
 from glycorender.pdfwrite import pdfmetrics
 
 
-NAMES = ['lumen', 'couture', 'poster', 'aura']
+NAMES = list(vc.palettes)
 
 
 def pixels(fig, dpi = 72):
@@ -2843,7 +2843,7 @@ def test_every_palette_has_a_dark_version(name):
     # The page is a near-black in the main hue, or the color given, such as an app's own surface
     assert light.dark('#1E1E1E').css('paper') == '#1E1E1E' and lum('paper') < 0.1
     # No orange or gold darkens into olive or brown: warm shades keep a red share well above their blue one
-    for c in dark.b if name != 'aura' else ():
+    for c in {'aura': (), 'ember': dark.a[2:]}.get(name, dark.b):
         r, g, b = dark.color(c)
         assert r > g > b and r - b > 0.3
     fig, ax = vc.subplots(figsize = (3, 2), palette = dark)
@@ -5329,7 +5329,11 @@ def test_a_highlight_keeps_its_focus_and_lets_the_rest_recede(palette):
         if part in ('S2', 'Tumor S2') or artist == 'points Normal' or str(part).startswith('Normal'):
             assert now == was and all(o.get('mark') for _, o in found), (artist, part)
         else:
-            assert now == [pal.recede(c) for c in was] and not any(o.get('mark') for _, o in found), (artist, part)
+            back = [pal.recede(c) for c in was]
+            if pal.lip:
+                # The slab under a receded point is that point's own, a little darker than it
+                back[0] = pal.color(marks.slab(pal, back[1]))
+            assert now == back and not any(o.get('mark') for _, o in found), (artist, part)
     first = lambda part: min(i for (artist, p), found in elements.items() if p == part for i, _ in found)
     assert first('S2') > first('S3') and first('Tumor S2') > first('Tumor S3')
     # A heatmap keeps the rows and columns it names, and its other cells recede
@@ -6513,14 +6517,16 @@ def test_a_wide_lines_dashes_stay_apart(palette):
     for i, dash in enumerate(('--', '-.', ':', (6, 6), (4, 3))):
         ax.plot([0, 1], [i, i], dash = dash, lw = 0.8 if i == 4 else None)
     lines = [op for op in fig._canvas().ops if op.get('stroke') and op.get('dash') and op['dash'][0]]
-    assert len(lines) == 5
-    for op in lines[:4]:
+    # Its slab and its crust are dashed with the line
+    k = 1 + bool(pal.lip) + bool(pal.crust)
+    assert len(lines) == 5 * k
+    for op in lines[:4 * k]:
         on, off, cap = op['dash'][0][::2], op['dash'][0][1::2], op['line_width'] if op['cap'] else 0.0
         # What shows of a gap is what the round ends leave of it
         assert min(off) - cap >= (0.4 * pal.line_width if cap else 1.0)
         assert min(on) + cap >= min(1.0, pal.line_width)
     # A thin line keeps the dash it was given, to the point
-    assert tuple(lines[4]['dash'][0]) == (4, 3)
+    assert all(tuple(op['dash'][0]) == (4, 3) for op in lines[4 * k:])
 
 
 def test_a_palette_of_ones_own_is_kept_and_checked():
@@ -6630,3 +6636,434 @@ def test_the_editor_changes_only_what_was_typed_and_a_log_axis_pans_with_the_mou
             return Path(qt.save_dialog(None, 'Save', 'chart.pdf')[0]).name
     assert [saved(v) for v in ('volcano_p0.05', 'a', 'a.svg')] == ['volcano_p0.05.png', 'a.png', 'a.svg']
     app.processEvents()
+
+
+def test_a_violin_on_a_log_axis_shows_every_value_and_ends_at_the_axis():
+    rng = np.random.default_rng(3)
+    values = rng.lognormal(2.0, 1.4, 60)
+    for orient in ('v', 'h'):
+        fig, ax = vc.subplots(figsize = (4, 3), palette = 'poster')
+        ax.violinplot({'a': values}, orient = orient)
+        (ax.set_xscale if orient == 'h' else ax.set_yscale)('log')
+        fig.layout()
+        lo, hi = ax.get_xlim() if orient == 'h' else ax.get_ylim()
+        assert lo < values.min() and hi > values.max()
+        # A kernel's end at zero or below has no place there, so the violin is cut at the axis
+        violin = next(op for op in fig.display_list() if op.get('mark'))
+        along = [seg[2 - (orient == 'h')] for seg in violin['path'] if seg[0] in 'ml']
+        start = ax.rect[0] if orient == 'h' else ax.rect[1]
+        assert abs(min(along) - start) < 1e-6 and max(along) < start + ax.rect[2 if orient == 'h' else 3] + 1e-6
+
+
+def test_bars_errors_and_shapes_take_dates_and_spans_of_time_and_come_back(tmp_path):
+    import datetime
+    pd = pytest.importorskip('pandas')
+    start = pd.to_datetime(['2024-01-03', '2024-01-10'])
+    day = (np.datetime64('2024-01-03') - np.datetime64('1970-01-01')) / np.timedelta64(1, 'D')
+    for spans in (pd.to_timedelta([7, 20], unit = 'D'), np.array([7, 20], 'timedelta64[D]'),
+                  [datetime.timedelta(days = 7), datetime.timedelta(days = 20)]):
+        fig, ax = vc.subplots(figsize = (5, 3))
+        ax.barh(['Digest', 'Enrich'], spans, left = start)
+        assert ax.artists[0]['h'].tolist() == [7.0, 20.0] and ax.artists[0]['b'].tolist() == [day, day + 7]
+        ax.errorbar(start, [0, 1], xerr = np.timedelta64(36, 'h'))
+        assert (ax.artists[-1]['hi'] - ax.artists[-1]['lo']).tolist() == [3.0, 3.0]
+        ax.rectangle(start[0], 0.2, datetime.timedelta(days = 2), 0.5)
+        ax.axline((start[0], 0), xy2 = (start[1], 1))
+        ax.axline((start[0], 0), slope = 0.5)
+        fig.layout()
+        assert ax.xlabels[0].endswith('\n2024')
+        # The source and the script hold the spans with their unit
+        path = tmp_path / 'schedule.pdf'
+        fig.save(path)
+        space = {}
+        exec(fig.to_code(), space)
+        assert vc.open(path).to_png(60) == space['fig'].to_png(60) == fig.to_png(60)
+    fig, (ax, bx) = vc.subplots(1, 2, figsize = (8, 3))
+    ax.bar(start, [1, 2], width = datetime.timedelta(days = 5))
+    assert ax.artists[0]['w'].tolist() == [5.0, 5.0]
+    bx.contour(pd.date_range('2024-01-01', periods = 8), np.arange(6.0), np.add.outer(np.arange(6.0), np.arange(8.0)))
+    fig.layout()
+    assert bx.xlabels[0].endswith('\n2024')
+
+
+def test_bins_periods_and_dates_name_groups_and_keep_the_source(tmp_path):
+    pd = pytest.importorskip('pandas')
+    counts = pd.Series(pd.cut(np.arange(20.0), 4)).value_counts(sort = False)
+    quarters = pd.period_range('2024Q1', periods = 4, freq = 'Q')
+    for index, first in ((counts.index, '(-0.019, 4.75]'), (quarters, '2024Q1')):
+        fig, ax = vc.subplots(figsize = (5, 3))
+        ax.bar(index, counts.to_numpy())
+        fig.save(tmp_path / 'bins.svg')
+        assert ax.xlabels[0] == first
+        space = {}
+        exec(fig.to_code(), space)
+        assert vc.open(tmp_path / 'bins.svg').to_png(60) == space['fig'].to_png(60) == fig.to_png(60)
+    # Groups by date come in order of time and say it as a reader does, and an order can name them
+    table = pd.DataFrame({'day': pd.to_datetime(['2024-03-01', '2024-01-01', None, '2024-03-01']),
+                          'v': [1.0, 2.0, 3.0, 4.0]})
+    for order, said in ((None, ['Jan 1, 2024', 'Mar 1, 2024']),
+                        (list(pd.to_datetime(['2024-03-01', '2024-01-01'])), ['Mar 1, 2024', 'Jan 1, 2024'])):
+        fig, ax = vc.subplots()
+        ax.boxplot(table, x = 'day', y = 'v', order = order)
+        fig.layout()
+        assert ax.xlabels == said
+
+
+def test_turned_tick_labels_clear_the_axis_and_stay_on_the_page():
+    names = ['Complex biantennary', 'High mannose', 'Hybrid', 'Sialylated core 1']
+    def corners(op, wide, tall):
+        a, b, c, d, e, f = op['ctm']
+        x, y = op['x'], op['y']
+        return [(a * u + c * v + e, b * u + d * v + f) for u in (x, x + wide) for v in (y, y + tall)]
+    for turn in (30, 45, -45, 90):
+        fig, ax = vc.subplots(figsize = (3.5, 3), palette = 'poster')
+        ax.bar(names, [3, 5, 2, 4])
+        ax.set_xticks(names, names, rotation = turn)
+        shapes = [op for op in fig._shapes() if op['kind'] == 'text' and str(op.get('name')).startswith('x label')]
+        assert len(shapes) == 4
+        size = fig.pal.tick_size
+        for op in shapes:
+            spots = corners(op, width(op['text'], size, fig.pal.tick_bold), 0.7 * size)
+            assert max(y for _, y in spots) < ax.rect[1] - 2.0
+            assert min(y for _, y in spots) > 0
+        ink = np.flatnonzero((fig.to_rgba(144)[..., :3].min(-1) < 200).any(0)) / 2
+        assert ink.min() > 1.0 and ink.max() < fig.width - 1.0
+
+
+def test_long_titles_headings_and_corner_legends_break_at_their_words():
+    title = 'A long title that says what the whole figure shows, in more words than a narrow page holds on one line'
+    def ends(fig):
+        found = []
+        for op in fig._shapes():
+            if op['kind'] == 'text':
+                found.append((op['ctm'][4] + op['x'] + width(op['text'], op['size'], 'Bold' in op['font']), op))
+        return found
+    # On a page held to its size or to a medium's column, and past three times the size asked for
+    for name in ('aura', 'ember'):
+        for prepare in (lambda f: f.set_size(4, 4), lambda f: f.for_medium('nature-1'), lambda f: f):
+            fig, ax = vc.subplots(figsize = (3, 3), palette = name)
+            ax.plot([1, 2, 3], [1, 4, 2])
+            fig.suptitle(title, title)
+            fig = prepare(fig)
+            assert max(right for right, _ in ends(fig)) < fig.width
+            lines = [op['text'] for _, op in ends(fig) if op.get('name') == 'title']
+            assert len(lines) > 1 and ' '.join(lines) == title
+    # A panel's heading keeps to its panel, with its subtitle under it, and one that fits stays on one line
+    def panel(said):
+        fig, ax = vc.subplots(figsize = (3, 3), palette = 'aura')
+        ax.plot([1, 2, 3], [1, 4, 2])
+        fig.suptitle(said, 'Tumor vs. healthy tissue, 412 glycans')
+        return fig
+    fig = vc.compose([panel('Differential abundance of glycans in tumor tissue'), panel('Short')])
+    first = [(right, op) for right, op in ends(fig) if op.get('name') == 'panel a']
+    assert max(right for right, _ in first) < fig.axes[1]._room[0]
+    assert len({round(op['ctm'][5] + op['y'], 3) for _, op in first}) > 2
+    wide = vc.compose([panel('Short')], figsize = (8, 3))
+    assert len({round(op['ctm'][5] + op['y'], 3) for _, op in ends(wide) if op.get('name') == 'panel a'}) == 1
+    fig, ax = vc.subplots(figsize = (3.5, 3), palette = 'aura')
+    ax.plot([1, 2, 3], [1, 4, 2], label = 'A series with a long name that would run past the plot it lies in')
+    ax.legend('upper right')
+    named = [right for right, op in ends(fig) if str(op.get('name')).startswith('legend')]
+    assert len(named) > 1 and max(named) < ax.rect[0] + ax.rect[2]
+
+
+def test_mistakes_that_drew_something_else_raise_where_they_are_made():
+    pd = pytest.importorskip('pandas')
+    _, ax = vc.subplots()
+    for draw, said in ((lambda: ax.hist([[1, 2, 3], [2, 3, 4]]), 'one sample'),
+                       (lambda: ax.hist([[1, 2, 3], [2, 3]]), 'one sample'),
+                       (lambda: ax.boxplot({'a': [1, 2]}, order = ['a', 'zz']), 'order names zz'),
+                       (lambda: ax.set_xticks(fmt = '%.2f'), 'format string'),
+                       (lambda: ax.set_yticks([1, 2], fmt = '.2f'), 'format string'),
+                       (lambda: ax.plot([1, 2], [1, 2], color = '#ff000080'), 'as alpha'),
+                       (lambda: ax.plot([1, 2], [1, 2], color = (1, 0, 0, 0.5)), 'as alpha')):
+        with pytest.raises(ValueError, match = said):
+            draw()
+    ax.hist(np.arange(4.0)[:, None])
+    ax.plot([1, 2], [1, 2], color = '#FF0000FF')
+    ax.plot([1, 2], [1, 2], color = (1, 0, 0, 1.0))
+    # viscose's own name for an argument, only where the method takes it
+    with pytest.raises(TypeError, match = 'viscose calls it lw'):
+        ax.plot([1, 2], [1, 2], linewidth = 2)
+    with pytest.raises(TypeError) as err:
+        ax.bar([1], [1], linewidth = 2)
+    assert 'viscose calls it' not in str(err.value)
+    # A pandas Series takes a list of colors bar by bar
+    drawn = pd.Series([1, 2, 3], index = list('abc')).plot.bar(color = ['a1', 'b1', 'a3'], backend = 'viscose')
+    assert drawn.artists[0]['rgb'] == [drawn.pal.color(c) for c in ('a1', 'b1', 'a3')]
+
+
+def test_points_sized_by_nothing_known_and_a_greek_title_save_in_every_format(tmp_path):
+    for size in ([], [np.nan, np.nan], [np.inf, 1.0]):
+        fig, ax = vc.subplots(figsize = (4, 3))
+        ax.scatter(np.arange(len(size)), np.arange(len(size)), size = size, size_label = 'n',
+                   hue = list('ab')[:len(size)], hue_label = 'group')
+        fig.to_png(50)
+        said = [e[0] for e in ax.legend_items if e[2] == 'header']
+        assert said == (['group', 'n'] if np.isfinite(size).any() else ['group'] if len(size) else [])
+    fig, ax = vc.subplots(figsize = (4, 3))
+    ax.plot([1, 2], [1, 2])
+    fig.suptitle('α2-3 sialylation')
+    fig.save(tmp_path / 'greek.eps')
+    assert b'%%Title: (?2-3 sialylation)' in (tmp_path / 'greek.eps').read_bytes()
+
+
+def test_slabs_look_alike_in_every_format_and_never_mislead():
+    rng = np.random.default_rng(0)
+    pal = vc.get_palette('relief')
+    dark = marks.slab(pal, pal.color('b1'))
+    # Past a batch of stamps too, a cloud's points lie over all its slabs, as one path's do
+    fig, ax = vc.subplots(figsize = (4, 3), palette = 'relief')
+    ax.scatter(rng.normal(size = 600), rng.normal(size = 600), color = 'b1')
+    shown = (np.abs(fig.to_rgba(150)[..., :3] / 255.0 - dark).max(-1) < 0.05).sum()
+    with patch.object(marks, 'STAMP_MIN', 10 ** 9):
+        assert abs(shown / (np.abs(fig.to_rgba(150)[..., :3] / 255.0 - dark).max(-1) < 0.05).sum() - 1) < 0.1
+    # The disc that lights up under the pointer lies over the point, not over its slab
+    fig, ax = vc.subplots(palette = 'relief')
+    ax.scatter([1, 2], [1, 2], s = 120, color = 'b1', names = ['p', 'q'])
+    fig.layout()
+    disc = next(op for op in fig._canvas(hover = True).ops if op.get('hit'))
+    xs = [v for seg in disc['path'] if seg[0] in 'mlc' for v in seg[1::2]]
+    assert abs((min(xs) + max(xs)) / 2 - float(ax.page(1, 1)[0])) < 0.01
+    # A translucent mark has none, as it would show through and darken its color
+    def slabbed(draw):
+        fig, ax = vc.subplots(palette = 'relief')
+        draw(ax)
+        ax.set_ylim(-1, 3)
+        fig.layout()
+        found = [op for op in fig.display_list() if op.get('mark') and op['kind'] == 'path']
+        return ax, [[v for seg in op['path'] if seg[0] in 'mlc' for v in seg[2::2]] for op in found]
+    for draw in (lambda ax, a: ax.bar([0], [1], alpha = a), lambda ax, a: ax.plot([0, 1], [0, 1], alpha = a),
+                 lambda ax, a: ax.scatter([0], [1], alpha = a),
+                 lambda ax, a: ax.violinplot([[0, 1, 2]], inner = None, alpha = a)):
+        assert [len(slabbed(lambda ax: draw(ax, a))[1]) for a in (1.0, 0.5)] == [2, 1]
+    # It never reaches past the axis a stack or a stem stands on, and a stem of zero has none
+    ax, found = slabbed(lambda ax: ax.stacked_bar(['a'], [[1.0, 2.0]]))
+    assert min(found[0]) == float(ax.page(0, 0)[1])
+    ax, found = slabbed(lambda ax: ax.stem([1, 2], [0, 0.001]))
+    assert min(min(ys) for ys in found) >= float(ax.page(0, 0)[1])
+    # A slender violin's stays within its reach
+    fig, ax = vc.subplots(figsize = (4, 3), palette = 'relief')
+    ax.violinplot([rng.normal(size = 100), 12 * rng.normal(size = 100)], inner = None)
+    slab, violin = [[v for seg in op['path'] if seg[0] in 'mlc' for v in seg[1::2]]
+                    for op in fig.display_list() if op.get('mark')][2:]
+    assert 0 < min(slab) - min(violin) <= 0.3 * (max(violin) - min(violin)) + 1e-6
+    # Darker than its mark on any page, by enough to be seen under every shade, receded or not, and on a dark page
+    # still lighter than the page
+    for page in (pal, pal.dark(), pal.dark('#2B2B2B')):
+        for c in [h + str(i) for h in 'ab' for i in range(4)] + ['ink']:
+            for rgb in (page.color(c), page.recede(c)):
+                mark, under = _oklch(rgb)[0], _oklch(page.color(marks.slab(page, rgb)))[0]
+                assert under < 0.93 * mark and (not page.is_dark or under > _oklch(page.color('paper'))[0] + 0.08)
+
+
+def test_a_stack_across_the_page_or_below_zero_keeps_its_gaps_between_its_pieces():
+    def pieces(draw):
+        fig, ax = vc.subplots(palette = 'poster')
+        draw(ax)
+        fig.layout()
+        ops = [op for op in fig.display_list() if op.get('mark')]
+        return [[(min(v), max(v)) for v in ([u for seg in op['path'] if seg[0] in 'ml' for u in seg[k::2]]
+                                            for k in (1, 2))] for op in ops]
+    def across(ax):
+        ax.barh(['a'], [2.0], stacked = True)
+        ax.barh(['a'], [1.0], left = [2.0], stacked = True)
+    gap = max(vc.get_palette('poster').heat_gap, 0.8)
+    (x0, y0), (x1, y1) = pieces(across)
+    assert abs(x1[0] - x0[1] - gap) < 1e-6 and y0 == y1
+    (_, y0), (_, y1) = pieces(lambda ax: ax.stacked_bar(['a'], [[-1.0, -2.0]]))
+    assert abs(y0[0] - y1[1] - gap) < 1e-6
+
+
+def test_a_figure_draws_the_same_whatever_was_receded_before_it():
+    # A palette of its own each time, as the first highlight fills its table of receded colors
+    rng = np.random.default_rng(0)
+    for _ in range(6):
+        fig, ax = vc.subplots(figsize = (4, 3), palette = dataclasses.replace(vc.palettes['lumen'].dark()))
+        ax.violinplot({k: {'h1': rng.normal(size = 9), 'h2': rng.normal(size = 9)} for k in 'ab'})
+        ax.hist(rng.normal(size = 30), label = 'hh')
+        ax.highlight(['h1'])
+        assert fig.to_png(40) == fig.to_png(40)
+    shades = [h + str(i) for h in 'ab' for i in range(4)] + ['ink']
+    for name in NAMES:
+        ahead, behind = (dataclasses.replace(vc.palettes[name].dark()) for _ in range(2))
+        one = {c: ahead.recede(c) for c in shades}
+        assert one == {c: behind.recede(c) for c in reversed(shades)}
+        assert len(set(one.values())) == len({ahead.color(c) for c in shades})
+
+
+def test_a_reopened_dark_figure_knows_its_light_palette(tmp_path):
+    for name in NAMES:
+        fig, ax = vc.subplots(figsize = (3, 2), palette = name + '-dark')
+        ax.bar(['a'], [1])
+        fig.save(tmp_path / 'dark.svg')
+        back = vc.open(tmp_path / 'dark.svg')
+        assert back.to_pdf() == fig.to_pdf() and 'prefers-color-scheme' in back.to_svg(themes = True)
+        assert repr(name + '-dark') in fig.to_code() and 'vc.Palette(' not in fig.to_code()
+        # A file that spells the palette out, as earlier versions wrote it, finds the light one too
+        with patch.object(sys.modules['viscose.figure'], 'SHIPPED', {}):
+            fig.save(tmp_path / 'older.svg')
+        assert 'prefers-color-scheme' in vc.open(tmp_path / 'older.svg').to_svg(themes = True)
+
+
+def test_edits_of_a_composed_clustermap_reach_its_script(tmp_path):
+    tree, _ = vc.clustermap(np.random.default_rng(0).normal(size = (5, 4)), xticklabels = list('abcd'),
+                            yticklabels = list('vwxyz'))
+    bars, ax = vc.subplots()
+    ax.bar(['x'], [1])
+    page = vc.compose([[bars, tree]])
+    for fig in (page, page.for_medium('nature-2'), vc.compose([[page, bars]])):
+        heat = next(e for e in fig.elements() if e.kind == 'marks' and fig._calls[e.call][1] == 'heatmap')
+        area = next(e for e in fig.elements() if e.kind == 'axes' and e.axes == heat.axes)
+        key = next(e for e in fig.elements() if e.kind == 'colorbar')
+        for e, change, said in ((key, dict(text = 'z score'), "'z score'"), (heat, dict(highlight = ['a']), "['a']"),
+                                (area, dict(highlight = ['v']), "['v']")):
+            edited, space = fig.edit(e, **change), {}
+            assert said in edited.to_code() and said not in fig.to_code()
+            exec(edited.to_code(), space)
+            edited.save(tmp_path / 'edited.pdf')
+            assert space['fig'].to_pdf() == vc.open(tmp_path / 'edited.pdf').to_pdf() == edited.to_pdf()
+
+
+def test_a_series_renamed_keeps_its_highlight_and_its_labels_place():
+    fig, ax = vc.subplots()
+    ax.plot([1, 2], [1, 2], label = 'one')
+    ax.plot([1, 2], [2, 3], label = 'two')
+    ax.legend(nudge = {'one': (5, 5)})
+    ax.highlight(['one'])
+    entry = next(e for e in fig.elements() if e.key == 'one')
+    marks_of = next(e for e in fig.elements() if e.kind == 'marks' and fig.properties(e)['label'] == 'one')
+    for e, change in ((entry, dict(text = 'uno')), (marks_of, dict(label = 'uno'))):
+        ax = fig.edit(e, **change).axes[0]
+        assert ax._focus == {'uno'} and ax._nudge == {'uno': (5.0, 5.0)}
+    # Without its name nothing is left to highlight, rather than everything receding
+    assert fig.edit(marks_of, label = None).axes[0]._focus is None
+    # A name that another series has too stays in the highlight
+    fig, ax = vc.subplots()
+    for y in (1, 2):
+        ax.plot([1, 2], [y, y + 1], label = 'one')
+    ax.highlight(['one'])
+    first = next(e for e in fig.elements() if e.kind == 'marks')
+    assert fig.edit(first, label = 'uno').axes[0]._focus == {'one'}
+    fig, ax = vc.subplots()
+    ax.bar(['x', 'y'], [1, 2], label = 'n', highlight = ['n'])
+    assert fig.edit(next(e for e in fig.elements() if e.kind == 'marks'), label = 'count').axes[0].artists[0][
+        'focus'] == {'count'}
+
+
+def test_editing_on_two_threads_leaves_the_figure_alone():
+    from threading import Thread
+    fig, ax = vc.subplots()
+    ax.plot(range(9), range(9))
+    ax.set_xlabel('x')
+    ax.set_ylabel('y')
+    found, was, wrong = {e.kind: e for e in fig.elements()}, [c[1:] for c in fig._calls], []
+    interval = sys.getswitchinterval()
+    def edit(kind):
+        for i in range(60):
+            ax = fig.edit(found[kind], text = f'{kind}{i}').axes[0]
+            if {'xname': ax.xlabel, 'yname': ax.ylabel}[kind] != f'{kind}{i}':
+                wrong.append((kind, i))
+    sys.setswitchinterval(1e-6)
+    try:
+        threads = [Thread(target = edit, args = (kind, )) for kind in ('xname', 'yname')]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        sys.setswitchinterval(interval)
+    assert [c[1:] for c in fig._calls] == was and not wrong
+
+
+def test_another_palette_keeps_a_mediums_type_and_width(tmp_path):
+    fig, ax = vc.subplots()
+    ax.plot([1, 2], [1, 2])
+    fig = fig.for_medium('nature-1')
+    fig.save(tmp_path / 'column.pdf')
+    for name in ('couture', 'poster', 'ember'):
+        for other in (fig.in_palette(name), vc.open(tmp_path / 'column.pdf', palette = name)):
+            assert abs(other._zoom * other.pal.tick_size - vc.media['nature-1'].type) < 1e-9
+            other.layout()
+            assert abs(other.width * other._zoom / 72 * 25.4 - 89) < 1e-6
+            space = {}
+            exec(other.to_code(), space)
+            assert space['fig'].to_pdf() == other.to_pdf()
+    # A page of another width stays that wide, in another palette and in its script, and a height above the medium's
+    # stays too
+    small = vc.open(tmp_path / 'column.pdf', palette = 'couture', size = (70, 180), unit = 'mm')
+    space = {}
+    exec(small.to_code(), space)
+    small.save(tmp_path / 'small.pdf')
+    for other in (small, small.in_palette('poster'), space['fig'], vc.open(tmp_path / 'small.pdf')):
+        other.layout()
+        assert np.allclose(np.array([other.width, other.height]) * other._zoom / 72 * 25.4, (70, 180))
+    assert space['fig'].to_pdf() == small.to_pdf()
+
+
+def test_an_animated_image_keeps_to_its_axes(tmp_path):
+    fig, ax = vc.subplots(figsize = (4, 3))
+    ax.heatmap(np.random.default_rng(0).normal(size = (60, 60)))
+    ax.set_xlim(20, 30)
+    ax.set_ylim(20, 30)
+    vc.animate([fig, fig.in_palette('ember')], tmp_path / 'heat.svg')
+    svg = (tmp_path / 'heat.svg').read_text(encoding = 'utf-8')
+    # The heatmap reaches past its axes on every side, so its image is cut there, unlike the shadow's, a page wide
+    found = re.findall(r'(?:<g clip-path="url\(#(\w+)\)">)?<image[^>]*? transform="matrix\(([\d.]+) ', svg)
+    cuts = [cut for cut, across in found if float(across) > fig.width]
+    assert len(cuts) == 2 and all(cut and f'<clipPath id="{cut}">' in svg for cut in cuts)
+
+
+def test_the_editor_takes_a_color_per_point(qt):
+    app = qt.QApplication.instance() or qt.QApplication([])
+    pd = pytest.importorskip('pandas')
+    for colors in (np.array(['a0', 'b1']), pd.Series(['a0', 'b1']), np.array([[1.0, 0, 0], [0, 1.0, 0]])):
+        fig, ax = vc.subplots()
+        ax.scatter([1, 2], [1, 2], color = colors)
+        editor = qt.FigureEditor(fig)
+        editor.select(next(e for e in fig.elements() if e.kind == 'marks'))
+        editor.change('color', 'b1')
+        assert editor.figure.axes[0].artists[0]['rgb'] == fig.pal.color('b1')
+        editor.deleteLater()
+    app.processEvents()
+
+
+def test_every_layout_of_a_responsive_svg_names_its_own_description():
+    fig, ax = vc.subplots()
+    ax.scatter([1, 2], [1, 2])
+    svg = fig.to_svg(responsive = ['phone'])
+    ids, said = set(re.findall(r'\bid="([^"]+)"', svg)), re.findall(r'aria-labelledby="([^"]+)"', svg)
+    assert len(said) == 2 and said[0] != said[1] and all(v in ids for names in said for v in names.split())
+
+
+def test_odd_spaces_and_decimals_draw_and_save_as_plain_ones(tmp_path):
+    from decimal import Decimal
+    names = ['a', '\u2009', '10\u202f000', 'x\ty', 'z\u200bz\ufeff', 'S\u00adG']
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        fig, ax = vc.subplots(figsize = (6, 3))
+        ax.bar(names, range(1, 7))
+        said = [op['text'] for op in fig.display_list() if op['kind'] == 'text'][:6]
+        ttf = pdfmetrics.fonts[fig.display_list()[-1].get('font') or 'CenturyGothic'].ttf
+        assert all(ttf.gid(ch) for s in said for ch in s) and said[4:] == ['zz', 'SG'] and said[3] == 'x y'
+        assert '<svg' in fig.to_svg(interactive = True) and '<svg' in fig.to_svg(themes = True)
+        fig, ax = vc.subplots()
+        ax.plot([1, 2], [Decimal('1.5'), 2])
+        ax.bar([1, 2], np.array([Decimal(1), None], dtype = object))
+        fig.save(tmp_path / 'exact.pdf')
+        space = {}
+        exec(fig.to_code(), space)
+        assert vc.open(tmp_path / 'exact.pdf').to_pdf() == space['fig'].to_pdf() == fig.to_pdf()
+
+
+def test_a_page_of_many_colors_prints_its_paper_exactly():
+    from viscose.palettes import IMAGE_GRID, press
+    fig, ax = vc.subplots(figsize = (4, 3), palette = 'lumen-dark')
+    ax.scatter(*np.random.default_rng(0).normal(size = (2, 400)))
+    ax.plot([0, 1], [0, 1])
+    page = fig.to_rgba(100)[..., :3]
+    assert len(np.unique(page.reshape(-1, 3), axis = 0)) > IMAGE_GRID ** 3 // 4
+    Image = pytest.importorskip('PIL.Image')
+    sheet = np.asarray(Image.open(BytesIO(fig.to_tiff(100, press = True))))
+    ink = press(True).separate([fig.pal.color('paper')])[0]
+    assert (sheet[0, 0] == (ink * 255 + 0.5).astype(int)).all()

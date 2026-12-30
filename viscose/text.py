@@ -5,6 +5,7 @@ import math
 import os
 import re
 import threading
+import unicodedata
 import warnings
 from io import BytesIO
 from glycorender import pdfwrite
@@ -478,6 +479,17 @@ def _bearings(name, ch):
     return min(xs) / ttf.units_per_em, ttf.width(g) / 1000.0 - max(xs) / ttf.units_per_em
 
 
+def _spaced(line, name):
+    """A line with the spaces its font lacks, such as a tab or a narrow one between thousands, as ordinary ones, and
+    without characters that only steer a layout, such as a zero-width space or a soft hyphen: both would draw as the
+    font's empty box or as a hyphen where none belongs."""
+    if line.isprintable():
+        return line
+    ttf = pdfmetrics.fonts[name].ttf
+    return ''.join(' ' if ch.isspace() and not ttf.gid(ch) else '' if unicodedata.category(ch) in ('Cc', 'Cf') else ch
+                   for ch in line)
+
+
 def _pieces(line, name, size, tracking, tabular):
     """One line as (text, x, rise, scale) pieces from its start, its width, and how far its ink stands in from either
     end. Tabular figures each take the same cell, centered in it and never kerned, which takes a piece per character
@@ -537,8 +549,9 @@ def width(text, size, bold = False, tracking = 0.0, tabular = False):
     if '\n' in str(text):
         return max(width(line, size, bold, tracking, tabular) for line in str(text).split('\n'))
     name = fonts()[1 if bold else 0]
-    if tabular and _figures(name) is not None or _MATH.search(str(text)) or _SYMBOL_CHARS.search(str(text)):
-        return _pieces(str(text), name, size, tracking, tabular)[1]
+    text = _spaced(str(text), name)
+    if tabular and _figures(name) is not None or _MATH.search(text) or _SYMBOL_CHARS.search(text):
+        return _pieces(text, name, size, tracking, tabular)[1]
     least = (getattr(_family, 'bottom', None) or 0.0) / size if size else 0.0
     return sum(pdfmetrics.stringWidth(t, name, size * max(k, least)) + tracking * len(t) for t, _, k in runs(text))
 
@@ -599,6 +612,9 @@ def draw(c, x, y, text, size, color, bold = False, ha = 'left', va = 'baseline',
         return
     name = fonts()[1 if bold else 0]
     italic = italic_of(name)
+    text = _spaced(text, name)
+    if not text:
+        return
     pieces, w, (lead, tail) = _pieces(text, name, size, tracking, tabular)
     if tabular:
         lead = tail = 0.0

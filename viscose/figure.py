@@ -2,7 +2,9 @@
 import ast
 import base64
 import builtins
+import copy
 import datetime
+import decimal
 import difflib
 import functools
 import importlib
@@ -30,10 +32,10 @@ from glycorender import pdfwrite, raster
 from glycorender.ttf import TTF, subset_web
 from . import marks, text
 from .axes import (Axes, DASHES, LABEL_MIN, MONTHS, PLOT_SHARE_MARGINS, _check_place, _dashed, _date, _date_text,
-                   _days, _kde, _keyset, _listed, _plain, _unknown)
-from .palettes import (AURA, COUTURE, CVD_MIN, LC_LARGE, LC_MARK, LC_TEXT, LUMEN, POSTER, Palette, _darks, _from_oklch,
-                       _hex, _light, _named, _oklab, _oklch, _selector, apart, apca, cielab, delta_e, get_palette,
-                       legible, press as _press, seen)
+                   _days, _kde, _keyset, _listed, _plain, _unknown, _wrap_words)
+from .palettes import (AURA, COUTURE, CVD_MIN, EMBER, LC_LARGE, LC_MARK, LC_TEXT, LUMEN, POSTER, RELIEF, Palette,
+                       _darks, _from_oklch, _hex, _light, _named, _oklab, _oklch, _selector, _srgb, apart, apca, cielab,
+                       delta_e, get_palette, legible, press as _press, seen)
 
 
 # Shadow offset and blur in points; a blur cannot stay vector, so the PDF and SVG carry it as an image at this
@@ -135,6 +137,8 @@ for _name, _width, _type, _rest in (
 LEVELS = ('points', 'line', 'stems', 'vsegs', 'hsegs', 'bars', 'box', 'violin')
 # Palettes made legible by Figure._legible, by id of the palette, each kept with it so that the id stays its own
 _legibles = {}
+# The palettes a file or a script names, which any viscose that opens it has
+SHIPPED = {p.name: p for p in (LUMEN, COUTURE, POSTER, AURA, RELIEF, EMBER)}
 # A figure's source, the calls and data that drew it, travels in its own file as JSON in this format, under this name
 # and type: in a PDF as an attachment, in an SVG as base64 in a <metadata>, and in a PNG as a chunk of this type. Arrays
 # up to SOURCE_JSON values are JSON numbers, which deflate as tightly as bytes on real data; larger ones follow the JSON
@@ -763,6 +767,25 @@ def _pandas_array(v):
     return v.to_numpy(dtype = object, na_value = getattr(v.dtype, 'na_value', None))
 
 
+def _separations(page, ink):
+    """A page's pixels through a press: the CMYK of each distinct color, and each pixel's place among those, as a page
+    holds few colors beside its many pixels. The colors that fill most of it are exact, as they are in a PDF, where so
+    many at once go through a grid."""
+    flat = page[..., :3].reshape(-1, 3).astype(np.int32)
+    found, back, counts = np.unique(flat[:, 0] << 16 | flat[:, 1] << 8 | flat[:, 2], return_inverse = True,
+                                    return_counts = True)
+    rgb = np.stack([found >> 16, found >> 8 & 255, found & 255], 1) / 255.0
+    cmyk, most = ink.separate(rgb), np.argsort(-counts, kind = 'stable')[:256]
+    cmyk[most] = ink.separate(rgb[most])
+    return cmyk, back.ravel()
+
+
+def _binned(v):
+    """Whether v is one of pandas' intervals or periods, such as a bin of pd.cut or a quarter, which a plot takes by its
+    text, as any category."""
+    return type(v).__name__ in ('Interval', 'Period') and type(v).__module__.startswith('pandas')
+
+
 def _nullable(v):
     """The dtype of a pandas Series whose missing values are pandas' NA, such as 'string', 'Int64', or 'boolean', by
     name, which a Series made again from its values would not take (under pandas 3, text with NA becomes str, whose
@@ -779,10 +802,16 @@ def _encode(v, ctx):
         return v
     if isinstance(v, (bool, np.bool_)):
         return bool(v)
+    # A span of time, before numbers, as numpy counts its own among them
+    if isinstance(v, (datetime.timedelta, np.timedelta64)):
+        v = np.timedelta64(v, 'us') if isinstance(v, datetime.timedelta) else v
+        return {'$span': int(v.astype(np.int64)), 'unit': v.dtype.str}
     if isinstance(v, numbers.Integral):
         return int(v)
-    if isinstance(v, numbers.Real):
+    if isinstance(v, (numbers.Real, decimal.Decimal)):
         return float(v) if math.isfinite(v) else {'$f': repr(float(v))}
+    if _binned(v):
+        return str(v)
     if isinstance(v, Axes):
         return {'$ax': ctx['axes'][id(v)]}
     if type(v).__name__ == 'NAType':
@@ -888,6 +917,8 @@ def _decode(v, arrays, axes, functions):
         return arrays[v['$a']]
     if '$dt' in v:
         return np.asarray(dec(v['$dt'])).astype(np.int64).view(v['dtype'])
+    if '$span' in v:
+        return np.array([v['$span']], dtype = np.int64).view(v['unit'])[0]
     if '$na' in v:
         return importlib.import_module('pandas').NA
     if '$time' in v:
@@ -1003,17 +1034,37 @@ def _rebind(calls, i, **params):
     calls[i] = (ax, name, tuple(bound[k] for k in ahead), rest)
 
 
-def _setting(calls, ax, method, key = None, base = None, where = None, floor = 0, **params):
+def _remade(made):
+    """A copy of what a clustermap or compose kept of its call (`Figure._made`), its panels' too, for an edit to
+    change."""
+    if not made or made[0] == 'clustermap':
+        return made and (made[0], dict(made[1]), *made[2:])
+    return (*made[:3], [{**p, 'texts': [dict(t) for t in p['texts']], 'made': _remade(p['made'])} for p in made[3]],
+            *made[4:])
+
+
+def _clustered(made, start = 0):
+    """The calls clustermaps made themselves in a figure's log, those of a composed figure's panels too: the first,
+    the one after the last, and the arguments of the clustermap, as which to_code writes them again."""
+    if made and made[0] == 'clustermap':
+        yield start, start + made[2], made[1]
+    elif made:
+        for p in made[3]:
+            yield from _clustered(p['made'], start)
+            start += p['calls']
+
+
+def _setting(calls, ax, method, key = None, base = None, where = None, locked = (), **params):
     """A setting of `ax` changed in a figure's log: the last call of `method` that `where` accepts takes `params`, or
     a set() call holding it as `key`, where only its value changes, else a call of its own takes over, in its place
-    where set() held nothing else; with neither, a call of `method` with `base` and `params` is added. Calls before
-    `floor` are another's, such as a clustermap's own, which its arguments write, so a change to one comes after as a
-    copy of it, which keeps what else it set, such as a heatmap's labels with their rotation."""
+    where set() held nothing else; with neither, a call of `method` with `base` and `params` is added. The calls
+    `locked` are a clustermap's own, which its arguments write, so a change to one comes after as a copy of it, which
+    keeps what else it set, such as a heatmap's labels with their rotation."""
     names = list(inspect.signature(getattr(Axes, method)).parameters)[1:]
     spell = (lambda v: dict(zip(('lo', 'hi'), v))) if key in ('xlim', 'ylim') else lambda v: {names[0]: v}
-    for j in range(len(calls) - 1, floor - 1, -1):
+    for j in reversed(range(len(calls))):
         a, name, args, kwargs = calls[j]
-        if a is not ax:
+        if a is not ax or j in locked:
             continue
         if name == method and (where is None or where(args, kwargs)):
             _rebind(calls, j, **params)
@@ -1032,7 +1083,7 @@ def _setting(calls, ax, method, key = None, base = None, where = None, floor = 0
                 calls[j] = (ax, method, (), {})
             _rebind(calls, len(calls) - 1 if rest else j, **own)
             return
-    own = next((calls[j] for j in range(floor - 1, -1, -1) if calls[j][0] is ax and calls[j][1] == method and
+    own = next((calls[j] for j in sorted(locked, reverse = True) if calls[j][0] is ax and calls[j][1] == method and
                 (where is None or where(*calls[j][2:]))), None)
     calls.append(own or (ax, method, (), {}))
     _rebind(calls, len(calls) - 1, **({} if own else base or {}), **params)
@@ -1078,9 +1129,10 @@ class Figure:
         # Alt text set by hand, or None for what the figure says of itself (see alt_text)
         self._alt = None
         self._texts = []
-        # How far below its region's top each composed panel's letter sits, under its holder's (see _layout), and
-        # whether the page is composed of panels, which line up and show a legend repeated among them once
-        self._drops, self._panels = {}, False
+        # How far below its region's top each composed panel's letter sits, under its holder's, its heading's lines
+        # (see _leads), and whether the page is composed of panels, which line up and show a legend repeated among
+        # them once
+        self._drops, self._heads, self._panels = {}, {}, False
         # How much larger the page prints than it is laid out, for a medium (see for_medium), and that medium's name
         self._zoom, self._medium = 1.0, None
         # Every text and mark meets APCA's contrast and every color of a plot stays apart for every reader, by shades
@@ -1100,7 +1152,8 @@ class Figure:
 
     def in_palette(self, palette):
         """A new figure in another palette, as if drawn in that one from the start: the plot calls that made this one
-        run again. Shades, `ink`, and `muted` follow the palette, and colors given as hex or by CSS name stay."""
+        run again. Shades, `ink`, and `muted` follow the palette, and colors given as hex or by CSS name stay. A figure
+        for a medium is laid out for it again where the palette's type has another size."""
         fig = Figure(palette = palette)
         fig._base, fig.width, fig.height = self._base, *self._base
         fig._title, fig._subtitle, fig._grid, fig._held = self._title, self._subtitle, self._grid, self._held
@@ -1112,7 +1165,7 @@ class Figure:
                        for k, v in t.items()} for t in self._texts]
         if hasattr(self, 'row_order'):
             fig.row_order, fig.col_order = self.row_order, self.col_order
-        return fig
+        return fig.for_medium(self._medium) if self._medium and fig.pal.tick_size != self.pal.tick_size else fig
 
     def _rescale(self, sx, sy):
         """What is placed in millimeters, axes and the page's texts, moved along as its page changes size, across and
@@ -1151,7 +1204,8 @@ class Figure:
         w = found.width * UNITS['mm'] / zoom
         if height is None:
             h = self._base[1] * w / self._base[0]
-            h = min(h, found.height * UNITS['mm'] / zoom) if found.height else h
+            # A figure already for this medium keeps the height it was given, whatever that is
+            h = min(h, found.height * UNITS['mm'] / zoom) if found.height and found != self._medium else h
         else:
             h = height * UNITS[_unit(unit, ('in', 'mm'))] / zoom
         fig._base, fig.width, fig.height, fig._held = (w, h), w, h, 'width'
@@ -1446,11 +1500,11 @@ class Figure:
             calls.append([ctx['axes'][id(ax)], name, enc(list(args)), enc(kwargs)])
         # The palette as asked for, before Figure._legible fixed its text colors, which it does again on reopening
         pal = _asked(self.pal)
-        shipped = {p.name: p for p in (LUMEN, COUTURE, POSTER, AURA)}
-        base = shipped.get(pal.name[:-5]) if pal.name.endswith('-dark') else None
-        palette = (pal.name if shipped.get(pal.name) == pal else {'dark': base.name, 'paper': pal.paper} if base and
-                   base.dark(pal.paper) == pal else {'settings': {f.name: enc(getattr(pal, f.name)) for f in
-                                                                   fields(Palette) if f.init}})
+        base = SHIPPED.get(pal.name[:-5]) if pal.name.endswith('-dark') else None
+        # A dark version on its own page, whose other shades follow from that page's exact color, or on one given
+        paper = next((p for p in (None, pal.paper) if base and base.dark(p) == pal), False)
+        palette = (pal.name if SHIPPED.get(pal.name) == pal else {'dark': base.name, 'paper': paper} if paper is not
+                   False else {'settings': {f.name: enc(getattr(pal, f.name)) for f in fields(Palette) if f.init}})
         axes = [{'cell': enc(ax._cell), 'span': enc(ax._span), 'fixed': enc(ax._fixed), 'outer': enc(ax._outer),
                  'share': {k: [ctx['axes'][id(other)] for other in group] for k, group in ax._share.items()},
                  'cats': {k: next(i for i, other in enumerate(self.axes) if other._cats.get(k) is found)
@@ -1621,9 +1675,8 @@ class Figure:
             # By name only the palettes viscose ships, as another package's, though registered here, is not where the
             # script may run
             p = _asked(p)
-            shipped = {v.name: v for v in (LUMEN, COUTURE, POSTER, AURA)}
-            base = shipped.get(p.name[:-5]) if p.name.endswith('-dark') else None
-            if shipped.get(p.name) == p or base is not None and base.dark() == p:
+            base = SHIPPED.get(p.name[:-5]) if p.name.endswith('-dark') else None
+            if SHIPPED.get(p.name) == p or base is not None and base.dark() == p:
                 return repr(p.name)
             if base is not None and base.dark(p.paper) == p:
                 return f'vc.palettes[{base.name!r}].dark({p.paper!r})'
@@ -1650,9 +1703,14 @@ class Figure:
                         pieces.append('')
                     pieces[-1] += word
                 return '(' + ('\n' + ' ' * (col + 1)).join(map(repr, pieces)) + ')'
+            if isinstance(v, (datetime.timedelta, np.timedelta64)):
+                v = np.timedelta64(v, 'us') if isinstance(v, datetime.timedelta) else v
+                return f'np.timedelta64({int(v.astype(np.int64))}, {np.datetime_data(v.dtype)[0]!r})'
+            if _binned(v):
+                return repr(str(v))
             if isinstance(v, numbers.Integral):
                 return repr(int(v))
-            if isinstance(v, numbers.Real):
+            if isinstance(v, (numbers.Real, decimal.Decimal)):
                 v = float(v)
                 return repr(v) if math.isfinite(v) else 'np.nan' if v != v else 'np.inf' if v > 0 else '-np.inf'
             if isinstance(v, Axes):
@@ -2218,20 +2276,44 @@ class Figure:
                              f"{', '.join(sorted(set(changes) - set(offered)))}")
         calls, texts, heads = list(self._calls), [dict(t) for t in self._texts], [self._title, self._subtitle]
         legible, palette, medium, size, drop = self.legible, None, None, None, set()
-        # What a clustermap drew itself changes by calls after its own, which its arguments write again
-        floor = self._made[2] if self._made and self._made[0] == 'clustermap' else 0
-        setting = lambda *args, **kwargs: _setting(calls, *args, floor = floor, **kwargs)
+        # What a clustermap drew itself, a composed panel's too, changes by calls after its own, which its arguments
+        # write again
+        made = _remade(self._made)
+        clustered = list(_clustered(made))
+        locked = {j for first, past, _ in clustered for j in range(first, past)}
+        setting = lambda *args, **kwargs: _setting(calls, *args, locked = locked, **kwargs)
+        ax = None if e.axes is None else self.axes[e.axes]
         # A clustermap's own highlight is its argument, and a composed panel's own text is its panel's, which to_code
         # writes, so a change to either goes there too
-        given = dict(self._made[1]) if floor else None
-        panels = ([{**p, 'texts': [dict(t) for t in p['texts']]} for p in self._made[3]] if self._made and
-                  self._made[0] == 'compose' else None)
         def highlit(j, keys):
             _rebind(calls, j, highlight = keys)
-            if j < floor:
-                given.pop('highlight', None)
-                given.update({'highlight': keys} if keys is not None else {})
-        ax = None if e.axes is None else self.axes[e.axes]
+            for first, past, given in clustered:
+                if first <= j < past:
+                    given.pop('highlight', None)
+                    given.update({'highlight': keys} if keys is not None else {})
+        def highlights():
+            # Each highlight of a plot call's own on the axes, with that call's place
+            for j, (a, method, args, kwargs) in enumerate(calls):
+                if a is ax and method != 'highlight':
+                    own = inspect.signature(getattr(Axes, method)).bind_partial(a, *args, **kwargs).arguments.get(
+                        'highlight')
+                    if own is not None:
+                        yield j, _keyset(own)
+        def renamed(old, new):
+            # A series renamed keeps its highlight and where its label was dragged, as the old name now names nothing,
+            # unless another mark has it too
+            others = [a for a in ax.artists if a.get('call') != e.call and not a.get('direct')]
+            series = ax._series()
+            if any(series.get(id(a)) == old or any(old in own for own in ax._own(a) or ()) for a in others):
+                return
+            swapped = lambda keys: sorted((keys - {old}) | ({str(new)} if new else set())) or None
+            for j, own in list(highlights()):
+                if old in own:
+                    highlit(j, swapped(own))
+            if old in (ax._focus or ()):
+                setting(ax, 'highlight', keys = swapped(ax._focus))
+            if new and old in ax._nudge:
+                setting(ax, 'legend', nudge = {str(new) if k == old else k: v for k, v in ax._nudge.items()})
         for prop, value in changes.items():
             if e.kind == 'figure':
                 if prop in ('title', 'subtitle'):
@@ -2250,21 +2332,14 @@ class Figure:
                 if prop != 'shown':
                     texts[e.key][{'text': 's'}.get(prop, prop)] = value
                     if (own := self._panel_text(e.key)) is not None:
-                        panels[own[0]]['texts'][own[1]][{'text': 's'}.get(prop, prop)] = value
+                        made[3][own[0]]['texts'][own[1]][{'text': 's'}.get(prop, prop)] = value
                 elif not value:
                     drop.add(('text', e.key))
             elif prop == 'highlit':
                 # Into every highlight in force on the axes, or out of it, or into the axes' own where none is
-                keys, held = {str(k) for k in e.part or (e.key, )}, False
-                for j in range(len(calls)):
-                    a, method, args, kwargs = calls[j]
-                    if a is not ax or method == 'highlight':
-                        continue
-                    own = inspect.signature(getattr(Axes, method)).bind_partial(a, *args, **kwargs).arguments.get(
-                        'highlight')
-                    if own is not None:
-                        held = True
-                        highlit(j, sorted(_keyset(own) | keys if value else _keyset(own) - keys) or None)
+                keys, held = {str(k) for k in e.part or (e.key, )}, list(highlights())
+                for j, own in held:
+                    highlit(j, sorted(own | keys if value else own - keys) or None)
                 if value and not held or ax._focus is not None:
                     setting(ax, 'highlight', keys = sorted((ax._focus or set()) | keys if value else
                                                            (ax._focus or set()) - keys) or None)
@@ -2319,6 +2394,7 @@ class Figure:
                 setting(ax, 'legend', loc = value or 'direct')
             elif e.kind in ('legend', 'label'):
                 param, place = self._naming(e)
+                renamed(e.key, value)
                 if place is not None:
                     a, method, args, kwargs = calls[e.call]
                     value = [value if k == place else v for k, v in enumerate(inspect.signature(getattr(
@@ -2326,7 +2402,7 @@ class Figure:
                 _rebind(calls, e.call, **{param: value})
             elif e.kind == 'colorbar':
                 j = max(i for i, (a, name, _, _) in enumerate(calls) if a is ax and name == 'colorbar')
-                if j < floor:
+                if j in locked:
                     calls.append(calls[j])
                     j = len(calls) - 1
                 _rebind(calls, j, label = value or '')
@@ -2340,22 +2416,22 @@ class Figure:
                 own = {'text': 's' if e.kind == 'note' else 'text',
                        'size': 'size' if e.kind == 'note' else next((p for p in SIZES if p in params), 'size')}
                 param = own.get(prop, prop)
+                if prop == 'label' and offered['label']:
+                    renamed(str(offered['label']), value)
                 # None gives the call's own default back, or no text
                 if value is None:
                     value = '' if params[param].default is params[param].empty else params[param].default
                 _rebind(calls, e.call, **{param: value})
-        made = (self._made[0], given, *self._made[2:]) if floor else (*self._made[:3], panels, *self._made[4:]) if (
-            panels is not None) else self._made
         for i in sorted((i for i in drop if isinstance(i, int)), reverse = True):
             calls.pop(i)
             if made and made[0] == 'compose' and i < made[2]:
-                panels, start = [dict(p) for p in made[3]], 0
-                for panel in panels:
+                start = 0
+                for panel in made[3]:
                     if start <= i < start + panel['calls']:
                         panel['calls'] -= 1
                         break
                     start += panel['calls']
-                made = (*made[:2], made[2] - 1, panels, *made[4:])
+                made = (*made[:2], made[2] - 1, *made[3:])
         texts = [t for k, t in enumerate(texts) if ('text', k) not in drop]
         return self._rebuilt(calls, texts, heads, legible, made, palette, medium, size)
 
@@ -2363,21 +2439,16 @@ class Figure:
         """This figure drawn again from other calls, texts, titles, and settings, in its palette as asked for or
         another, on a page of another size in inches, which no window holds, and laid out for its medium or another,
         with dark mode off, so that a light figure stays light."""
-        kept = (self._calls, self._texts, self._title, self._subtitle, self.legible, self._made, self._base,
-                self._held)
-        self._calls, self._texts, (self._title, self._subtitle), self.legible, self._made = (calls, texts, heads,
-                                                                                            legible, made)
-        was = self._base
+        # From a stand-in, as this figure can be in use on another thread, such as a window's or a preview's
+        stand = copy.copy(self)
+        stand._calls, stand._texts, (stand._title, stand._subtitle) = calls, texts, heads
+        stand.legible, stand._made = legible, made
         if size:
-            self._base, self._held = (float(size[0]) * 72.0, float(size[1]) * 72.0), False
-        try:
-            with _light():
-                fig = self.in_palette(palette or _asked(self.pal))
-            fig._rescale(self._base[0] / was[0], self._base[1] / was[1])
-        finally:
-            (self._calls, self._texts, self._title, self._subtitle, self.legible, self._made, self._base,
-             self._held) = kept
-        return fig.for_medium(medium or self._medium) if medium or palette and self._medium else fig
+            stand._base, stand._held = (float(size[0]) * 72.0, float(size[1]) * 72.0), False
+        with _light():
+            fig = stand.in_palette(palette or _asked(self.pal))
+        fig._rescale(stand._base[0] / self._base[0], stand._base[1] / self._base[1])
+        return fig.for_medium(medium) if medium else fig
 
     def drag(self, element, dx, dy):
         """A new figure with an Element moved by (dx, dy) page points, right and up, where it moves (DRAGGABLE): an
@@ -2392,8 +2463,7 @@ class Figure:
                              'or heading that compose set')
         found, hits = self._found()
         calls, texts = list(self._calls), [dict(t) for t in self._texts]
-        ax = None if e.axes is None else self.axes[e.axes]
-        made = self._made
+        ax, made = None if e.axes is None else self.axes[e.axes], _remade(self._made)
         if e.kind == 'text':
             t = texts[e.key]
             x0, y0, x1, y1 = (0.0, 0.0, self.width, self.height) if 'panel' not in t else (
@@ -2403,9 +2473,7 @@ class Figure:
                               (t['x'] + dx / float(x1 - x0), t['y'] + dy / float(y1 - y0)))
             # A composed panel's own text moves on its panel too, as its region there is its page there
             if (own := self._panel_text(e.key)) is not None:
-                panels = [{**p, 'texts': [dict(u) for u in p['texts']]} for p in made[3]]
-                panels[own[0]]['texts'][own[1]].update(x = t['x'], y = t['y'])
-                made = (*made[:3], panels, *made[4:])
+                made[3][own[0]]['texts'][own[1]].update(x = t['x'], y = t['y'])
         elif e.kind == 'legend':
             # Right of the plot or below it where dropped there, else inside at the corner nearest the drop
             x0, y0, w, h = ax.rect
@@ -2543,12 +2611,29 @@ class Figure:
                                 'mm')), title = str(title)))
         return self
 
-    def _head(self):
+    def _titles(self):
+        """The title and the line under it as set, how far each one's lines past its first reach down, and how wide
+        they run, broken at their words where they would run off a page that cannot grow to hold them: one held to a
+        window's size or a medium's width, and any past three times its own."""
         pal = self.pal
+        caps = bool(pal.extra.get('subtitle_caps'))
+        room = self._base[0] - 36.0 if self._held else 3.0 * self._base[0] - 48.0
+        out, down, wide, top = [], [], 0.0, self._type_range()[0] or math.inf
+        for s, size, bold, track in ((self._title, pal.title_size, pal.title_bold, 0.0),
+                                     (text.spaced(pal, self._subtitle, caps), pal.subtitle_size, pal.subtitle_bold,
+                                      0.9 if caps else 0.0)):
+            if text.width(s, size, bold, track) > room:
+                s = _wrap_words(s, size, bold, room, track)
+            out.append(s)
+            down.append(1.25 * min(size, top) * s.count('\n'))
+            wide = max(wide, text.width(s, size, bold, track))
+        return *out, *down, wide
+
+    def _head(self):
         if not self._title:
             return 10.0
-        room = 46.0 + 1.25 * pal.title_size * self._title.count('\n')
-        return room + 20.0 + 1.25 * pal.subtitle_size * self._subtitle.count('\n') if self._subtitle else room
+        _, subtitle, down, under, _ = self._titles()
+        return 46.0 + down + (20.0 + under if subtitle else 0.0)
 
     def set_size(self, width, height):
         """A new size in inches, for a figure that follows a window: the page keeps exactly this size from now on, and
@@ -2562,6 +2647,41 @@ class Figure:
         self._layout()
         return self
 
+    def _leads(self, placed):
+        """Room for each composed panel's letter and heading over the plots in the panel's top row, under those of a
+        panel holding it, which go first and lie higher by what they take (`_drops`). Once the axes are `placed`, a
+        heading too long for its panel breaks at its words, with its subtitle on lines of its own (`_heads`). True if
+        the room changed."""
+        pal, before = self.pal, [ax._lead for ax in self.axes]
+        self._drops, self._heads = {}, {}
+        track, caps = 0.9 if pal.caps else 0.0, bool(pal.extra.get('subtitle_caps'))
+        for ax in self.axes:
+            ax._lead = 0.0
+        for t in sorted((t for t in self._texts if t.get('lead')), key = lambda t: -len(t['panel'])):
+            top = min(a._cell[0] for a in t['panel'])
+            tops = [a for a in t['panel'] if a._cell[0] == top]
+            size = t['size'] or pal.label_size + 3.0
+            head, sub = text.spaced(pal, t['title']), text.spaced(pal, t['subtitle'], caps)
+            # The heading starts after the letter, and its subtitle runs on after it where both fit the panel
+            with text.family(pal.font):
+                start = text.width(t['s'], size, True) + 0.45 * size if t['s'] else 0.0
+            ends = [text.width(head, pal.label_size, pal.label_bold, tracking = track) if head else 0.0,
+                    text.width(sub, pal.label_size, False, tracking = 0.9 if caps else 0.0) if sub else 0.0]
+            room = max(a._room[0] + a._room[2] for a in t['panel']) - min(a._room[0] for a in t['panel']) - start
+            after = start + (ends[0] + 0.6 * pal.label_size if head else 0.0)
+            down = 0
+            if placed and after - start + ends[1] > room:
+                head = _wrap_words(head, pal.label_size, pal.label_bold, room, track)
+                sub = _wrap_words(sub, pal.label_size, False, room, 0.9 if caps else 0.0)
+                after, down = start, (head.count('\n') + 1) * bool(head and sub)
+            self._heads[id(t)] = head, start, sub, after, down * 1.25 * pal.label_size
+            self._drops[id(t)] = max(a._lead for a in tops)
+            lines = max(head.count('\n'), down + sub.count('\n'))
+            for a in tops:
+                a._lead = (self._drops[id(t)] + text.CAP_HEIGHT * size + 0.3 * pal.label_size + 6.0 * pal.spacing +
+                           1.25 * pal.label_size * lines)
+        return any(abs(ax._lead - was) > 0.01 for ax, was in zip(self.axes, before))
+
     @_in_font
     def _layout(self):
         """Fit each axes into its grid cell, leaving exactly the room its labels need."""
@@ -2573,16 +2693,7 @@ class Figure:
         for target, key, was in reversed(getattr(self, '_recolored', [])):
             target[key] = was
         self._recolored, self.adjusted = [], []
-        # A composed panel's letter and heading take their room over the plots in the panel's top row, under those of
-        # a panel holding it, which go first and lie higher by what they take (`_drops`)
-        pal, self._drops = self.pal, {}
-        for t in sorted((t for t in self._texts if t.get('lead')), key = lambda t: -len(t['panel'])):
-            top = min(a._cell[0] for a in t['panel'])
-            tops = [a for a in t['panel'] if a._cell[0] == top]
-            size = t['size'] or pal.label_size + 3.0
-            self._drops[id(t)] = max(a._lead for a in tops)
-            for a in tops:
-                a._lead = self._drops[id(t)] + text.CAP_HEIGHT * size + 0.3 * pal.label_size + 6.0 * pal.spacing
+        self._leads(False)
         for ax in self.axes:
             ax._limits()
         # A composed page shows a legend once: a legend whose every entry, label and swatch alike, a later one in
@@ -2602,8 +2713,8 @@ class Figure:
         # result, with the y limits that the brackets need in their height
         for _ in range(5):
             self._place()
-            lifted = [ax._fit_brackets() for ax in self.axes]
-            if not any([ax._fit_labels() for ax in self.axes]) and not any(lifted):
+            lifted, led = [ax._fit_brackets() for ax in self.axes], self._leads(True)
+            if not any([ax._fit_labels() for ax in self.axes]) and not any(lifted) and not led:
                 break
         if self.legible:
             self._legible()
@@ -2627,7 +2738,8 @@ class Figure:
             fixed = {k: _css(legible(pal.color(c), page, target)) for k, (c, target) in texts.items()
                      if apca(pal.color(c), page) < target}
             _legibles[id(pal)] = (pal, replace(pal, **fixed) if fixed else pal,
-                                  [(_css(pal.color(texts[k][0])), v, 'contrast') for k, v in fixed.items()])
+                                  list(dict.fromkeys((_css(pal.color(texts[k][0])), v, 'contrast')
+                                                     for k, v in fixed.items())))
             # The copy that the next layout starts from says what moved, too
             _legibles.setdefault(id(_legibles[id(pal)][1]), _legibles[id(pal)])
         _, self.pal, notes = _legibles[id(pal)]
@@ -2757,9 +2869,7 @@ class Figure:
         pad, gap, head = 16.0, 10.0, self._head()
         self.width, self.height = self._base
         if self._title and not self._held:
-            pal = self.pal
-            self.width = max(self.width, 32.0 + pad + max(text.width(self._title, pal.title_size, pal.title_bold),
-                                                          text.width(self._subtitle, pal.subtitle_size)))
+            self.width = max(self.width, 32.0 + pad + self._titles()[-1])
         # Each axes' margins; on a composed page, plots whose cells start at one column or row, or end at one row,
         # take the widest of their margins there, so that their left edges, tops, and bottoms line up while every
         # cell keeps its size. Right edges stay free, as a legend or color bar there would push the plots beside
@@ -2900,16 +3010,15 @@ class Figure:
             marks.tag(c, n, scope = ('a%d' % i, 'frame'))
         if self._title:
             y = self.height - 38.0
+            title, subtitle, down, _, _ = self._titles()
             n = len(c.ops)
-            text.draw(c, 30.0, y, self._title, pal.title_size, pal.color(pal.title_color or pal.ink), pal.title_bold)
+            text.draw(c, 30.0, y, title, pal.title_size, pal.color(pal.title_color or pal.ink), pal.title_bold)
             marks.tag(c, n, name = 'title')
-            if self._subtitle:
-                caps = bool(pal.extra.get('subtitle_caps'))
-                y -= 1.25 * pal.title_size * self._title.count('\n')
+            if subtitle:
                 n = len(c.ops)
-                text.draw(c, 30.0, y - 20.0, text.spaced(pal, self._subtitle, caps), pal.subtitle_size,
+                text.draw(c, 30.0, y - down - 20.0, subtitle, pal.subtitle_size,
                           pal.color(pal.subtitle_color or pal.muted), pal.subtitle_bold,
-                          tracking = 0.9 if caps else 0.0)
+                          tracking = 0.9 if pal.extra.get('subtitle_caps') else 0.0)
                 marks.tag(c, n, name = 'subtitle')
         for i, ax in enumerate(self.axes):
             n = len(c.ops)
@@ -2930,18 +3039,14 @@ class Figure:
                     # Panel letters stand apart from a medium's largest type, as journals set them larger
                     with text.family(pal.font):
                         text.draw(c, x, y, t['s'], size, pal.color(pal.title_color or pal.ink), True, va = 'top')
-                        x += text.width(t['s'], size, True) + 0.45 * size
-                # The source figure's title as the heading, on the letter's baseline, and its subtitle after it
-                head = text.spaced(pal, t['title'])
-                text.draw(c, x, y - text.CAP_HEIGHT * size, head, pal.label_size, pal.color(pal.label_color or pal.ink),
+                # The source figure's title as the heading, on the letter's baseline, and its subtitle after it, or
+                # under it where the panel is too narrow for both
+                head, start, sub, after, down = self._heads[id(t)]
+                base = y - text.CAP_HEIGHT * size
+                text.draw(c, x + start, base, head, pal.label_size, pal.color(pal.label_color or pal.ink),
                           pal.label_bold, tracking = 0.9 if pal.caps else 0.0)
-                if t['subtitle']:
-                    caps = bool(pal.extra.get('subtitle_caps'))
-                    text.draw(c, x + (text.width(head, pal.label_size, pal.label_bold, tracking = 0.9 if pal.caps else
-                                                 0.0) + 0.6 * pal.label_size if head else 0.0),
-                              y - text.CAP_HEIGHT * size, text.spaced(pal, t['subtitle'], caps),
-                              pal.label_size, pal.color(pal.subtitle_color or pal.muted), False,
-                              tracking = 0.9 if caps else 0.0)
+                text.draw(c, x + after, base - down, sub, pal.label_size, pal.color(pal.subtitle_color or pal.muted),
+                          False, tracking = 0.9 if pal.extra.get('subtitle_caps') else 0.0)
                 marks.tag(c, n, name = 'panel ' + (t['s'] or t['title']))
                 continue
             n = len(c.ops)
@@ -3035,15 +3140,13 @@ class Figure:
 
     def to_png(self, dpi = 300.0, background = 'paper', press = None):
         """PNG bytes; background is any color, by default the palette's page, and None keeps the page transparent.
-        With a `press` (see to_pdf), a soft proof: the page as that press prints it, with its paper as white."""
+        With a `press` (see to_pdf), a soft proof: the page as that press prints it, with its paper as white. Where
+        marks are translucent, a PDF/X blends inks and the proof light, so such a mark can print a little off it."""
         page = self._raster(dpi * self._zoom, background)
         if press:
-            # Each color once, as a page holds few beside its many pixels
-            flat = page[..., :3].reshape(-1, 3)
-            found, back = np.unique(flat[:, 0].astype(np.int32) << 16 | flat[:, 1].astype(np.int32) << 8 | flat[:, 2],
-                                    return_inverse = True)
-            proof = _press(press).printed(np.stack([found >> 16, found >> 8 & 255, found & 255], 1) / 255.0)
-            page[..., :3] = (np.clip(proof, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)[back.ravel()].reshape(
+            ink = _press(press)
+            cmyk, back = _separations(page, ink)
+            page[..., :3] = (np.clip(_srgb(ink.lab(cmyk)), 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)[back].reshape(
                 page.shape[:2] + (3,))
         said = ((('Title', self._name()), ) if self._title else ()) + (('Description', self._told()), )
         return raster.encode_png(page, said, (dpi, dpi))
@@ -3121,7 +3224,9 @@ class Figure:
         region where anything is translucent, such as a soft shadow, Lumen's glow, or a band of a density field, is
         drawn with everything under it as one image at `dpi` on the printed page, exactly as the PNG draws it, and
         everything above it stays vector. With a `press` (see to_pdf), every color is that press's CMYK."""
-        return self._page(press, True).to_eps(dpi, self._name(), 'viscose')
+        # An EPS file's header holds Latin-1, which a title in Greek is not
+        title = self._name().encode('latin-1', 'replace').decode('latin-1')
+        return self._page(press, True).to_eps(dpi, title, 'viscose')
 
     def to_tiff(self, dpi = 300.0, background = 'paper', press = None, compression = 'lzw'):
         """TIFF bytes at `dpi`, as journals take raster figures: LZW-compressed by default, which every reader takes,
@@ -3137,12 +3242,8 @@ class Figure:
         if background is None:
             raise ValueError('A TIFF in CMYK is printed on paper, so it needs a background')
         ink = _press(press)
-        # Each color once, as a page holds few beside its many pixels
-        flat = page[..., :3].reshape(-1, 3)
-        found, back = np.unique(flat[:, 0].astype(np.int32) << 16 | flat[:, 1].astype(np.int32) << 8 | flat[:, 2],
-                                return_inverse = True)
-        cmyk = ink.separate(np.stack([found >> 16, found >> 8 & 255, found & 255], 1) / 255.0)
-        page = (np.clip(cmyk, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)[back.ravel()].reshape(page.shape[:2] + (4,))
+        cmyk, back = _separations(page, ink)
+        page = (np.clip(cmyk, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)[back].reshape(page.shape[:2] + (4,))
         return raster.encode_tiff(page, (dpi, dpi), compression, cmyk = True, icc = ink.icc(), extra = extra,
                                   description = self._told())
 
@@ -3258,6 +3359,8 @@ class Figure:
                     named = '|'.join(map(re.escape, ids))
                     doc = re.sub(r'#(%s)\b' % named, r'#vcr%d\g<1>' % i, re.sub(r'\bid="(%s)"' % named,
                                                                                 r'id="vcr%d\g<1>"' % i, doc))
+                    doc = re.sub(r'(?<=aria-labelledby=")[^"]+', lambda m: ' '.join(
+                        f'vcr{i}{v}' if v in ids else v for v in m.group().split()), doc)
                 end = doc.index('>')
                 head = re.sub(r' width="[^"]*" height="[^"]*"', ' width="100%" height="100%"', doc[:end], count = 1)
                 nested.append(head + ' class="vcr%d"%s' % (i, ' display="none"' if i else '') + doc[end:])
@@ -4021,17 +4124,13 @@ def open(file, palette = None, size = None, unit = 'in', functions = None, mediu
         ax._align, ax._veil = {k: axes[i] for k, i in h['align'].items()}, frozenset(h.get('veil', ()))
     found = head['figure']
     stub.axes = axes
-    stub._base = base = dec(found['size'])
+    stub._base = dec(found['size'])
     stub._title, stub._subtitle, stub._held, stub.legible = found['title'], found['subtitle'], found['held'], found[
         'legible']
     stub._grid, stub._texts, stub._panels = dec(found['grid']), dec(found['texts']), found.get('panels', False)
     stub._alt, stub._made = found.get('alt'), dec(found.get('made'))
     kept, stub._zoom = found.get('medium', (None, 1.0))
     stub._medium = Medium(**kept) if kept else None
-    if size is not None:
-        # The size it prints at, which a page for a medium is laid out for by its zoom
-        stub._base = tuple(v * UNITS[_unit(unit, ('in', 'mm'))] / stub._zoom for v in size)
-        stub._rescale(stub._base[0] / base[0], stub._base[1] / base[1])
     for _, name, _, _ in head['calls']:
         if name[:1] == '_' or not hasattr(getattr(Axes, name, None), '__wrapped__'):
             raise ValueError(f'{name!r} is not a plot method of Axes')
@@ -4042,8 +4141,19 @@ def open(file, palette = None, size = None, unit = 'in', functions = None, mediu
     # The palette it was drawn in, whose shades the calls may name by color, as in_palette carries them over
     stub.pal = (_named(spec) if isinstance(spec, str) else _named(spec['dark']).dark(spec['paper']) if 'dark' in spec
                 else Palette(**{k: dec(v) for k, v in spec['settings'].items()}))
+    if 'settings' in spec:
+        # Files from before 0.4.6 spell out the dark version of a palette viscose ships, whose light one is known
+        stub.pal = next((p for p in (v.dark() for v in SHIPPED.values()) if p == stub.pal), stub.pal)
     fig = stub.in_palette(stub.pal.name if palette is None and isinstance(spec, str) else
                           stub.pal if palette is None else palette)
+    if size is not None and fig._medium is not None:
+        # The size it prints at, which makes a medium of that width of the one it is for
+        w, h = (v * UNITS[_unit(unit, ('in', 'mm'))] / UNITS['mm'] for v in size)
+        fig = fig.for_medium(replace(fig._medium, width = w), height = h)
+    elif size is not None:
+        was = fig._base
+        fig._base = fig.width, fig.height = tuple(v * UNITS[_unit(unit, ('in', 'mm'))] for v in size)
+        fig._rescale(fig._base[0] / was[0], fig._base[1] / was[1])
     return fig if medium is None else fig.for_medium(medium)
 
 
@@ -4298,8 +4408,9 @@ def plot(data, kind = 'line', **kwargs):
                                alpha = 1.0 if alpha is None else alpha)
                     elif not stacked and len(group) == 1:
                         draw = a.barh if horizontal else a.bar
-                        draw(place, matrix[:, j], color = pick(color, c), label = lab,
-                             alpha = 1.0 if alpha is None else alpha,
+                        # A series takes a list of colors bar by bar, as pandas does, and a table column by column
+                        draw(place, matrix[:, j], color = color if series and not isinstance(color, dict) else
+                             pick(color, c), label = lab, alpha = 1.0 if alpha is None else alpha,
                              **({} if width is None else {'height' if horizontal else 'width': width}))
                     elif not stacked:
                         k = len(group)

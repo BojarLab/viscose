@@ -300,8 +300,12 @@ class Palette:
             rgb = None if c is None else tuple(float(v) for v in c[:3])
             if rgb is not None and (len(rgb) < 3 or not all(-1e-6 <= v <= 1.0 + 1e-6 for v in rgb)):
                 raise ValueError(f'A color in numbers is red, green, and blue from 0 to 1, got {tuple(c)!r}')
+            if rgb is not None and len(c) > 3 and c[3] < 1.0:
+                raise ValueError(f'A color is opaque, got {tuple(c)!r}: plots take transparency as alpha')
             return rgb
         c = str(c)
+        if len(c) == 9 and c[0] == '#' and c[7:].lower() != 'ff':
+            raise ValueError(f'A color is opaque, got {c!r}: plots take transparency as alpha')
         if c in NAMED:
             return None if NAMED[c] is None else _hex(NAMED[c])
         if len(c) == 2 and c[0] in 'ab' and c[1] in '0123':
@@ -462,24 +466,44 @@ class Palette:
     def _recessions(self):
         """The colors recede made, by their originals, and back. They live on the palette itself, outside its fields,
         so that replace never copies them and they go with it, where a table keyed by id would hand them to whatever
-        palette later takes its place in memory."""
+        palette later takes its place in memory. The palette's own colors come first and in one order, so that a figure
+        draws the same whatever was drawn before it."""
         if '_receded' not in self.__dict__:
-            self.__dict__['_receded'] = ({}, {})
+            receded, origins = {}, {}
+            for name in (*(h + str(i) for h in 'ab' for i in range(4)), 'ink', 'muted', 'faint'):
+                self._step_back(self.color(name), receded, origins)
+            self.__dict__.setdefault('_receded', (receded, origins))
         return self.__dict__['_receded']
 
+    def _step_back(self, rgb, receded, origins):
+        """One color receded, noted by its original and back."""
+        if rgb in receded:
+            return
+        page = _oklab(self.color('paper'))
+        ok = _oklab(rgb)
+        ok[0] += RECEDE * (page[0] - ok[0])
+        ok[1:] *= RECEDE_CHROMA
+        back = tuple(float(v) for v in legible(tuple(_oklab_srgb(ok)), self.color('paper'), LC_MARK))
+        # Two colors can recede to one, as Relief's grays do on a dark page; a level of blue apart, each keeps the
+        # shades of its own. The page and its shadow recede the same colors on two threads, which come to the same.
+        while origins.get(back, rgb) != rgb:
+            back = (*back[:2], back[2] + (1.0 if self.is_dark else -1.0) / 255.0)
+        origins[back] = rgb
+        receded[rgb] = back
+
     def receded(self, c):
-        """Whether a color is one that recede made, for what draws over it, such as a box's median."""
-        return self.color(c) in self._recessions()[1]
+        """The color that recede made this one from, for what draws over or under it, such as a box's median; None for
+        any other color."""
+        return self._recessions()[1].get(self.color(c))
 
     def recede(self, c):
         """A color stepped back from the focus, for what a highlight leaves as context: its own hue, RECEDE of the way
         to the page's lightness with RECEDE_CHROMA of its chroma, and still a discernible mark (LC_MARK). One color,
         whose shades are its original's receded, so that it keeps the palette's gradients and rims, or an array of
         colors along the last axis, such as a heatmap's cells, which keep their order of lightness."""
-        page = _oklab(self.color('paper'))
         if not isinstance(c, (str, tuple)) and np.ndim(c) > 1:
             ok = _oklab(np.asarray(c, dtype = float))
-            ok[..., 0] += RECEDE * (page[0] - ok[..., 0])
+            ok[..., 0] += RECEDE * (_oklab(self.color('paper'))[0] - ok[..., 0])
             ok[..., 1:] *= RECEDE_CHROMA
             return _oklab_srgb(ok)
         rgb = self.color(c)
@@ -487,12 +511,7 @@ class Palette:
         # A receded color stays as it is
         if rgb in origins:
             return rgb
-        if rgb not in receded:
-            ok = _oklab(rgb)
-            ok[0] += RECEDE * (page[0] - ok[0])
-            ok[1:] *= RECEDE_CHROMA
-            receded[rgb] = tuple(float(v) for v in legible(tuple(_oklab_srgb(ok)), self.color('paper'), LC_MARK))
-            origins.setdefault(receded[rgb], rgb)
+        self._step_back(rgb, receded, origins)
         return receded[rgb]
 
 

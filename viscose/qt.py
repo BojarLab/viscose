@@ -934,7 +934,8 @@ class FigureEditor(QWidget):
 
     def change(self, prop, value):
         element = self.selection
-        if self.figure.properties(element or Element('figure')).get(prop) != value:
+        # A property can hold an array, such as a color per point
+        if not np.array_equal(self.figure.properties(element or Element('figure')).get(prop), value):
             value = self.own.get(value, value) if prop == 'palette' else value
             self.apply(lambda f: f.edit(element, **{prop: value}))
             # A tick label renamed is found again by its new name
@@ -982,7 +983,7 @@ class FigureEditor(QWidget):
                     chip.setIcon(QIcon(pixmap))
                     chip.setToolTip(name)
                     chip.setCheckable(True)
-                    chip.setChecked(value == name)
+                    chip.setChecked(isinstance(value, str) and value == name)
                     chip.clicked.connect(lambda _, n = name: self.change('color', n))
                     grid.addWidget(chip, i // 5, i % 5)
                 other = QToolButton(text = '…', toolTip = 'Any color')

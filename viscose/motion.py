@@ -314,7 +314,7 @@ class _Film:
         op = seq[0][0]
         shown = animate('opacity', ['1' if i in found else '0' for i in range(n)])
         if op['kind'] == 'image':
-            return _image(op, shown)
+            return _clipped(_image(op, shown), seq, clips)
         ds = [shape[1] for _, shape in seq]
         attrs = ['d="%s"' % ds[0]]
         moving = [animate('d', ds), shown]
@@ -348,13 +348,17 @@ class _Film:
                 attrs.append('stroke-linejoin="%s"' % ('miter', 'round', 'bevel')[op['join']])
             if op.get('dash') and op['dash'][0]:
                 attrs.append('stroke-dasharray="%s"' % ','.join(_num(v * _swell(op)) for v in op['dash'][0]))
-        el = '<path %s>%s</path>' % (' '.join(attrs), ''.join(moving))
-        boxes = [_clip_box(o) for o, _ in seq]
-        if any(b is not None for b in boxes):
-            rects = tuple(b or (-1e5, -1e5, 2e5, 2e5) for b in boxes)
-            cid = clips.setdefault((rects, None), len(clips))
-            el = '<g clip-path="url(#%sm%s)">%s</g>' % (THEME_PREFIX, cid, el)
+        return _clipped('<path %s>%s</path>' % (' '.join(attrs), ''.join(moving)), seq, clips)
+
+
+def _clipped(el, seq, clips):
+    """An element within the clip its op has in each figure, noted among the animation's clips."""
+    boxes = [_clip_box(op) for op, _ in seq]
+    if all(b is None for b in boxes):
         return el
+    rects = tuple(b or (-1e5, -1e5, 2e5, 2e5) for b in boxes)
+    cid = clips.setdefault((rects, None), len(clips))
+    return '<g clip-path="url(#%sm%s)">%s</g>' % (THEME_PREFIX, cid, el)
 
 
 def _num(v):

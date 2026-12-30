@@ -3,7 +3,7 @@ import math
 from io import BytesIO
 import numpy as np
 from glycorender import pdfwrite, raster
-from .palettes import mix, ramp
+from .palettes import _from_oklch, _hex, _oklch, mix, ramp
 
 
 KAPPA = 0.5522847498
@@ -514,18 +514,37 @@ def rounded(c, x, y, w, h, r, rgb, alpha = 1.0, grad = None):
 
 def slab(pal, rgb):
     """The color of the slab a mark with a lip stands on: its next darker shade, or its own color darkened where it
-    has none."""
+    has none. On a dark page, whose next shades are lighter ones, it is the mark's own color halfway to the page's
+    lightness, which leaves it visible under any shade. A receded mark's is its own color a little darker, as shades
+    that recede come too close to tell a slab from its mark."""
+    if pal.is_dark or pal.receded(rgb):
+        L, C, h = _oklch(pal.color(rgb))
+        # A mark darker than a dark page still stands on a darker slab
+        L = min((L + _oklch(pal.color('paper'))[0]) / 2.0, 0.8 * L) if pal.is_dark else 0.9 * L
+        return _hex(_from_oklch(L, C, h))
     dark, base, _ = pal.shades(rgb)
     return mix(base, 0.55, (0.0, 0.0, 0.0)) if np.allclose(dark, base, atol = 1e-3) else dark
 
 
-def _layers(pal, xs, ys, r, rgb, edge):
-    """A group of points in the palette's manner, as (xs, ys, radii, color, stroke, stroke width) from the bottom up."""
+def _stand(c, pal, x, y, w, h, rgb, foot = '', corners = 0.0):
+    """The slab under a bar, a box, or a piece of a stack, which shows below it and to its right, though never past the
+    side it stands on its axis with, its `foot`, 'bottom' or 'right'; `corners` are the mark's own, as in rounded."""
+    d = min(pal.lip, 0.3 * min(w, h))
+    right, low = x + w if foot == 'right' else x + w + d, y if foot == 'bottom' else y - d
+    if np.any(corners):
+        rounded(c, x + d, low, right - x - d, y + h - d - low, corners, slab(pal, rgb))
+    else:
+        polygon(c, [x + d, right, right, x + d], [low, low, y + h - d, y + h - d], slab(pal, rgb))
+
+
+def _layers(pal, xs, ys, r, rgb, edge, lip = 0.0):
+    """A group of points in the palette's manner, as (xs, ys, radii, color, stroke, stroke width) from the bottom up,
+    the slab of a `lip` first."""
     if edge is not None:
         return [(xs, ys, r, rgb, edge[0], edge[1])]
     # A small point's slab stays within its reach, or it would read as a second point
-    d = np.minimum(pal.lip * 0.7, 0.5 * r)
-    under = [(xs + d, ys - d, r, slab(pal, rgb), None, 0.0)] if pal.lip else []
+    d = np.minimum(lip * 0.7, 0.5 * r)
+    under = [(xs + d, ys - d, r, slab(pal, rgb), None, 0.0)] if lip else []
     if pal.point == 'sphere':
         dark, base, light = pal.shades(rgb)
         # Light falls on a sphere the same way on any page, while a dark palette's next shade is a lighter one
@@ -565,6 +584,10 @@ def points(c, pal, xs, ys, area, rgb, alpha = 1.0, marker = 'o', edge = None, id
     # Later points must cover earlier ones, or one path's rings would all lie over all its fills. Groups do that and
     # keep dense plots light; points that look alike when merged need no order.
     step = max(1, n // POINT_GROUPS) if edge is not None or pal.point != 'flat' or alpha < 1.0 else n
+    # A slab would show through a translucent mark, and has no place under one that is only a ring
+    lip = pal.lip if edge is None and alpha >= 1.0 else 0.0
+    # Points of one path lie over all their slabs, in every format alike
+    lifted = bool(lip) and step == n
     single = getattr(c, 'shapes', False) and n <= SHAPE_POINTS
     if single:
         ids = np.arange(n) if ids is None else np.asarray(ids, dtype = object)[drawn]
@@ -577,15 +600,23 @@ def points(c, pal, xs, ys, area, rgb, alpha = 1.0, marker = 'o', edge = None, id
             and (marker == 'o' or len(np.unique(r)) <= SPRITE_SIZES)):
         form = getattr(c, 'marker_forms', False) and np.min(r) == np.max(r)
         first = len(c.ops)
+        if single and step == 1 and lifted:
+            for lx, ly, lr, color, stroke, lw in _layers(pal, xs, ys, r, rgb, edge, lip):
+                for i in range(n):
+                    at = len(c.ops)
+                    shapes(c, lx[i:i + 1], ly[i:i + 1], lr[i:i + 1], color, alpha, stroke, lw, marker, form)
+                    tag(c, at, part = ids[i], **({} if hovers is None else {'hover': hovers[i]}))
+            return
         for start in range(0, n, step):
             chosen, at = slice(start, start + step), len(c.ops)
-            for lx, ly, lr, color, stroke, lw in _layers(pal, xs[chosen], ys[chosen], r[chosen], rgb, edge):
+            for lx, ly, lr, color, stroke, lw in _layers(pal, xs[chosen], ys[chosen], r[chosen], rgb, edge, lip):
                 shapes(c, lx, ly, lr, color, alpha, stroke, lw, marker, form)
             if single and step == 1:
                 tag(c, at, part = ids[start], **({} if hovers is None else {'hover': hovers[start]}))
         if single and step > 1:
             # The groups fade with the rest of their panel, and have nothing to say of their own
             tag(c, first, hover = ((), ()))
+            # Over the point itself, not the slab under it
             lx, ly, lr, _, _, _ = _layers(pal, xs, ys, r, rgb, edge)[0]
             for i in range(n):
                 at = len(c.ops)
@@ -597,14 +628,17 @@ def points(c, pal, xs, ys, area, rgb, alpha = 1.0, marker = 'o', edge = None, id
     if buf is None:
         return
     rgb, alpha = ((0.0, 0.0, 0.0), 0.0) if rgb is None else (rgb, alpha)
-    step = min(step, STAMP_BATCH)
+    step = n if lifted else min(step, STAMP_BATCH)
     for start in reversed(range(0, n, step)):
         chosen = slice(start, start + step)
-        for lx, ly, lr, color, stroke, lw in reversed(_layers(pal, xs[chosen], ys[chosen], r[chosen], rgb, edge)):
-            if len(lx) and marker == 'o':
-                _stamp(buf, lx, ly, lr, color, alpha, stroke, lw)
-            elif len(lx):
-                _stamp_shapes(buf, lx, ly, lr, color, alpha, stroke, lw, marker)
+        for lx, ly, lr, color, stroke, lw in reversed(_layers(pal, xs[chosen], ys[chosen], r[chosen], rgb, edge,
+                                                              lip)):
+            for k in reversed(range(0, len(lx), STAMP_BATCH)):
+                batch = slice(k, k + STAMP_BATCH)
+                if marker == 'o':
+                    _stamp(buf, lx[batch], ly[batch], lr[batch], color, alpha, stroke, lw)
+                else:
+                    _stamp_shapes(buf, lx[batch], ly[batch], lr[batch], color, alpha, stroke, lw, marker)
     _stamp_op(c, buf)
 
 
@@ -640,7 +674,7 @@ def line(c, pal, xs, ys, rgb, lw = None, alpha = 1.0, dash = None):
     elif pal.glow:
         for k, a in GLOW:
             polyline(c, xs, ys, rgb, lw * k, a * alpha)
-    if pal.lip:
+    if pal.lip and alpha >= 1.0:
         d = min(0.6 * pal.lip, 0.42 * lw)
         polyline(c, np.asarray(xs, dtype = float) + d, np.asarray(ys, dtype = float) - d, slab(pal, rgb), lw, alpha,
                  cap = cap, dash = dash)
@@ -693,15 +727,13 @@ def bar(c, pal, x, y, w, h, rgb, horizontal = False, alpha = 1.0, flip = False, 
         (bx, by, bw, bh), _ = c.state['clip'][0] if c.state['clip'] else ((x, y, w, h), None)
         grad = ((axis[0], axis[1], bx if flip else bx + bw, axis[3]) if horizontal else (
             axis[0], axis[1], axis[2], by if flip else by + bh), (light, base, dark))
-    if pal.lip:
-        # The slab shows below the bar and to its right, though never past the bar's base, which stands on its axis
-        d = min(pal.lip, 0.3 * min(w, h))
-        right, low = x + w if horizontal and flip else x + w + d, y if not horizontal and not flip else y - d
-        polygon(c, [x + d, right, right, x + d], [low, low, y + h - d, y + h - d], slab(pal, rgb), alpha)
     r = min(pal.bar_round, 0.3 * (h if horizontal else w)) if corners and pal.bar != 'needle' else 0.0
-    if r > 0:
-        rounded(c, x, y, w, h, ((r, 0.0, 0.0, r) if flip else (0.0, r, r, 0.0)) if horizontal else (
-            (r, r, 0.0, 0.0) if flip else (0.0, 0.0, r, r)), rgb, alpha, grad)
+    r = 0.0 if r <= 0 else (((r, 0.0, 0.0, r) if flip else (0.0, r, r, 0.0)) if horizontal else
+                            (r, r, 0.0, 0.0) if flip else (0.0, 0.0, r, r))
+    if pal.lip and alpha >= 1.0:
+        _stand(c, pal, x, y, w, h, rgb, 'right' if horizontal and flip else '' if horizontal or flip else 'bottom', r)
+    if r:
+        rounded(c, x, y, w, h, r, rgb, alpha, grad)
     else:
         polygon(c, xs, ys, None if grad else rgb, alpha, grad)
     if pal.bar == 'needle' and horizontal:
@@ -728,6 +760,9 @@ def box(c, pal, x, w, stats, rgb, alpha = 1.0, horizontal = False):
                                                  ([mid - w / 4, mid + w / 4], [low, low]),
                                                  ([mid - w / 4, mid + w / 4], [high, high]))],
               pal.shades(rgb)[0], lw, alpha, cap = 0)
+    place = (q1, x, q3 - q1, w) if horizontal else (x, q1, w, q3 - q1)
+    if pal.lip and alpha >= 1.0 and pal.bar in ('needle', 'sear', 'fire') and q3 > q1:
+        _stand(c, pal, *place, rgb, '' if horizontal else 'bottom')
     # A needle's wide top would read as part of the data here
     if pal.bar == 'needle':
         polygon(c, *turn(horizontal, [x, x + w, x + w, x], [q1, q1, q3, q3]), rgb, alpha)
@@ -736,8 +771,7 @@ def box(c, pal, x, w, stats, rgb, alpha = 1.0, horizontal = False):
         polygon(c, *turn(horizontal, [x, x + w, x + w, x], [q1, q1, q3, q3]), None, alpha,
                 ((q1, x, q3, x) if horizontal else (x, q1, x, q3), pal.shades(rgb)[1:][::-1]))
     else:
-        bar(c, pal, *((q1, x, q3 - q1, w) if horizontal else (x, q1, w, q3 - q1)), rgb, horizontal, alpha,
-            corners = False)
+        bar(c, pal, *place, rgb, horizontal, alpha, corners = False)
     # A receded box's median recedes with it
     on = pal.color(pal.on(rgb))
     polyline(c, *turn(horizontal, [x, x + w], [median, median]), pal.recede(on) if pal.receded(rgb) else on,
@@ -751,9 +785,10 @@ def violin(c, pal, xs, ys, cx, half, rgb, alpha = 1.0, horizontal = False):
     dark, base, light = pal.shades(rgb)
     across = (ys[0], cx - half, ys[0], cx + half) if horizontal else (cx - half, ys[0], cx + half, ys[0])
     xs, ys = turn(horizontal, xs, ys)
-    if pal.lip:
-        polygon(c, np.asarray(xs, dtype = float) + pal.lip, np.asarray(ys, dtype = float) - pal.lip, slab(pal, rgb),
-                alpha)
+    if pal.lip and alpha >= 1.0:
+        # A slender violin's slab stays within its reach, as a slender bar's does
+        d = min(pal.lip, 0.3 * min(np.ptp(xs), np.ptp(ys)))
+        polygon(c, np.asarray(xs, dtype = float) + d, np.asarray(ys, dtype = float) - d, slab(pal, rgb))
     if pal.bar in ('deep', 'sear', 'fire'):
         polygon(c, xs, ys, None, alpha, (across, (dark, light, dark)))
     elif pal.bar == 'soft':
@@ -779,35 +814,42 @@ def inner_box(c, pal, x, w, stats, rgb, alpha = 1.0, horizontal = False):
     points, across the page if `horizontal`, with x up it."""
     low, q1, median, q3, high = stats
     dark = pal.shades(rgb)[0]
-    # A needle's violin is pale, so its own color stands out on it; others take a darker shade, or ink if none is darker
-    ink = rgb if pal.bar == 'needle' else dark if dark != pal.color(rgb) else pal.color(pal.on(rgb))
+    # A needle's violin is pale, so its own color stands out on it; others take a darker shade, or ink if none is
+    # darker, which recedes with its violin
+    on = pal.color(pal.on(rgb))
+    ink = (rgb if pal.bar == 'needle' else dark if dark != pal.color(rgb) else pal.recede(on) if pal.receded(rgb) else
+           on)
     polyline(c, *turn(horizontal, [x, x], [low, high]), ink, max(w * 0.22, 0.8), alpha, cap = 0)
     if q3 > q1:
         polygon(c, *turn(horizontal, [x - w / 2, x + w / 2, x + w / 2, x - w / 2], [q1, q1, q3, q3]), ink, alpha)
     shapes(c, *turn(horizontal, np.array([x]), np.array([median])), np.array([w * 0.36]), pal.color('paper'), alpha)
 
 
-def segment(c, pal, x, y, w, h, rgb, gap, alpha = 1.0):
-    """One piece of a stacked bar, with a gap to the piece below it."""
+def segment(c, pal, x, y, w, h, rgb, gap, alpha = 1.0, horizontal = False, flip = False):
+    """One piece of a stacked bar, with a gap to the piece before it on the side of the bar's base, which is at the
+    bottom, or at the left if horizontal, or at the opposite end if `flip`; the first piece has none."""
     dark, base, light = pal.shades(rgb)
-    y0, h0 = y + gap, h - gap
-    if h0 <= 0:
+    if horizontal:
+        x, w = x if flip else x + gap, w - gap
+    else:
+        y, h = y if flip else y + gap, h - gap
+    if w <= 0 or h <= 0:
         return
-    xs, ys = [x, x + w, x + w, x], [y0, y0, y0 + h0, y0 + h0]
+    axis = (x, y, x + w, y) if horizontal else (x, y, x, y + h)
+    axis = (axis[2], axis[3], axis[0], axis[1]) if flip else axis
     grad = None
     if pal.bar in ('deep', 'soft'):
-        grad = ((x, y0, x, y0 + h0), (base, light))
+        grad = (axis, (base, light))
     elif pal.bar == 'sear':
-        grad = ((x, y0, x, y0 + h0), (base, dark))
-    if pal.lip:
-        d = min(pal.lip, 0.3 * min(w, h0))
-        polygon(c, [x + d, x + w + d, x + w + d, x + d], [y0 - d, y0 - d, y0 + h0 - d, y0 + h0 - d], slab(pal, rgb),
-                alpha)
-    if pal.bar_round:
-        # Every corner, as a piece has no base of its own, and less than a bar's, as pieces are short
-        rounded(c, x, y0, w, h0, min(0.6 * pal.bar_round, 0.2 * w), rgb, alpha, grad)
+        grad = (axis, (base, dark))
+    # Every corner, as a piece has no base of its own, and less than a bar's, as pieces are short
+    r = min(0.6 * pal.bar_round, 0.2 * (h if horizontal else w))
+    if pal.lip and alpha >= 1.0:
+        _stand(c, pal, x, y, w, h, rgb, '' if gap or horizontal != flip else 'right' if horizontal else 'bottom', r)
+    if r:
+        rounded(c, x, y, w, h, r, rgb, alpha, grad)
     else:
-        polygon(c, xs, ys, None if grad else rgb, alpha, grad)
+        polygon(c, [x, x + w, x + w, x], [y, y, y + h, y + h], None if grad else rgb, alpha, grad)
 
 
 def ridge(c, pal, xs, base, ys, rgb, top_rgb, peak):
@@ -817,7 +859,8 @@ def ridge(c, pal, xs, base, ys, rgb, top_rgb, peak):
     py = np.r_[ys, np.full(len(xs), base)]
     if pal.lip:
         # A ridge's color is a mix along the stack, so its slab is that color darkened
-        polygon(c, px + pal.lip, np.maximum(py - pal.lip, base), mix(rgb, 0.6, (0.0, 0.0, 0.0)))
+        d = min(pal.lip, 0.3 * float(np.ptp(py)))
+        polygon(c, px + d, np.maximum(py - d, base), mix(rgb, 0.6, (0.0, 0.0, 0.0)))
     if pal.ridge == 'deep':
         polygon(c, px, py, paper)
         polygon(c, px, py, None, 1.0, ((xs[0], base, xs[0], base + peak), (rgb, top_rgb)))
@@ -834,13 +877,13 @@ def ridge(c, pal, xs, base, ys, rgb, top_rgb, peak):
         polyline(c, xs, ys, paper, pal.ridge_crest)
 
 
-def heat_cell(c, pal, x, y, w, h, rgb):
+def heat_cell(c, pal, x, y, w, h, rgb, under):
+    """A heatmap's cell, over a slab in the color `under` where the palette has a lip."""
     # A gap that suits a large cell would swallow a small one
     g = min(pal.heat_gap, 0.2 * min(w, h)) / 2.0
     if pal.lip:
-        # Cell and slab share the cell's room, as its neighbors leave no other; a scale's color has no darker shade
+        # Cell and slab share the cell's room, as its neighbors leave no other
         d = min(0.6 * pal.lip, 0.12 * min(w, h))
-        under = mix(rgb, 0.68, (0.0, 0.0, 0.0))
         if pal.heat_round:
             rounded(c, x + g + d, y + g, w - 2 * g - d, h - 2 * g - d, pal.heat_round * min(w, h), under)
         else:
