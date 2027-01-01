@@ -328,9 +328,9 @@ class Canvas(QWidget):
         if at.button == 1 and (mode or self.span is not None) and self.figure.axes:
             ax = self.figure.axes[0]
             x0, y0, w, h = ax.rect
-            if not (x0 <= at.x <= x0 + w and y0 <= at.y <= y0 + h):
-                # Outside the axes that a span or the toolbar drags across, a press picks as on any canvas: a tick
-                # label, a legend entry, or another panel
+            if ax._polar or not (x0 <= at.x <= x0 + w and y0 <= at.y <= y0 + h):
+                # Outside the axes that a span or the toolbar drags across, and on polar ones, which show a whole turn,
+                # a press picks as on any canvas: a tick label, a legend entry, or another panel
                 if not mode:
                     self.pressed.emit(at)
                 return

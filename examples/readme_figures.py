@@ -1,6 +1,6 @@
 """Draws every image in the README into examples/readme/: python examples/readme_figures.py
 Needs matplotlib and seaborn for the comparison, pillow for arranging the panels, glycowork for the glycan drawings and
-the talk's data, and PowerPoint with pywin32 and OpenCV for the animation of the talk.
+most of the data, glycontact for torsion angles, and PowerPoint with pywin32 and OpenCV for the animation of the talk.
 `python examples/readme_figures.py trailer` draws the 41-second trailer instead, built from viscose figures,
 which needs matplotlib, seaborn, glycowork, and OpenCV, and Windows with PowerPoint and pywin32 for Morph and H.264.
 `python examples/readme_figures.py linkedin` draws the 4:5 announcement video `linkedin.mp4` into Downloads,
@@ -291,6 +291,126 @@ def milk_lines(palette = 'aura', figsize = (8, 4.6)):
     ax.set_xscale('log')
     ax.set(xlabel = 'Day of lactation', ylabel = 'Share of measured HMOs (%)', title = 'Milk oligosaccharides')
     ax.legend('right', glyphs = 'glycan')
+    return fig
+
+
+def estimates(palette = 'lumen', figsize = (14, 6)):
+    """Bars and lines drawn from replicates: O-glycan traits of 12 colorectal carcinomas beside the healthy tissue of
+    the same patients, and the three most abundant O-glycans of three donors' monocytes as they become macrophages."""
+    import pandas as pd
+    from glycowork.glycan_data.loader import glycomics_data_loader
+    from scipy.stats import ttest_rel
+    table = glycomics_data_loader.human_colorectal_O_PMC9254241
+    glycans, shares = table['glycan'], table.filter(regex = r'^[CT]\d+$').astype(float)
+    shares = shares / shares.sum() * 100
+    traits = {'Fucosylated': r'Fuc', 'Sulfated': r'(?:Gal|GlcNAc)(?:\d|O)S', 'Core 3': r'GlcNAc\(b1-3\)\]?GalNAc$',
+              'Core 2': r'GlcNAc\(b1-6\)\]?(?:\[.*\])?GalNAc$'}
+    rows = pd.concat([pd.DataFrame({'trait': trait, 'share': shares[glycans.str.contains(pattern)].sum()}) for
+                      trait, pattern in traits.items()]).rename_axis('sample').reset_index()
+    rows['tissue'] = np.where(rows['sample'].str[0] == 'C', 'Healthy', 'Tumor')
+    rows['patient'] = 'Patient ' + rows['sample'].str[1:]
+    fig, (a, b) = vc.subplots(1, 2, figsize = figsize, palette = palette, width_ratios = [1.25, 1])
+    a.barplot(rows, x = 'trait', y = 'share', hue = 'tissue', names = 'patient', paired = True, number = '{:.0f}')
+    for trait, own in rows.groupby('trait', sort = False):
+        sides = own.pivot(index = 'patient', columns = 'tissue', values = 'share')
+        a.bracket((trait, 'Healthy'), (trait, 'Tumor'), float(ttest_rel(sides['Healthy'], sides['Tumor']).pvalue))
+    a.set(title = 'O-glycans of 12 colorectal carcinomas', ylabel = 'Share of all O-glycans (%)')
+    table = glycomics_data_loader.time_series_O_PMID32149347
+    amounts = table.iloc[:, 1:].astype(float)
+    # The mean of each donor's runs, so that n counts donors
+    donor, day = table['ID'].str[:2], table['ID'].str.extract(r'_d(\d+)_')[0].astype(int)
+    donors = amounts.groupby([donor.rename('donor'), day.rename('day')]).mean()
+    for g in amounts.mean().nlargest(3).index:
+        days = donors[g].unstack('donor')
+        b.lineplot(y = days.values, x = days.index.values, label = g, errorbar = 'sem')
+    b.set(title = 'Monocytes becoming macrophages', xlabel = 'Day', ylabel = 'Share of all O-glycans (%)')
+    b.legend('below', glyphs = 'glycan')
+    return fig
+
+
+def panels(palette = 'aura', figsize = (13, 6)):
+    """The eight most abundant milk oligosaccharides of six mothers over six weeks, a panel each, titled by drawings."""
+    from glycowork.glycan_data.loader import glycomics_data_loader
+    table = glycomics_data_loader.time_series_HMO_PMID22649065
+    rows = table.melt('ID', var_name = 'glycan', value_name = 'amount')
+    rows['day'] = rows['ID'].str.extract(r'_d(\d+)_')[0].astype(int)
+    top = list(table.iloc[:, 1:].astype(float).mean().nlargest(8).index)
+    fig, _ = vc.facet(rows[rows.glycan.isin(top)], 'lineplot', col = 'glycan', col_order = top, wrap = 4,
+                      x = 'day', y = 'amount', errorbar = 'sem', sharey = False, glyphs = 'glycan', figsize = figsize,
+                      palette = palette)
+    for ax in fig.axes:
+        ax.set_ylim(0)
+    return fig
+
+
+def torsions(palette = 'ember'):
+    """The torsion angles of glycosidic bonds in the glycan structures that glycontact ships: two galactose linkages as
+    densities with their marginals, and three bonds around the circle by how flexible the sugar behind each is."""
+    import pickle
+    from importlib.resources import files
+    import pandas as pd
+    rows = []
+    for held in pickle.loads((files('glycontact') / 'glycan_graphs.pkl').read_bytes()).values():
+        for g in held if isinstance(held, (list, tuple)) else [held]:
+            for n, bond in g.nodes(data = True):
+                if 'phi_angle' in bond:
+                    # The sugar a bond belongs to is the neighbor that names it
+                    sugar = next((g.nodes[m] for m in [*g.successors(n), *g.predecessors(n)] if bond['string_labels'] in
+                                  str(g.nodes[m].get('Monosaccharide'))), {})
+                    rows.append((f"{sugar.get('string_labels')}({bond['string_labels']})", bond['phi_angle'],
+                                 bond['psi_angle'], sugar.get('flexibility')))
+    angles = pd.DataFrame(rows, columns = ['linkage', 'φ (°)', 'ψ (°)', 'flexibility'])
+    left, _ = vc.jointplot(angles[angles.linkage.isin(['Gal(b1-3)', 'Gal(b1-4)'])], 'φ (°)', 'ψ (°)', hue = 'linkage',
+                           kind = 'kde', figsize = (6.6, 6), palette = palette, title = 'Galactose, by both angles')
+    right, ax = vc.subplots(figsize = (6.6, 6), palette = palette)
+    right.suptitle('ψ around the circle, flexibility outward')
+    ax.set_polar(360)
+    # Structures without a simulation have a flexibility of 0
+    moving = angles[angles.linkage.isin(['Neu5Ac(a2-3)', 'Neu5Ac(a2-6)', 'Fuc(a1-6)']) & (angles.flexibility > 0.05)]
+    ax.scatter(moving, 'ψ (°)', 'flexibility', hue = 'linkage', s = 26, legend = 'below')
+    return vc.compose([[left, right]], letters = False)
+
+
+def overlaps(palette = 'poster'):
+    """The glycans glycowork's database knows from three species as a Venn diagram, and from six as an UpSet plot."""
+    from glycowork.glycan_data.loader import df_species
+    species = {'Human': 'Homo_sapiens', 'Mouse': 'Mus_musculus', 'Pig': 'Sus_scrofa', 'Cow': 'Bos_taurus',
+               'Chicken': 'Gallus_gallus', 'Rat': 'Rattus_norvegicus'}
+    known = {name: set(df_species.glycan[df_species.Species == latin]) for name, latin in species.items()}
+    left, ax = vc.subplots(figsize = (6, 5), palette = palette)
+    left.suptitle('Glycans known from three species')
+    ax.venn({name: known[name] for name in ('Human', 'Mouse', 'Cow')})
+    right, _ = vc.upset(known, top = 14, figsize = (9, 5), palette = palette, title = 'And from six')
+    return vc.compose([[left, right]], letters = False, width_ratios = [1, 1.7])
+
+
+def pathway(palette = 'relief'):
+    """How milk oligosaccharides grow, as glycowork infers it from eleven that were measured, by their abundance."""
+    from glycowork.glycan_data.loader import glycomics_data_loader
+    from glycowork.network.biosynthesis import construct_network
+    table = glycomics_data_loader.time_series_HMO_PMID22649065
+    measured = table.iloc[:, 1:12].astype(float).mean()
+    net = construct_network(list(measured.index))
+    fig, _ = vc.network(net, glyphs = 'glycan', size = measured.to_dict(), edge_labels = 'diffs', legend = 'below',
+                        hue = {g: 'Measured' if g in measured.index else 'Inferred' for g in net.nodes},
+                        hue_order = ['Measured', 'Inferred'], palette = palette,
+                        title = 'Milk oligosaccharides, one sugar at a time')
+    return fig
+
+
+def track(palette = 'couture', figsize = (12, 5.6)):
+    """Erythropoietin with its helices, N-glycosylation sequons, and glycans at the residues that carry them."""
+    sequence = ('APPRLICDSRVLERYLLEAKEAENITTGCAEHCSLNENITVPDTKVNFYAWKRMEVGQQAVEVWQGLALLSEAVLRGQALLVNSSQPWEP'
+                'LQLHVDKAVSGLRSLTTLLRALGAQKEAISPPDAASAAPLRTITADTFRKLFRVYSNFLRGKLKLYTGEACRTGDR')
+    arm = 'Neu5Ac(a2-3)Gal(b1-4)GlcNAc'
+    core = 'Man(b1-4)GlcNAc(b1-4)[Fuc(a1-6)]GlcNAc'
+    two = f'{arm}(b1-2)Man(a1-6)[{arm}(b1-2)Man(a1-3)]{core}'
+    four = f'{arm}(b1-2)[{arm}(b1-6)]Man(a1-6)[{arm}(b1-2)[{arm}(b1-4)]Man(a1-3)]{core}'
+    fig, ax = vc.subplots(figsize = figsize, palette = palette)
+    fig.suptitle('Erythropoietin', 'Three N-glycans and one O-glycan on 166 residues')
+    ax.protein(sequence, [(8, 26, 'Helix A'), (55, 83, 'Helix B'), (92, 112, 'Helix C'), (138, 161, 'Helix D')],
+               {24: two, 38: four, 83: four, 126: 'Neu5Ac(a2-3)Gal(b1-3)[Neu5Ac(a2-6)]GalNAc'}, glyphs = 'glycan',
+               motifs = {'Sequon': 'N[^P][ST]'}, legend = 'below')
     return fig
 
 
@@ -941,6 +1061,12 @@ if __name__ == '__main__':
     arrange([[fit(Image.open(BytesIO(gallery.groups('lumen').to_png(200))).convert('RGB'), 1400, 840)]], 'groups.png')
     arrange([[fit(Image.open(BytesIO(gallery.subgroups('couture').to_png(200))).convert('RGB'), 1400, 840)]],
             'subgroups.png')
+    arrange([[fit(Image.open(BytesIO(estimates().to_png(200))).convert('RGB'), 2000, 860)]], 'estimates.png')
+    arrange([[fit(Image.open(BytesIO(panels().to_png(200))).convert('RGB'), 2000, 940)]], 'panels.png')
+    arrange([[fit(Image.open(BytesIO(torsions().to_png(200))).convert('RGB'), 2000, 1200)]], 'torsions.png')
+    arrange([[fit(Image.open(BytesIO(overlaps().to_png(200))).convert('RGB'), 2200, 760)]], 'overlaps.png')
+    arrange([[fit(Image.open(BytesIO(pathway().to_png(200))).convert('RGB'), 1400, 1210)]], 'pathway.png')
+    arrange([[fit(Image.open(BytesIO(track().to_png(200))).convert('RGB'), 2000, 940)]], 'track.png')
     arrange([[fit(Image.open(BytesIO(labels('lumen').to_png(200))).convert('RGB'), 2400, 740)]], 'labels.png')
     # One file that follows the reader's light or dark mode, as GitHub and PyPI show it
     labels('poster').save(OUT / 'themes.svg', themes = True)

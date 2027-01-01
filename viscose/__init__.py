@@ -1,12 +1,12 @@
 """viscose: scientific plots that are pieces of art. Palettes bring their own special effects."""
 from . import marks, text
-from .figure import (Figure, Medium, clustermap, compose, linkage, media, register_medium, show_png, subplot_mosaic,
-                     subplots)
+from .figure import (Figure, Medium, clustermap, compose, facet, jointplot, linkage, media, network, register_medium,
+                     show_png, subplot_mosaic, subplots, upset)
 # vc.open, which stays out of __all__, so that `from viscose import *` never hides Python's own open
 from .figure import open
 # pandas' plotting backend, which pandas finds here by the entry point pandas_plotting_backends, out of __all__ too
 from .figure import boxplot_frame, boxplot_frame_groupby, hist_frame, hist_series, plot
-from .axes import Axes
+from .axes import Axes, stars
 from .palettes import (Palette, Press, dark_mode, default_palette, palette, palettes, register_palette, set_palette,
                        get_palette)
 from .text import register_glyphs
@@ -38,5 +38,6 @@ def __dir__():
 
 
 __all__ = ['Axes', 'Figure', 'Medium', 'Palette', 'Press', 'animate', 'clustermap', 'compose', 'dark_mode', 'deck',
-           'default_palette', 'get_palette', 'linkage', 'media', 'palette', 'palettes', 'register_glyphs',
-           'register_medium', 'register_palette', 'set_palette', 'show_png', 'subplot_mosaic', 'subplots']
+           'default_palette', 'facet', 'get_palette', 'jointplot', 'linkage', 'media', 'network', 'palette', 'palettes',
+           'register_glyphs', 'register_medium', 'register_palette', 'set_palette', 'show_png', 'stars',
+           'subplot_mosaic', 'subplots', 'upset']

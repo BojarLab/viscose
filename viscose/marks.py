@@ -124,6 +124,26 @@ def tones(pal, rgb):
     return [mix(rgb, 0.3, pal.color('paper')), mix(rgb, 0.65, pal.color('paper')), tuple(rgb), mix(rgb, 0.6, away)]
 
 
+def thinned(xs, ys):
+    """An outline in page points with only the vertices that keep it within CROWD_TOL of where it ran, by Douglas and
+    Peucker, where a closed outline's first span measures from its start."""
+    keep, todo = np.zeros(len(xs), dtype = bool), [(0, len(xs) - 1)]
+    keep[[0, -1]] = True
+    while todo:
+        i, j = todo.pop()
+        if j - i < 2:
+            continue
+        dx, dy = xs[j] - xs[i], ys[j] - ys[i]
+        span = math.hypot(dx, dy)
+        d = (np.abs(dx * (ys[i + 1:j] - ys[i]) - dy * (xs[i + 1:j] - xs[i])) / span if span > 1e-9
+             else np.hypot(xs[i + 1:j] - xs[i], ys[i + 1:j] - ys[i]))
+        m = int(np.argmax(d))
+        if d[m] > CROWD_TOL:
+            keep[i + 1 + m] = True
+            todo += [(i, i + 1 + m), (i + 1 + m, j)]
+    return xs[keep], ys[keep]
+
+
 def crowd(pal, parts, box):
     """Where a scatter's marks pile up past telling them apart. `parts` are (xs, ys, radii, rgb) per color in page
     points, and `box` the (x, y, width, height) they may reach. Gives per part its bands, or None where its marks never
@@ -160,22 +180,7 @@ def crowd(pal, parts, box):
             loops = []
             for u, v in isolines(grid, k):
                 xs_, ys_ = bx + (u - 0.5) * CROWD_CELL, by + bh - (v - 0.5) * CROWD_CELL
-                # Douglas and Peucker's thinning, where a closed outline's first span measures from its start
-                keep, todo = np.zeros(len(xs_), dtype = bool), [(0, len(xs_) - 1)]
-                keep[[0, -1]] = True
-                while todo:
-                    i, j = todo.pop()
-                    if j - i < 2:
-                        continue
-                    dx, dy = xs_[j] - xs_[i], ys_[j] - ys_[i]
-                    span = math.hypot(dx, dy)
-                    d = (np.abs(dx * (ys_[i + 1:j] - ys_[i]) - dy * (xs_[i + 1:j] - xs_[i])) / span if span > 1e-9
-                         else np.hypot(xs_[i + 1:j] - xs_[i], ys_[i + 1:j] - ys_[i]))
-                    m = int(np.argmax(d))
-                    if d[m] > CROWD_TOL:
-                        keep[i + 1 + m] = True
-                        todo += [(i, i + 1 + m), (i + 1 + m, j)]
-                loops.append((xs_[keep], ys_[keep]))
+                loops.append(thinned(xs_, ys_))
             bands.append((tuple(float(v) for v in shades[k]), loops))
         # A point within a quarter band of an opaque one reaches under its translucent neighbor. The grain thins out to
         # CROWD_GRAIN deep by a golden-ratio sequence, which keeps every draw the same, as more points only pile up into
@@ -184,6 +189,139 @@ def crowd(pal, parts, box):
         thin = (np.arange(len(xs)) * 0.6180339887498949) % 1.0 < CROWD_GRAIN / np.maximum(depth[iy, ix], CROWD_GRAIN)
         out.append(([b for b in bands if b[1]], at < 0.0, (at >= 0.0) & (at < len(CROWD_VEIL) + 0.25) & thin))
     return out
+
+
+def field(pal, rgb, outlines):
+    """The bands of a density whose outlines are known, for crowd_op, from the faintest of the color's shades outside to
+    the strongest at the core."""
+    shades = ramp(tones(pal, rgb), (np.arange(len(outlines)) + 0.5) / len(outlines))
+    return [(tuple(float(v) for v in shade), loops) for shade, loops in zip(shades, outlines)]
+
+
+def block(c, pal, x, y, w, h, rgb, r):
+    """A block with rounded corners in the palette's manner of bars, its shades running up its height, such as a
+    protein's domain, whose width is data and whose height is not."""
+    dark, base, light = pal.shades(rgb)
+    shades = {'deep': (dark, base, light), 'soft': (light, base), 'sear': (light, base), 'fire': (light, base)}.get(
+        pal.bar)
+    if pal.lip:
+        _stand(c, pal, x, y, w, h, rgb, corners = r)
+    rounded(c, x, y, w, h, r, rgb, 1.0, shades and ((x, y, x, y + h), shades))
+
+
+def bend(c, start, middle, turn, reach, ways):
+    """Bend what was drawn since op `start` along a strip, `turn` long and `reach` high from (0, 0), around the circle
+    of that radius on `middle`, which it goes around in the direction `ways`, 1 for clockwise, from the top, with lines
+    cut off where they leave the circle. A gradient up the strip runs outward through the middle of its shape."""
+    def at(x, y):
+        angle = ways * math.tau * x / turn
+        return middle[0] + y * math.sin(angle), middle[1] + y * math.cos(angle)
+    for op in c.ops[start:]:
+        if op['kind'] not in ('path', 'strokes'):
+            continue
+        # As points no farther than 2 degrees apart, back on the strip
+        a, b, d, e, f, g = op['ctm']
+        flat, here, first = [], (0.0, 0.0), (0.0, 0.0)
+        for seg in op['path']:
+            pts = [(a * x + d * y + f, b * x + e * y + g) for x, y in zip(seg[1::2], seg[2::2])] or [first]
+            if seg[0] == 'm':
+                flat.append([pts[0]])
+                first = pts[0]
+            else:
+                p0, p1, p2, p3 = (here, *pts) if len(pts) == 3 else (here, here, pts[-1], pts[-1])
+                steps = 8 if len(pts) == 3 else max(1, math.ceil(abs(p3[0] - p0[0]) / turn * 180.0))
+                for t in (i / steps for i in range(1, steps + 1)):
+                    u = 1.0 - t
+                    w = (u ** 3, 3 * u * u * t, 3 * u * t * t, t ** 3) if len(pts) == 3 else (u, 0.0, 0.0, t)
+                    flat[-1].append(tuple(sum(k * p[i] for k, p in zip(w, (p0, p1, p2, p3))) for i in (0, 1)))
+            here = pts[-1]
+        closed, path = op['fill'] or any(seg[0] == 'h' for seg in op['path']), []
+        for run in flat:
+            going, cut = False, run[:1]
+            for (x, y), (x1, y1) in zip(run, run[1:]):
+                # A stroke ends where it crosses the middle or the rim
+                cut += [(x + (v - y) / (y1 - y) * (x1 - x), v) for v in ((0.0, reach) if y1 > y else (reach, 0.0)) if
+                        not closed and (y - v) * (y1 - v) < 0]
+                cut.append((x1, y1))
+            for x, y in cut:
+                inside = closed or -0.5 <= y <= reach + 0.5
+                if inside:
+                    path.append(('l' if going else 'm', *at(x, min(max(y, 0.0), reach))))
+                going = inside
+            if closed and going:
+                path.append(('h', ))
+        op['path'], op['ctm'] = path, (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+        if op['fill_grad']:
+            kind, (x1, y1, x2, y2), stops = op['fill_grad']
+            xs = [x for run in flat for x, _ in run]
+            mid = (min(xs) + max(xs)) / 2 if abs(x2 - x1) < 1e-6 else None
+            op['fill_grad'] = (kind, (*at(x1 if mid is None else mid, y1), *at(x2 if mid is None else mid, y2)), stops)
+
+
+def raise_ops(c, pal, start):
+    """Lay the slab of a palette with a lip under what was drawn since op `start`, as _stand does under a bar."""
+    under = []
+    for op in c.ops[start:]:
+        if op['kind'] in ('path', 'strokes') and op['fill_alpha' if op['fill'] else 'stroke_alpha'] >= 1.0:
+            rgb = tuple(op['fill_rgb'] if op['fill'] else op['stroke_rgb'])
+            under.append({**op, 'ctm': (1.0, 0.0, 0.0, 1.0, pal.lip, -pal.lip), 'fill_grad': None,
+                          'fill_rgb' if op['fill'] else 'stroke_rgb': slab(pal, rgb)})
+    c.ops[start:start] = under
+
+
+def region_shades(pal, rgb):
+    """The shades that run up a Venn diagram's circles in the palette's manner of bars, from the lowest circle's foot to
+    the highest one's top, or the one shade of a flat palette."""
+    dark, mid, light = pal.shades(rgb)
+    return {'deep': (dark, mid, light), 'soft': (mid, light), 'sear': (dark, mid, light),
+            'fire': (dark, mid, light)}.get(pal.bar, (rgb, ))
+
+
+def region(c, pal, circles, loops, rgb):
+    """A region of a Venn diagram, whose loops of arcs layouts.regions gives and whose circles lie on the page."""
+    shades = region_shades(pal, rgb)
+    c.saveState()
+    _style(c, rgb)
+    if len(shades) > 1:
+        low, high = min(y - r for _, y, r in circles), max(y + r for _, y, r in circles)
+        c.setFillGradient('linear', (0.0, low, 0.0, high), [(k / (len(shades) - 1), v) for k, v in enumerate(shades)])
+    c.state['even_odd'] = True
+    c.drawPath(_arcs(c, circles, loops), fill = 1, stroke = 0)
+    c.restoreState()
+
+
+def seams(c, pal, circles, regions):
+    """The page's color along every arc between two regions of a Venn diagram, which keeps them apart as the palette's
+    marks and cells lie apart, but not around the whole, where a shadow follows."""
+    # An arc between two regions runs forward around the one within its circle and backward around the other
+    found = [[arc] for loops in regions.values() for loop in loops for arc in loop if arc[2] < arc[1]]
+    c.saveState()
+    _style(c, stroke = pal.color('paper'), lw = max(1.0, 1.6 * pal.heat_gap), cap = 0, join = 1)
+    if found:
+        c.drawPath(_arcs(c, circles, found, False), fill = 0, stroke = 1)
+    c.restoreState()
+
+
+def _arcs(c, circles, loops, closed = True):
+    """A path along loops of arcs (circle, start angle, end angle), each arc of up to a right angle as one curve, which
+    lies off by less than a thousandth of its radius."""
+    p = c.beginPath()
+    for loop in loops:
+        for k, (i, start, end) in enumerate(loop):
+            x, y, r = circles[i]
+            n = max(1, math.ceil(abs(end - start) / (math.pi / 2) - 1e-9))
+            step = (end - start) / n
+            bend = 4 / 3 * math.tan(step / 4) * r
+            for m in range(n):
+                t, u = start + m * step, start + (m + 1) * step
+                ax, ay, bx, by = (x + r * math.cos(t), y + r * math.sin(t), x + r * math.cos(u), y + r * math.sin(u))
+                if not k and not m:
+                    p.moveTo(ax, ay)
+                p.curveTo(ax - bend * math.sin(t), ay + bend * math.cos(t), bx + bend * math.sin(u),
+                          by - bend * math.cos(u), bx, by)
+        if closed:
+            p.close()
+    return p
 
 
 def crowd_op(c, pal, bands):
@@ -482,9 +620,9 @@ def polygon(c, xs, ys, rgb, alpha = 1.0, grad = None):
     c.restoreState()
 
 
-def rounded(c, x, y, w, h, r, rgb, alpha = 1.0, grad = None):
+def rounded(c, x, y, w, h, r, rgb, alpha = 1.0, grad = None, lw = None):
     """A rectangle with rounded corners; r is one radius, or one each for the lower left, lower right, upper right,
-    and upper left corner, and grad is as in `polygon`."""
+    and upper left corner, and grad is as in `polygon`. With `lw`, its outline alone, that wide."""
     bl, br, tr, tl = (min(v, w / 2, h / 2) for v in (r if isinstance(r, tuple) else (r, ) * 4))
     kbl, kbr, ktr, ktl = (v * (1 - KAPPA) for v in (bl, br, tr, tl))
     p = c.beginPath()
@@ -506,9 +644,11 @@ def rounded(c, x, y, w, h, r, rgb, alpha = 1.0, grad = None):
     if grad is not None:
         c.setFillColorRGB(0.0, 0.0, 0.0, alpha = alpha)
         c.setFillGradient('linear', grad[0], [(i / (len(grad[1]) - 1), col) for i, col in enumerate(grad[1])])
+    elif lw is not None:
+        _style(c, stroke = rgb, lw = lw, stroke_alpha = alpha)
     else:
         _style(c, rgb, alpha)
-    c.drawPath(p, fill = 1, stroke = 0)
+    c.drawPath(p, fill = lw is None, stroke = lw is not None)
     c.restoreState()
 
 
@@ -703,8 +843,37 @@ def arrow(c, pal, x0, y0, x1, y1, rgb, lw, alpha = 1.0, head = None, bend = 0.0)
         polyline(c, q[:, 0], q[:, 1], rgb, width, alpha, cap = 0)
     elif head < n:
         polyline(c, [x0, bx], [y0, by], rgb, width, alpha, cap = 0)
-    half = head * 0.42
-    polygon(c, [x1, bx - uy * half, bx + uy * half], [y1, by + ux * half, by - ux * half], rgb, alpha)
+    tip(c, x1, y1, ux, uy, head, rgb, alpha)
+
+
+def tip(c, x, y, ux, uy, size, rgb, alpha = 1.0):
+    """An arrow's filled head, `size` points long, that ends at (x, y) and points along (ux, uy)."""
+    half, bx, by = size * 0.42, x - ux * size, y - uy * size
+    polygon(c, [x, bx - uy * half, bx + uy * half], [y, by + ux * half, by - ux * half], rgb, alpha)
+
+
+def traced(steps, n = 16):
+    """Points along steps, as `route` takes them, n on each."""
+    out, at, t = [], np.array(steps[0], dtype = float), np.linspace(0.0, 1.0, n)[:, None]
+    for step in steps[1:]:
+        ends = np.reshape(step, (-1, 2)).astype(float)
+        p, q, r = ends if len(ends) == 3 else (at + (ends[0] - at) / 3, at + 2 * (ends[0] - at) / 3, ends[0])
+        out.append((1 - t) ** 3 * at + 3 * t * (1 - t) ** 2 * p + 3 * t * t * (1 - t) * q + t ** 3 * r)
+        at = ends[-1]
+    return np.concatenate(out)
+
+
+def route(c, steps, rgb, lw, alpha = 1.0):
+    """A line along steps, the first a point and each further one a point to run straight to or, as six numbers,
+    a curve's two control points and its end."""
+    p = c.beginPath()
+    p.moveTo(*steps[0])
+    for step in steps[1:]:
+        (p.curveTo if len(step) == 6 else p.lineTo)(*step)
+    c.saveState()
+    _style(c, stroke = rgb, lw = lw, stroke_alpha = alpha, cap = 0, join = 1)
+    c.drawPath(p, fill = 0, stroke = 1)
+    c.restoreState()
 
 
 def bar(c, pal, x, y, w, h, rgb, horizontal = False, alpha = 1.0, flip = False, reach = 0.7, corners = True):
@@ -806,6 +975,25 @@ def violin(c, pal, xs, ys, cx, half, rgb, alpha = 1.0, horizontal = False):
         c.restoreState()
     else:
         polygon(c, xs, ys, rgb, alpha)
+
+
+def density(c, pal, xs, ys, base, rgb, alpha = 1.0, horizontal = False):
+    """The area under a curve in the palette's manner of bars, its shades running from `base` to the curve's peak, or
+    from its own color on where others show through it, as dark shades over each other turn to mud. One that runs up the
+    page takes xs up it and ys, and the base, across."""
+    dark, mid, light = pal.shades(rgb)
+    px, py = np.r_[xs[0], xs, xs[-1]], np.r_[base, ys, base]
+    across = (base, xs[0], max(ys), xs[0]) if horizontal else (xs[0], base, xs[0], max(ys))
+    px, py = turn(horizontal, px, py)
+    shades = {'deep': (dark, mid, light)[alpha < 1.0:], 'soft': (light, mid),
+              'sear': (light, mid, dark)[:3 - (alpha < 1.0)], 'fire': (light, mid, dark)[:3 - (alpha < 1.0)]}
+    if pal.lip and alpha >= 1.0:
+        d = min(pal.lip, 0.3 * min(np.ptp(px), np.ptp(py)))
+        polygon(c, px + d, py - d, slab(pal, rgb))
+    if pal.bar in shades:
+        polygon(c, px, py, None, alpha, (across, shades[pal.bar]))
+    else:
+        polygon(c, px, py, light if pal.bar == 'needle' else rgb, alpha)
 
 
 def inner_box(c, pal, x, w, stats, rgb, alpha = 1.0, horizontal = False):

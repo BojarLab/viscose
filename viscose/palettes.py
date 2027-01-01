@@ -389,6 +389,13 @@ class Palette:
         return ramp(self.diverging_stops or [self.b[0], self.b[1], self.b[3], self.paper, self.a[3], self.a[1],
                                              self.a[0]], t)
 
+    def overlaps(self, taken):
+        """The colors of what two sets share and of what more of them do: the strongest shades of the palette that the
+        sets themselves, `taken`, leave free, as mixes of their colors would be new ones, and muddy."""
+        taken = [self.color(v) for v in taken]
+        free = [s for s in (self.a[0], self.b[0], 'ink', 'muted') if self.color(s) not in taken]
+        return [self.color(s) for s in free[:2]]
+
     def on(self, c):
         """Whichever of white or a dark text color reads better over a color, by its luminance: the palette's ink, or
         black where a dark page makes its ink light."""

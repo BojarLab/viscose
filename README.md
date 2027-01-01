@@ -161,6 +161,63 @@ ax.boxplot(df, x = 'abundance', y = 'motif', hue = 'tissue', swarm = True, names
 
 <p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/subgroups.png" alt="Horizontal box plots of five glycan motifs, healthy and tumor side by side, with every sample as a swarm of points, in Couture" width="80%"></p>
 
+Bars, points, and lines take the replicates themselves and work out the rest. `barplot` draws a bar at each mean with every value as a point over it and the 95% confidence interval around it, or the standard deviation, the standard error, or, with `estimator = 'median'`, the median with its quartiles. `paired = True` joins each sample's points, in box plots too, `number = True` writes each mean on top of everything its group draws, and brackets clear those numbers. `pointplot` does the same without bars, for scales that have no zero, and `lineplot` runs a line through the means at each x, with its band. Data comes as for `boxplot`, and `lineplot` also takes a table with a row per x and a column per replicate.
+
+```python
+ax.barplot(df, x = 'trait', y = 'share', hue = 'tissue', names = 'patient', paired = True, number = '{:.0f}')
+ax.bracket(('Core 2', 'Healthy'), ('Core 2', 'Tumor'), 8.9e-5)
+ax.lineplot(df, x = 'day', y = 'share', hue = 'glycan', errorbar = 'sem')
+```
+
+<p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/estimates.png" alt="Bars of four O-glycan traits in healthy tissue and tumors of twelve patients, each patient's two points joined and each mean written on top, beside three glycans over seven days of macrophage differentiation, each a line through three donors with its band, in Lumen" width="100%"></p>
+
+`vc.facet` splits a table into small multiples: one panel per level of a column, in one set of colors, on shared scales, under one legend. It takes any plot method by name, or a function of your own. Titles are all of one size, and with `glyphs = 'glycan'` each is the drawing of its glycan.
+
+```python
+vc.facet(df, 'lineplot', col = 'glycan', wrap = 4, x = 'day', y = 'amount', errorbar = 'sem', sharey = False, glyphs = 'glycan')
+```
+
+<p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/panels.png" alt="Eight milk oligosaccharides over six weeks of lactation, a panel each, titled by their SNFG drawings, with every mother as a point and the mean as a line with its band, in Aura" width="100%"></p>
+
+Every one of these takes a table by its columns or plain arrays, from pandas or a dict. `regplot` fits a line, or a polynomial with `degree`, and draws its exact 95% confidence band, `kdeplot` draws densities along one axis or in the plane, and `ecdfplot` shows every value without a bin or a bandwidth. `vc.jointplot` sets the distribution of each variable along its side. `ax.set_polar(360)` bends x around a circle for what repeats, such as angles, hours, or months, and points, lines, bars, histograms, and densities all follow.
+
+```python
+vc.jointplot(angles, x = 'φ (°)', y = 'ψ (°)', hue = 'linkage', kind = 'kde')
+ax.set_polar(360)
+ax.scatter(angles, x = 'ψ (°)', y = 'flexibility', hue = 'linkage')
+```
+
+<p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/torsions.png" alt="The torsion angles of two galactose linkages as densities with the distribution of each angle along its side, and those of three other linkages around a circle by how flexible the sugar is, in Ember" width="100%"></p>
+
+### Sets, networks, and proteins
+
+`ax.venn` draws two or three sets with areas in proportion to their members, and `vc.upset` any number of them, each combination a column with its bar. Hand over a dict of sets, or a table with a yes or no per set. `highlight = 'Human and Mouse'` puts one overlap in focus.
+
+```python
+ax.venn({'Human': human, 'Mouse': mouse, 'Cow': cow})
+vc.upset(sets, top = 14)
+```
+
+<p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/overlaps.png" alt="A Venn diagram of the glycans known from human, mouse, and cow, with areas in proportion, beside an UpSet plot of six species, in Poster" width="100%"></p>
+
+`vc.network` lays out a networkx graph, a list of edges, or a table of them. A directed one, such as a biosynthesis, runs layer by layer, with edges that go around the nodes and name their reactions. Others settle by how far apart their nodes are. Size and color map to data on nodes and edges alike, and glycans come as drawings, on a page that grows until each can be read.
+
+```python
+vc.network(net, glyphs = 'glycan', size = abundance, hue = origin, edge_labels = 'diffs')
+```
+
+<p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/pathway.png" alt="The biosynthesis of eleven milk oligosaccharides from lactose, each an SNFG drawing under a dot sized by its abundance, with each step named on its arrow, in Relief" width="70%"></p>
+
+`ax.protein` draws a sequence, or just its length, as a track with its domains, its sites, and what sits on them: glycans as drawings, or any label. `motifs` finds the sequons by a pattern, and `size` and `hue` map to data. Several proteins stand in rows, and with `sharex` a track lies under a plot of the same residues.
+
+```python
+ax.protein(sequence, [(8, 26, 'Helix A'), (55, 83, 'Helix B')], {24: glycan, 38: other}, glyphs = 'glycan', motifs = {'Sequon': 'N[^P][ST]'})
+```
+
+<p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/track.png" alt="Erythropoietin as a track with its four helices, its sequons marked, and the SNFG drawings of three N-glycans and an O-glycan standing on their residues, in Couture" width="100%"></p>
+
+`ax.inset(xlim)` enlarges a part of a plot in place. It redraws the same marks at those limits, whatever you add later, goes where the plot is emptiest, and a tint leads there from the part it shows. Without limits it is an axes of its own.
+
 Clustermaps come with both dendrograms and a color bar. Hand over a DataFrame and it brings its own labels. viscose clusters by itself, with scipy's seven linkage methods, its common metrics, or a function of your own, and orders the leaves so that neighbors are as alike as the tree allows. That order is the exact optimum, which scipy's `optimal_leaf_ordering` reached in 158 of 300 small trees checked by brute force, and it comes faster: 0.6 s against scipy's 2.8 s for 1,000 rows, and 3.2 s against 20 s for 2,000. `vc.linkage` gives the same trees in scipy's format.
 
 ```python
@@ -245,17 +302,19 @@ fig.save('proof.png', press = True)
 
 | | |
 |---|---|
-| **Plots** | `plot`, `step`, `scatter`, `bar`, `barh`, `stacked_bar`, `hist`, `fill_between`, `errorbar`, `boxplot`, `violinplot`, `stripplot`, `contour`, `stem`, `hlines`, `vlines`, `arrow`, `rectangle`, `heatmap`, `ridgeline`, `dendrogram`, `axhline`, `axvline`, `axline`, `axhspan`, `axvspan`, `image`, and `vc.clustermap` |
+| **Plots** | `plot`, `step`, `scatter`, `bar`, `barh`, `stacked_bar`, `hist`, `fill_between`, `errorbar`, `boxplot`, `violinplot`, `stripplot`, `barplot`, `pointplot`, `lineplot`, `regplot`, `kdeplot`, `ecdfplot`, `venn`, `network`, `protein`, `contour`, `stem`, `hlines`, `vlines`, `arrow`, `rectangle`, `heatmap`, `ridgeline`, `dendrogram`, `axhline`, `axvline`, `axline`, `axhspan`, `axvspan`, and `image` |
+| **Figures** | `vc.clustermap`, `vc.facet`, `vc.jointplot`, `vc.upset`, and `vc.network` make a figure in one call |
+| **Tables** | Every plot of values takes a DataFrame or a dict of columns, first or as `data`, with its columns by name: `x`, `y`, `hue`, `size`, `names`, and the rest; a file keeps only the columns its figure uses |
 | **Markers** | `o`, `s`, `D`, `^`, `v`, `>`, `<`, `X`, `P`, `*`, `h`, and `p`, all with the palette's effects |
-| **Annotation** | `text`, `annotate`, `bracket`, `legend`, and `colorbar`, with `_{sub}` and `^{super}` in any text; `legend()` names every line, group of points, stacked bar, histogram, and reference line where it is, and `annotate(spread = True)` does the same for any text, moving labels apart exactly as little as it takes, with a hairline to each one that moved; `annotate(y_fraction = True)` holds a label or a drawing in a band of the axes through every zoom, such as a fragment over its peak |
+| **Annotation** | `text`, `annotate`, `bracket`, `legend`, and `colorbar`, with `_{sub}` and `^{super}` in any text; `legend()` names every line, group of points, stacked bar, histogram, and reference line where it is, and `annotate(spread = True)` does the same for any text, moving labels apart exactly as little as it takes, with a hairline to each one that moved; `scatter(annotate = names)` names chosen points, each on the free spot nearest to it, such as a volcano's top hits; `number` writes values on bars, or texts of your own, and `vc.stars` turns p-values into stars, which `heatmap(annot = ...)` writes into its cells; `annotate(y_fraction = True)` holds a label or a drawing in a band of the axes through every zoom, such as a fragment over its peak |
 | **Pages** | `vc.Figure(183, 120, unit = 'mm')` is a journal page, `fig.add_axes((x, y, w, h), unit = 'mm')` places a panel from its top left, and `fig.letter(x, y, 'a', 'Heading')` and `fig.text` write panel letters and any other text on the page; `vc.subplot_mosaic('abc;ddd')` lets axes span cells of a grid, `vc.compose` makes finished figures or their files the lettered panels of one page, `fig.for_medium('nature-1')` lays a figure out for a journal's column, a slide, a poster, or a phone, and `fig.add_subplot(2, 1, 1)` lays out a grid cell on any figure, such as one held to a window, where titles, labels, legends, and notes wrap to fit, with `sharex = ax` for panels on one axis, lined up |
-| **Axes** | `set_xscale` takes `linear`, `log`, `sqrt`, or any pair of functions; `set_ylim(0, None)` fixes one end and leaves the other to the data and to any brackets; a category or a date stands for its place wherever a position goes, such as `ax.annotate('peak', ('Colon', 4))`; `fmt` on `set_xticks` and `set_yticks` writes the ticks, as `'{:.0%}'` or a function; `tick_params` sets each axis's tick length, pad, label size, and labels, puts x labels on top, or keeps labels exactly as set; `emphasis` sets chosen tick labels bold in a color; `set_spines` shows or hides each axis line |
-| **Layout** | Numbers and dates that crowd an axis take a coarser step and names turn, thin, or wrap, labels move to the side with room, legends wrap, long axis names shrink, and the page grows for anything that needs it; `vc.subplots(sharex = True, sharey = 'row')` shares limits, scales, and ticks across all panels, rows, or columns, as in matplotlib |
+| **Axes** | `set_xscale` takes `linear`, `log`, `sqrt`, or any pair of functions; `set_polar` bends x around a circle; `set_ylim(0, None)` fixes one end and leaves the other to the data and to any brackets; a category or a date stands for its place wherever a position goes, such as `ax.annotate('peak', ('Colon', 4))`; `fmt` on `set_xticks` and `set_yticks` writes the ticks, as `'{:.0%}'` or a function; `tick_params` sets each axis's tick length, pad, label size, and labels, puts x labels on top, or keeps labels exactly as set; `emphasis` sets chosen tick labels bold in a color; `set_spines` shows or hides each axis line |
+| **Layout** | Numbers and dates that crowd an axis take a coarser step and names turn, thin, or wrap, labels move to the side with room, legends wrap, long names shrink, and the page grows for anything that needs it; `vc.subplots(sharex = True, sharey = 'row')` shares limits, scales, and ticks across all panels, rows, or columns, as in matplotlib |
 | **Output** | `fig.save` writes PNG, PDF, SVG, EPS, TIFF, or PowerPoint from the same geometry, EPS with its text as text and TIFF in LZW for every journal's upload, with marks, gradients, and text as real vectors in PDF and SVG, native shapes and editable text in PowerPoint, and with `press` a CMYK PDF/X-4 for print or a soft proof; `interactive = True` gives an SVG hover text and highlighting linked across panels; `vc.deck` makes a talk whose slides Morph into each other; `scatter(rasterized = True)` makes tens of thousands of points one image there, as 100,000 points take 1.7 MB of SVG in place of 17.6 MB, with axes and text still vector; `fig.to_rgba` gives the pixels and `fig.display_list` the drawing operations, for showing a figure in a window; `viscose.qt`, with `pip install "viscose[qt]"`, is that window: PySide6 widgets that paint a figure about ten times as fast as the rasterizer, with pan, zoom, and mouse targets, a right-click Save and Edit in every format, a figure editor that any app can open on its plots, and a figure builder that makes an app's plots the panels of one figure |
 | **Positions** | `fig.layout` settles the page, and `ax.page` and `ax.data` turn data positions into page points and back, and `ax.boxes()` gives the page boxes of everything drawn, for placing things yourself clear of it or answering a mouse, and `ax.hidden(artist)` which points a density field holds |
 | **Display** | `fig.show()` works inline in Jupyter and slate, and in the system's image viewer from a terminal, with CI and coding agents kept silent |
 | **SVG hooks** | `gid` on `arrow` and `scatter` names elements for hover text and scripting |
-| **Names** | `names` on `scatter`, `boxplot`, `stripplot`, and `violinplot` labels each point, on `stem` and `vlines` each peak (None for one without a name), and on `heatmap` each row and column, which draws nothing but lets slate show what is under the mouse, `highlight` find them, and an interactive SVG light up the same sample in every panel; `name` on `annotate` and `plot` ties a label or its leader line to the mark it belongs to, so that they light up together |
+| **Names** | `names` on `scatter`, `boxplot`, `stripplot`, `violinplot`, `barplot`, `pointplot`, and `lineplot` labels each point, on `stem` and `vlines` each peak (None for one without a name), and on `heatmap` each row and column, which draws nothing but lets slate show what is under the mouse, `highlight` find them, and an interactive SVG light up the same sample in every panel; `name` on `annotate` and `plot` ties a label or its leader line to the mark it belongs to, so that they light up together |
 | **Palettes** | `fig.in_palette('aura')` gives the same figure in another palette, exactly as if it had been drawn in that one, shades taken from `fig.pal` included |
 | **Source** | Every file `fig.save` writes carries the figure's own calls and data, a few kB of JSON, and `vc.open('fig3.pdf')` brings the figure back from that file alone: `vc.open('fig3.pdf', 'couture')` in another palette, `vc.open('fig3.pdf', 'aura-dark')` dark, `vc.open('fig3.pdf', size = (89, 70), unit = 'mm')` at a journal's column width, exactly as if drawn that way, and the numbers are there for anyone to read, as the PDF's attachment `figure-source.json`, and `fig.to_code()` turns it into a script; `source = False` leaves it out |
 | **State** | None hidden: a figure is an object, with no current figure and nothing to close |

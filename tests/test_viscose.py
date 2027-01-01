@@ -1,10 +1,12 @@
 import dataclasses
+import itertools
 import math
 import os
 import re
 import subprocess
 import struct
 import sys
+import time
 import warnings
 from io import BytesIO
 from pathlib import Path
@@ -16,7 +18,7 @@ from viscose import marks
 from viscose.axes import TICK_MIN, fmt, nice_ticks, tick_labels
 from viscose.figure import SHADOW_DPI
 from viscose.palettes import _oklch, get_palette, ramp
-from viscose.text import runs, width
+from viscose.text import CAP_HEIGHT, runs, width
 from glycorender import pdfwrite, raster
 from glycorender.pdfwrite import pdfmetrics
 
@@ -3998,7 +4000,7 @@ def test_brackets_share_their_lift_with_axes_sharing_y_and_stay_put_on_saving_ag
     b.violinplot([rng.normal(0, 1, 20), rng.normal(3, 1, 20)])
     b.bracket(0, 1, '*')
     first = fig.to_png(72.0)
-    assert a.ylim == b.ylim and a._lift == b._lift > 1.0
+    assert a.ylim == b.ylim and a._lift['y'] == b._lift['y'] > 1.0
     a.get_ylim()
     assert a.ylim == b.ylim and fig.to_png(72.0) == first
 
@@ -4195,7 +4197,8 @@ def test_horizontal_groups_run_across_with_the_first_on_top():
     assert np.all(boxes[:, 2] - boxes[:, 0] > boxes[:, 3] - boxes[:, 1]) and boxes[0, 3] == boxes[:, 3].max()
     assert ax.get_xlim()[0] < min(tidy['value']) and ax.get_xlim()[1] > max(tidy['value'])
     for orient in ('h', 'v'):
-        drawn = vc.subplots(figsize = (6, 4), palette = 'lumen')[1].boxplot(tidy, x = 'cls', y = 'value',
+        # With numbers on both axes, orient alone says which are the values
+        drawn = vc.subplots(figsize = (6, 4), palette = 'lumen')[1].boxplot(tidy, x = 'value', y = 'value',
                                                                              orient = orient)
         assert drawn.artists[0]['horizontal'] == (orient == 'h')
 
@@ -7101,3 +7104,2176 @@ def test_a_page_of_many_colors_prints_its_paper_exactly():
     sheet = np.asarray(Image.open(BytesIO(fig.to_tiff(100, press = True))))
     ink = press(True).separate([fig.pal.color('paper')])[0]
     assert (sheet[0, 0] == (ink * 255 + 0.5).astype(int)).all()
+
+
+def replicates(n = 6):
+    """Three groups of values, whose samples run in the same order."""
+    rng = np.random.default_rng(1)
+    return {k: rng.normal(m, 1, n) for k, m in (('a', 3), ('b', 5), ('c', 4))}
+
+
+def drawn(ax, kind):
+    return [a for a in ax.artists if a['kind'] == kind]
+
+
+def two_tissues():
+    """Eight samples of three motifs in two tissues, in long form."""
+    rng = np.random.default_rng(3)
+    motif, tissue, sample = (v.ravel() for v in np.meshgrid(['x', 'y', 'z'], ['Control', 'Tumor'], np.arange(8)))
+    return pytest.importorskip('pandas').DataFrame({'motif': motif, 'tissue': tissue, 'v': rng.normal(4, 1, 48),
+                                                    'sample': [f'S{k}' for k in sample]})
+
+
+def test_intervals_of_means_and_medians_match_scipy():
+    stats = pytest.importorskip('scipy.stats')
+    rng = np.random.default_rng(0)
+    for n in (2, 3, 4, 7, 30, 101, 1500):
+        v = rng.lognormal(size = n)
+        for level in (80, 95, 99.9):
+            ax = vc.subplots()[1].barplot({'a': v}, errorbar = ('ci', level))
+            a, sem = drawn(ax, 'interval')[0], stats.sem(v)
+            ends = stats.t.interval(level / 100, n - 1, v.mean(), sem)
+            assert np.allclose((a['lo'][0], a['hi'][0]), ends, rtol = 1e-6)
+            ax = vc.subplots()[1].pointplot({'a': v}, estimator = 'median', errorbar = ('ci', level))
+            a = drawn(ax, 'interval')[0]
+            ends = stats.quantile_test(v, p = 0.5).confidence_interval(level / 100)
+            assert np.allclose((a['lo'][0], a['hi'][0]), (ends.low, ends.high), equal_nan = True)
+    for kind, reach in (('sd', np.std(v, ddof = 1)), ('sem', stats.sem(v)), ('se', stats.sem(v))):
+        a = drawn(vc.subplots()[1].barplot({'a': v}, errorbar = kind), 'interval')[0]
+        assert np.allclose((a['est'][0], a['lo'][0], a['hi'][0]), (v.mean(), v.mean() - reach, v.mean() + reach))
+    a = drawn(vc.subplots()[1].barplot({'a': v}, estimator = 'median', errorbar = 'iqr'), 'interval')[0]
+    assert np.allclose((a['est'][0], a['lo'][0], a['hi'][0]), np.percentile(v, (50, 25, 75)))
+
+
+def test_too_few_values_for_an_interval_go_without_one():
+    odd = {'none': [], 'one': [3.0], 'gaps': [np.nan, 4.0, 5.0, None], 'same': [2.0] * 5}
+    fig, ax = vc.subplots()
+    ax.barplot(odd, number = True)
+    a = drawn(ax, 'interval')[0]
+    assert np.isnan(a['est'][0]) and np.isnan(a['lo'][:2]).all() and a['n'] == [0, 1, 2, 5]
+    assert a['est'][1:].tolist() == [3.0, 4.5, 2.0] and a['lo'][3] == a['hi'][3] == 2.0
+    assert not re.search(r'[" ,(]nan', fig.to_svg()) and len(ax._number_spots(drawn(ax, 'numbers')[0])) == 3
+    for empty in ({}, {'a': [], 'b': []}):
+        for plot in ('barplot', 'pointplot'):
+            fig, ax = vc.subplots()
+            getattr(ax, plot)(empty, number = True)
+            assert '<svg' in fig.to_svg(interactive = True)
+    fig, ax = vc.subplots()
+    ax.lineplot(x = [], y = [])
+    assert '<svg' in fig.to_svg()
+
+
+@pytest.mark.parametrize('name', NAMES)
+def test_estimates_draw_in_every_format_and_come_back_from_a_file(name, tmp_path):
+    long, days = two_tissues(), np.repeat(np.arange(5.0), 4)
+    def draw(palette):
+        fig, ((a, b), (c, d)) = vc.subplots(2, 2, figsize = (9, 7), palette = palette)
+        a.barplot(long, x = 'motif', y = 'v', hue = 'tissue', names = 'sample', paired = True, number = True)
+        a.bracket(('x', 'Control'), ('x', 'Tumor'), 0.02)
+        b.pointplot(replicates(), estimator = 'median', errorbar = 'iqr', number = '{:.1f}', orient = 'h')
+        c.lineplot({'k': np.outer(np.arange(1, 6), [1, 1.2, 0.7]), 'w': np.ones((5, 2))}, x = np.arange(5) * 2.0,
+                   paired = True)
+        d.lineplot(x = days, y = days + np.tile([0.0, 1, 2, 4], 5), band = False, marker = True, errorbar = 'sem')
+        return fig
+    fig = draw(name)
+    svg = fig.to_svg()
+    assert svg == fig.to_svg() and fig.save(tmp_path / 'a.png', dpi = 50).stat().st_size > 1000
+    fig.save(tmp_path / 'a.pptx'), fig.save(tmp_path / 'a.eps')
+    assert vc.open(fig.save(tmp_path / 'a.pdf')).to_svg() == svg
+    space = {}
+    exec(fig.to_code(), space)
+    assert space['fig'].to_svg() == svg
+    other = NAMES[(NAMES.index(name) + 1) % len(NAMES)]
+    assert fig.in_palette(other).to_svg() == draw(other).to_svg()
+    assert np.isfinite(np.concatenate([ax.boxes() for ax in fig.axes])).all()
+
+
+def test_bars_under_points_take_the_paler_shade_as_boxes_do():
+    fig, ax = vc.subplots()
+    ax.barplot(replicates())
+    ax.boxplot(replicates())
+    bars, (dots, box) = drawn(ax, 'bars')[0], drawn(ax, 'box')
+    assert [bars['rgb'], dots['rgb']] == [list(v) for v in zip(*(ax._paired(rgb) for rgb in box['rgb']))]
+    plain = vc.subplots()[1].barplot(replicates(), points = False)
+    assert drawn(plain, 'bars')[0]['rgb'] == box['rgb'] and not drawn(plain, 'box')
+
+
+def test_paired_joins_samples_by_name_index_or_place():
+    pd = pytest.importorskip('pandas')
+    pairs = lambda ax: {(i, j): list(zip(p.tolist(), q.tolist())) for i, j, p, q in drawn(ax, 'box')[0]['pairs']}
+    for plot in ('boxplot', 'stripplot', 'barplot', 'pointplot'):
+        by_place = getattr(vc.subplots()[1], plot)({'a': [1, 2, 3], 'b': [4, np.nan, 6]}, paired = True)
+        assert pairs(by_place) == {(0, 1): [(0, 0), (2, 1)]}
+        by_index = getattr(vc.subplots()[1], plot)({'a': pd.Series([1, 2], ['p', 'q']),
+                                                    'b': pd.Series([5, 6, 7], ['q', 'r', 'p'])}, paired = True)
+        assert sorted(pairs(by_index)[0, 1]) == [(0, 2), (1, 0)]
+    long = two_tissues()
+    within = vc.subplots()[1].barplot(long, x = 'motif', y = 'v', hue = 'tissue', names = 'sample', paired = True)
+    assert sorted(pairs(within)) == [(0, 1), (2, 3), (4, 5)]
+    apart = long.assign(sample = long['tissue'] + long['sample'])
+    across = vc.subplots()[1].barplot(apart, x = 'motif', y = 'v', hue = 'tissue', names = 'sample', paired = True)
+    assert sorted(pairs(across)) == [(0, 2), (1, 3), (2, 4), (3, 5)]
+
+
+def test_numbers_stand_on_all_their_group_draws_and_brackets_clear_them():
+    long = two_tissues()
+    for plot in ('barplot', 'pointplot'):
+        fig, ax = vc.subplots(figsize = (7, 4))
+        getattr(ax, plot)(long, x = 'motif', y = 'v', hue = 'tissue', number = True)
+        for m in 'xyz':
+            ax.bracket((m, 'Control'), (m, 'Tumor'), 0.01)
+        fig.layout()
+        values, ends = drawn(ax, 'box')[0]['values'], drawn(ax, 'interval')[0]['hi']
+        spots, plan = ax._number_spots(drawn(ax, 'numbers')[0]), ax._bracket_plan(1.0, ax._bracket_floors(), True)
+        assert len(spots) == 6
+        for i, _, _, y, size, _ in spots:
+            line, top = plan[id(drawn(ax, 'bracket')[i // 2])][2:]
+            assert float(ax._ty(max(values[i].max(), ends[i]))) < y < y + CAP_HEIGHT * size < line
+            assert top <= ax.rect[1] + ax.rect[3]
+
+
+def test_numbers_beside_bars_across_the_page_stay_within_the_plot():
+    fig, ax = vc.subplots(figsize = (4, 3))
+    ax.barplot(replicates(), orient = 'h', number = '{:.4f} units')
+    fig.layout()
+    a, right = drawn(ax, 'numbers')[0], ax.rect[0] + ax.rect[2]
+    ends = [x + width(s, size, fig.pal.text_bold) for _, s, x, _, size, _ in ax._number_spots(a)]
+    assert max(ends) <= right and ax._lift['x'] > 1.0 and ax._lift['y'] == 1.0
+
+
+def test_numbers_take_three_digits_a_format_or_a_function():
+    said = lambda v, **kw: [s.replace('\u2212', '-') for s in
+                            drawn(vc.subplots()[1].barplot(v, errorbar = None, **kw), 'numbers')[0]['s']]
+    assert said({'a': [12.34], 'b': [3.0]}, number = True) == ['12.3', '3.0']
+    assert said({'a': [0.1234]}, number = True) == ['0.123'] and said({'a': [1234.5]}, number = True) == ['1234']
+    assert said({'a': [0.5]}, number = '{:.0%}') == ['50%']
+    assert said({'a': [0.5]}, number = lambda v: f'{v:.1f} nM') == ['0.5 nM']
+    assert not drawn(vc.subplots()[1].barplot({'a': [1.0]}), 'numbers')
+
+
+def test_a_line_runs_through_the_estimates_of_its_x():
+    y = np.random.default_rng(5).normal(3, 1, (6, 4))
+    fig, ax = vc.subplots()
+    ax.lineplot(y = y, x = np.arange(6) * 2.0)
+    line, band, dots = drawn(ax, 'line')[0], drawn(ax, 'band')[0], drawn(ax, 'points')[0]
+    assert np.allclose(line['y'], y.mean(1)) and line['x'].tolist() == [0, 2, 4, 6, 8, 10] and len(dots['x']) == 24
+    long = vc.subplots()[1]
+    long.lineplot(x = np.repeat(np.arange(6) * 2.0, 4)[::-1], y = y.ravel()[::-1])
+    assert np.allclose(drawn(long, 'line')[0]['y'], line['y']) and np.allclose(drawn(long, 'band')[0]['y1'], band['y1'])
+    ax = vc.subplots()[1]
+    ax.lineplot(x = ['lo', 'lo', 'hi', 'hi'], y = [1, 2, 5, 6], order = ['lo', 'hi'], band = False)
+    assert drawn(ax, 'line')[0]['y'].tolist() == [1.5, 5.5] and drawn(ax, 'interval') and not drawn(ax, 'band')
+    fig, ax = vc.subplots()
+    ax.lineplot({'k': y, 'w': y + 2}, paired = True)
+    assert [item[0] for item in ax.legend_items] == ['k', 'w'] and len(drawn(ax, 'line')) == 2 * (4 + 1)
+
+
+def test_log_axes_take_intervals_that_reach_below_zero():
+    fig, axes = vc.subplots(1, 3)
+    low = {'a': [0.1, 0.2, 3], 'b': [1, 2, 3], 'c': [-1, 0, 5]}
+    axes[0].barplot(low, number = True).set_yscale('log')
+    axes[1].pointplot(low, orient = 'h', number = True).set_xscale('log')
+    axes[2].lineplot(y = np.exp(np.random.default_rng(0).normal(0, 2, (6, 4)))).set_yscale('log')
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        assert not re.search(r'[" ,(]nan', fig.to_svg())
+        assert np.isfinite(np.concatenate([ax.boxes() for ax in axes])).all()
+
+
+def test_estimates_say_what_they_show_in_alt_text_hover_and_source(tmp_path):
+    long = two_tissues()
+    fig, ax = vc.subplots()
+    ax.barplot(long, x = 'motif', y = 'v', hue = 'tissue', names = 'sample', paired = True, number = True)
+    fig.layout()
+    said = ax._describe()
+    assert 'bar chart of the means of 6 groups, with 95% confidence intervals, every value as a point' in said
+    assert "each sample's values joined" in said and 'box plot' not in said
+    svg = fig.to_svg(interactive = True)
+    mean = long[(long['motif'] == 'x') & (long['tissue'] == 'Control')]['v'].mean()
+    assert f'mean {mean:.4g}' in svg and '95% CI' in svg and '"n 8"' in svg
+    kept = vc.subplots()[0]
+    kept.axes[0].barplot(long.assign(spare = 1), x = 'motif', y = 'v')
+    assert 'spare' not in vc.open(kept.save(tmp_path / 'a.svg')).to_code()
+    fig, ax = vc.subplots()
+    ax.stripplot(replicates())
+    fig.layout()
+    assert ax._describe().startswith('The values of 3 groups as points')
+
+
+def test_highlights_reach_the_groups_levels_and_samples_of_estimates():
+    long = two_tissues()
+    plain, lit = vc.subplots(), vc.subplots()
+    for (fig, ax), keep in ((plain, None), (lit, 'S3')):
+        ax.barplot(long, x = 'motif', y = 'v', hue = 'tissue', names = 'sample', paired = True, highlight = keep)
+    assert plain[0].to_svg() != lit[0].to_svg()
+    later = vc.subplots()
+    later[1].barplot(long, x = 'motif', y = 'v', hue = 'tissue', names = 'sample', paired = True)
+    later[1].highlight('S3')
+    assert later[0].to_png(60) == lit[0].to_png(60)
+
+
+def test_wrong_estimates_raise_at_the_call():
+    pd, ax = pytest.importorskip('pandas'), vc.subplots()[1]
+    long = pd.DataFrame({'c': ['x', 'x', 'y'], 'v': [1.0, 2, 3], 's': ['p', 'p', 'q']})
+    for said, call in (("errorbar of a mean is 'sd'", lambda: ax.barplot({'a': [1, 2]}, errorbar = 'iqr')),
+                       ('between 0 and 100', lambda: ax.barplot({'a': [1, 2]}, errorbar = ('ci', 100))),
+                       ("'mean' or 'median'", lambda: ax.pointplot({'a': [1, 2]}, estimator = 'mode')),
+                       ('hold 2 and 3', lambda: ax.barplot({'a': [1, 2], 'b': [1, 2, 3]}, paired = True)),
+                       ('which names tells', lambda: ax.barplot(long, x = 'c', y = 'v', paired = True)),
+                       ('p has several', lambda: ax.barplot(long, x = 'c', y = 'v', names = 's', paired = True)),
+                       ('no sample in two', lambda: ax.boxplot(long[1:], x = 'c', y = 'v', names = 's', paired = True)),
+                       ('points = False', lambda: ax.barplot({'a': [1]}, paired = True, points = False)),
+                       ('format string', lambda: ax.barplot({'a': [1]}, number = '%.2f')),
+                       ('a row per x', lambda: ax.lineplot(x = [1, 2], y = np.ones((3, 2)))),
+                       ('takes x and y', lambda: ax.lineplot(x = [1, 2])),
+                       ("no column 'w'", lambda: ax.lineplot(long, x = 'c', y = 'w'))):
+        with pytest.raises(ValueError, match = re.escape(said)):
+            call()
+    with pytest.raises(TypeError, match = 'viscose calls it errorbar'):
+        ax.barplot({'a': [1, 2]}, ci = 95)
+    assert not ax.artists
+
+
+def in_long_form(n = 60):
+    """Values of two groups in three tissues, with gaps in none of them, as a table with one row per value."""
+    rng = np.random.default_rng(5)
+    return pytest.importorskip('pandas').DataFrame({
+        'tissue': np.tile(['Liver', 'Colon', 'Brain'], n // 3), 'state': np.repeat(['Healthy', 'Tumor'], n // 2),
+        'x': rng.normal(size = n), 'y': rng.normal(size = n), 'mass': rng.gamma(3, 2, n), 'left out': range(n)})
+
+
+def test_plot_methods_take_columns_of_a_table():
+    pd, t = pytest.importorskip('pandas'), in_long_form()
+    by = t.state == 'Tumor'
+    def same(draw, spelled, **kwargs):
+        figs = []
+        for f in (draw, spelled):
+            fig, ax = vc.subplots()
+            f(ax)
+            figs.append([{k: v for k, v in a.items() if k != 'call'} for a in ax.artists])
+        assert repr(figs[0]) == repr(figs[1])
+    same(lambda ax: ax.scatter(t, x = 'x', y = 'y', s = 'mass'), lambda ax: ax.scatter(t.x, t.y, s = t.mass))
+    same(lambda ax: ax.plot(t, x = 'x', y = 'y'), lambda ax: ax.plot(t.x, t.y))
+    same(lambda ax: ax.plot('x', 'y', data = t), lambda ax: ax.plot(t.x, t.y))
+    same(lambda ax: ax.step(t, x = 'left out', y = 'y'), lambda ax: ax.step(t['left out'], t.y))
+    same(lambda ax: ax.hist(t, x = 'mass'), lambda ax: ax.hist(t.mass))
+    same(lambda ax: ax.stem(t, x = 'left out', y = 'mass'), lambda ax: ax.stem(t['left out'], t.mass))
+    same(lambda ax: ax.errorbar(t, x = 'x', y = 'y', yerr = 'mass'), lambda ax: ax.errorbar(t.x, t.y, t.mass))
+    same(lambda ax: ax.fill_between(t, x = 'left out', y1 = 'x', y2 = 'y'),
+         lambda ax: ax.fill_between(t['left out'], t.x, t.y))
+    # A dict of columns is a table too, and a line per hue draws in the order of their first values
+    same(lambda ax: ax.scatter({'x': [1, 2], 'y': [3, 4]}, x = 'x', y = 'y'), lambda ax: ax.scatter([1, 2], [3, 4]))
+    ax = vc.subplots()[1].plot(t, x = 'left out', y = 'y', hue = 'state')
+    assert np.array_equal(drawn(ax, 'line')[1]['y'], t.y[by])
+    assert [e[0] for e in ax.legend_items] == ['Healthy', 'Tumor']
+    wide = pd.DataFrame({'day': [0, 1, 2], 'N': [3, 4, 5.0], 'O': [1, 1, 2.0], 'word': list('abc')})
+    ax = vc.subplots()[1].plot(wide, x = 'day')
+    assert [e[0] for e in ax.legend_items] == ['N', 'O'] and drawn(ax, 'line')[0]['x'].tolist() == [0, 1, 2]
+    with pytest.raises(ValueError, match = "no column 'mas'"):
+        vc.subplots()[1].scatter(t, x = 'x', y = 'mas')
+
+
+def test_bars_take_summaries_by_category_and_hue():
+    pd, t = pytest.importorskip('pandas'), in_long_form()
+    s = t.groupby(['tissue', 'state'], as_index = False).mass.agg(['mean', 'sem', 'size'])
+    ax = vc.subplots()[1].bar(s, x = 'tissue', y = 'mean', hue = 'state', yerr = 'sem', number = True,
+                              order = ['Liver', 'Colon', 'Brain'])
+    bars, whiskers = drawn(ax, 'bars')[0], drawn(ax, 'interval')[0]
+    want = s.set_index(['tissue', 'state'])
+    assert bars['groups'] == [(k, h) for k in ('Liver', 'Colon', 'Brain') for h in ('Healthy', 'Tumor')]
+    assert np.allclose(bars['h'], [want['mean'][k] for k in bars['groups']])
+    assert np.allclose(whiskers['hi'] - bars['h'], [want['sem'][k] for k in bars['groups']])
+    assert (np.diff(bars['x']) > bars['w'][0]).all() and len(set(bars['rgb'])) == 2
+    ax = vc.subplots()[1].barh(s, y = 'tissue', x = 'size', hue = 'state', stacked = True)
+    assert np.allclose(drawn(ax, 'bars')[1]['b'], drawn(ax, 'bars')[0]['h']) and ax._yinv
+    # A category whose level has no row leaves its place empty
+    ax = vc.subplots()[1].bar(s.iloc[1:], x = 'tissue', y = 'mean', hue = 'state', order = ['Brain', 'Colon'])
+    assert np.isnan(drawn(ax, 'bars')[0]['h']).sum() == 1
+    for given in ({'a': 3, 'b': 5}, pd.Series({'a': 3, 'b': 5})):
+        ax = vc.subplots()[1].bar(given, number = True)
+        assert drawn(ax, 'bars')[0]['h'].tolist() == [3, 5] and drawn(ax, 'numbers')[0]['s'] == ['3', '5']
+    for wrong, said in ((lambda ax: ax.bar(t, x = 'tissue', y = 'mass', hue = 'state'), 'barplot draws the mean'),
+                        (lambda ax: ax.bar(s, x = 'tissue', y = 'mean', hue = 'state', stacked = True, yerr = 'sem'),
+                         'side by side'),
+                        (lambda ax: ax.bar([1, 2], [3, 4], yerr = [1, 2, 3]), 'one error for all'),
+                        (lambda ax: ax.bar(), 'a position and a height'),
+                        (lambda ax: ax.barh([1, 2], [3, 4, 5]), '2 bars and 3 widths')):
+        fig, ax = vc.subplots()
+        with pytest.raises(ValueError, match = said):
+            wrong(ax)
+        assert not ax.artists and not fig._calls
+
+
+def test_numbers_in_stacks_stand_in_segments_that_hold_them():
+    fig, ax = vc.subplots(figsize = (4, 3))
+    ax.stacked_bar(['a', 'b'], [[50, 40], [60, 0.5]], number = True)
+    fig.layout()
+    spots = [ax._number_spots(a) for a in drawn(ax, 'numbers')]
+    assert [len(v) for v in spots] == [2, 1]
+    for a, b in zip(drawn(ax, 'numbers'), drawn(ax, 'bars')):
+        for i, _, _, y, size, _ in ax._number_spots(a):
+            low, high = ax._ty(b['b'][i]), ax._ty(b['b'][i] + b['h'][i])
+            assert low < y - 0.4 * size and y + 0.4 * size < high
+
+
+def test_levels_of_a_histogram_add_up_to_that_of_all_values():
+    t = in_long_form()
+    whole = drawn(vc.subplots()[1].hist(t.mass, bins = 8), 'bars')[0]
+    ax = vc.subplots()[1].hist(t, x = 'mass', hue = 'state', bins = 8)
+    parts = drawn(ax, 'bars')
+    assert np.allclose(sum(a['h'] for a in parts), whole['h']) and np.allclose(parts[1]['b'], parts[0]['h'])
+    ax = vc.subplots()[1].hist(t, x = 'mass', hue = 'state', bins = 8, density = True)
+    assert np.isclose(sum((a['h'] * a['w'] / 0.94).sum() for a in drawn(ax, 'bars')), 1.0)
+
+
+def test_one_legend_stands_for_the_page():
+    fig, axes = vc.subplots(1, 3, figsize = (10, 3))
+    for ax, names in zip(axes, (('a', 'b'), ('b', 'c'), ())):
+        for k in names:
+            ax.plot([1, 2], [2, 3], label = k, color = {'a': 'a0', 'b': 'b1', 'c': 'a2'}[k])
+        ax.legend()
+    fig.legend()
+    def names_at(fig):
+        return {op['text']: (op['ctm'][4] + op['x'], op['ctm'][5] + op['y']) for op in fig._canvas().ops
+                if op['kind'] == 'text' and op['text'] in 'abc'}
+    texts = [op['text'] for op in fig._canvas().ops if op['kind'] == 'text']
+    assert all(texts.count(k) == 1 for k in 'abc') and all(ax._merged for ax in axes[:2])
+    left, _, width, _ = axes[2].rect
+    assert min(x for x, _ in names_at(fig).values()) > left + width
+    # Below all plots in another palette, in one row
+    below = fig.in_palette('poster')
+    below.legend('below')
+    spots = names_at(below)
+    assert len(spots) == 3 and len({round(y, 6) for _, y in spots.values()}) == 1 and spots['a'][0] < spots['c'][0]
+    # A legend of its own again
+    axes[2].legend('direct')
+    fig.layout()
+    assert not axes[2]._items() and not any(ax._merged for ax in fig.axes)
+    with pytest.raises(ValueError, match = "'right' or 'below'"):
+        fig.legend('direct')
+    with pytest.raises(ValueError, match = 'axes'):
+        vc.Figure().legend()
+
+
+@pytest.mark.parametrize('name', NAMES)
+def test_small_multiples_share_axes_colors_and_a_legend(name, tmp_path):
+    t = in_long_form(120)
+    # A level that one panel lacks keeps its color in the others
+    t = t[~((t.tissue == 'Liver') & (t.state == 'Healthy'))]
+    fig, axes = vc.facet(t, 'scatter', col = 'tissue', x = 'x', y = 'y', hue = 'state', size = 'mass', palette = name,
+                         col_order = ['Liver', 'Colon', 'Brain'])
+    assert axes.shape == (3, ) and len({(ax.get_xlim(), ax.get_ylim()) for ax in axes}) == 1
+    shade = {tuple(ax.pal.color(e[1])) if e[0] == 'Tumor' else None for ax in axes for e in ax.legend_items
+             if e[1] is not None} - {None}
+    assert len(shade) == 1 and [ax.title_text for ax in axes] == ['Liver', 'Colon', 'Brain']
+    grid, axes = vc.facet(t, 'boxplot', col = 'tissue', row = 'state', x = 'tissue', y = 'y', palette = name)
+    assert axes.shape == (2, 3) and axes[0, 0].title_text == 'Healthy, Colon'
+    assert len(drawn(axes[1, 1], 'box')[0]['groups']) == 3
+    wrapped, axes = vc.facet(t, lambda ax, part, **kw: ax.hist(part, **kw), col = 'tissue', wrap = 2, x = 'mass',
+                             sharex = 'col', sharey = False, legend = 'below', hue = 'state', palette = name)
+    assert [ax._cell for ax in axes] == [(0, 0), (0, 1), (1, 0)] and axes[0].get_ylim() != axes[1].get_ylim()
+    for k, f in enumerate((fig, grid, wrapped)):
+        for ext in ('png', 'pdf', 'svg', 'pptx'):
+            f.save(tmp_path / f'f{k}.{ext}')
+        assert vc.open(tmp_path / f'f{k}.svg').to_svg() == f.to_svg()
+        spelled = {}
+        exec(f.to_code(), spelled)
+        assert spelled['fig'].to_svg() == f.to_svg()
+
+
+def test_panel_titles_take_one_size_and_stay_off_their_neighbors(tmp_path):
+    """Titles once shrank each on its own, and one too long for its column ran into the next."""
+    names = ['Short', 'A title that is a good deal longer than its column is wide', 'Unbreakable' * 5, 'Last']
+    fig, axes = vc.subplots(1, 4, figsize = (10, 3), palette = 'lumen', sharey = True)
+    for ax, name in zip(axes, names):
+        ax.plot([0, 1], [0, 1])
+        ax.set_title(name)
+    fig.layout()
+    with vc.text.family(fig.pal.font, *fig._type_range()):
+        assert len({ax._title_size() for ax in axes}) == 1
+        for ax, beside in zip(axes, axes[1:]):
+            assert ax.rect[0] + ax._title_extent()[0] <= beside.rect[0]
+    assert axes[1].title_text.count('\n') and axes[1]._title_raw == names[1]
+    first = fig.to_svg()
+    assert fig.to_svg() == first
+    fig.save(tmp_path / 'titles.svg')
+    assert vc.open(tmp_path / 'titles.svg').to_svg() == first
+    # A size of its own stays
+    axes[0].set_title('Short', size = 13)
+    fig.layout()
+    assert axes[0]._title_size() == 13
+
+
+@pytest.mark.parametrize('name', [*vc.palettes, 'aura-dark'])
+def test_drawings_title_the_panels_of_a_facet(name, tmp_path):
+    vc.register_glyphs('beads', _beads)
+    kinds = ['a', 'b', 'c', 'd', 'e']
+    table = {'x': np.tile(np.arange(4.0), 5), 'y': np.arange(20.0), 'kind': np.repeat(kinds, 4)}
+    fig, axes = vc.facet(table, 'scatter', col = 'kind', x = 'x', y = 'y', glyphs = 'beads', palette = name)
+    svg = fig.to_svg()
+    with vc.text.family(fig.pal.font, *fig._type_range()):
+        assert all(ax._title_glyph() is not None for ax in axes)
+        # Root symbols of one row stand on one level, clear of the plots below
+        assert len({(ax._cell[0], round(ax.rect[1] + ax.rect[3] + ax._title_drop(), 6)) for ax in axes}) == 2
+        for ax in axes:
+            assert ax._title_drop() >= -ax._title_glyph().extent(ax._title_size(), ax._cut)[1] - 1e-9
+    fig.save(tmp_path / 'f.svg')
+    assert vc.open(tmp_path / 'f.svg').to_svg() == svg and "glyph = 'beads'" in fig.to_code()
+    # A title the maker draws nothing for stays text, and editing one draws its new text
+    plain, ax = vc.subplots(palette = name)
+    ax.plot([0, 1], [0, 1])
+    ax.set_title('No beads here', glyph = 'beads')
+    assert 'No beads here' in plain.to_svg()
+    with pytest.raises(ValueError, match = 'Glyphs come from'):
+        ax.set_title('a', glyph = 'pearls')
+
+
+def test_wrong_facets_raise():
+    t = in_long_form()
+    for kwargs, said in ((dict(kind = 'scatter'), 'splits a table'),
+                         (dict(kind = 'scater', col = 'tissue'), 'by its name'),
+                         (dict(kind = 'scatter', col = 'organ'), "no column 'organ'"),
+                         (dict(kind = 'scatter', col = 'tissue', row = 'state', wrap = 2), 'without row'),
+                         (dict(kind = 'hist', col = 'tissue', x = 'x', sharex = 'yes'), 'sharex has to be')):
+        with pytest.raises(ValueError, match = said):
+            vc.facet(t, **kwargs)
+
+
+def test_files_keep_only_the_columns_a_call_names(tmp_path):
+    t = in_long_form()
+    fig, axes = vc.subplots(1, 3)
+    axes[0].scatter(t, x = 'x', y = 'y', hue = 'state')
+    axes[1].plot(t[['x', 'y', 'mass']], x = 'x')
+    axes[2].errorbar(t, x = 'x', y = 'y', yerr = ['mass', 'mass'])
+    fig.save(tmp_path / 'f.svg')
+    back = vc.open(tmp_path / 'f.svg')
+    kept = [list(kwargs.get('data', args and args[0]).columns) for _, name, args, kwargs in back._calls if name in (
+        'scatter', 'plot', 'errorbar')]
+    assert kept == [['x', 'y', 'state'], ['x', 'y', 'mass'], ['x', 'y', 'mass']] and back.to_svg() == fig.to_svg()
+
+
+def test_regressions_match_scipy_and_numpy():
+    stats = pytest.importorskip('scipy.stats')
+    rng = np.random.default_rng(2)
+    x = rng.uniform(1000, 1010, 40)
+    y = 3 * x + rng.normal(0, 4, 40)
+    for level in (95, 99):
+        ax = vc.subplots()[1].regplot(x = x, y = y, errorbar = ('ci', level))
+        line, band = drawn(ax, 'line')[0], drawn(ax, 'band')[0]
+        fit = stats.linregress(x, y)
+        assert np.allclose(line['y'], fit.intercept + fit.slope * line['x']) and line['x'][0] == x.min()
+        spread = np.sqrt(np.sum((y - fit.intercept - fit.slope * x) ** 2) / 38)
+        half = stats.t.ppf(0.5 + level / 200, 38) * spread * np.sqrt(1 / 40 + (line['x'] - x.mean()) ** 2 /
+                                                                      np.sum((x - x.mean()) ** 2))
+        assert np.allclose(band['y2'] - line['y'], half, rtol = 1e-6)
+    ax = vc.subplots()[1].regplot(x = x, y = y, degree = 3, errorbar = None, points = False)
+    line = drawn(ax, 'line')[0]
+    assert np.allclose(line['y'], np.poly1d(np.polyfit(x - 1005, y, 3))(line['x'] - 1005))
+    assert not drawn(ax, 'band') and not drawn(ax, 'points')
+    # On logarithmic axes, a power law is a straight line on the page, with no band where nothing scatters
+    fig, ax = vc.subplots()
+    ax.set_xscale('log')
+    ax.set_yscale('log')
+    ax.regplot(x = [1, 10, 100, 1000, -5], y = [2, 200, 2e4, 2e6, 3])
+    line = drawn(ax, 'line')[0]
+    assert np.allclose(np.log10(line['y']), np.log10(2) + 2 * np.log10(line['x']))
+    # Too few points for a line leave the points
+    ax = vc.subplots()[1].regplot(x = [1, 1, np.nan], y = [2, 3, 4])
+    assert not drawn(ax, 'line') and drawn(ax, 'points')
+    ax = vc.subplots()[1].regplot(x = [1, 2], y = [2, 3])
+    assert drawn(ax, 'line') and not drawn(ax, 'band')
+
+
+def test_densities_match_scipy():
+    stats = pytest.importorskip('scipy.stats')
+    rng = np.random.default_rng(3)
+    for n in (20, 700):
+        v = rng.gamma(2, 2, n)
+        a = drawn(vc.subplots()[1].kdeplot(v, bw_adjust = 0.8), 'density')[0]
+        kernel = stats.gaussian_kde(v, lambda k: k.scotts_factor() * 0.8)
+        assert np.allclose(a['y'], kernel(a['x']), rtol = 1e-6)
+        assert abs(np.trapezoid(a['y'], a['x']) - 1.0) < 0.02
+        w = 0.6 * v + rng.normal(0, 1, n)
+        gx, gy, m = vc.axes._kde_map(v, w, 1.0, 2.0, ((None, None), (None, None)))
+        exact = stats.gaussian_kde([v, w])(np.array(np.meshgrid(gx, gy)).reshape(2, -1)).reshape(m.shape)
+        assert np.abs(m - exact).max() < 0.01 * exact.max()
+    # Groups share an area of one by their sizes, or have one each
+    two = {'a': rng.normal(size = 30), 'b': rng.normal(size = 90)}
+    for common, share in ((True, 0.25), (False, 1.0)):
+        a = drawn(vc.subplots()[1].kdeplot(two, common_norm = common, cut = 4), 'density')[0]
+        assert abs(np.trapezoid(a['y'], a['x']) - share) < 0.01
+    a = drawn(vc.subplots()[1].kdeplot(two['a'], clip = (-0.5, None)), 'density')[0]
+    assert a['x'][0] == -0.5
+    # Points that all lie on a line, or are few or equal, have no density to draw but stay
+    for x, y in (([1, 2], [1, 2]), ([1, 1, 1, 1], [1, 2, 3, 4])):
+        ax = vc.subplots()[1].kdeplot(x = x, y = y)
+        assert not drawn(ax, 'field') and len(drawn(ax, 'points')[0]['x']) == len(x)
+    assert drawn(vc.subplots()[1].kdeplot(x = np.arange(9), y = np.arange(9)), 'field')
+
+
+def test_the_bands_of_a_density_hold_their_shares_of_the_points():
+    rng = np.random.default_rng(4)
+    x, y = rng.normal(size = (2, 4000))
+    ax = vc.subplots()[1].kdeplot(x = x, y = y, levels = [0.1, 0.5, 0.9])
+    bands = drawn(ax, 'field')[0]['bands']
+    # Of a round normal cloud, the share within a radius r is 1 - exp(-r^2 / 2)
+    for loops, left_out in zip(bands, (0.1, 0.5, 0.9)):
+        xs, ys = max(loops, key = lambda loop: len(loop[0]))
+        assert abs(np.median(np.hypot(xs, ys)) - np.sqrt(-2 * np.log(left_out))) < 0.15
+    out = drawn(ax, 'points')[-1]
+    assert abs(len(out['x']) / 4000 - 0.1) < 0.02
+    ax = vc.subplots()[1].kdeplot(x = x, y = y, points = False)
+    assert not drawn(ax, 'points') and len(drawn(ax, 'field')[0]['bands']) == 5
+
+
+def test_cumulative_distributions_step_at_every_value():
+    ax = vc.subplots()[1].ecdfplot([3, 1, 2, 2, np.nan])
+    a = drawn(ax, 'line')[0]
+    assert a['x'].tolist() == [1, 1, 2, 2, 3, 3] and a['y'].tolist() == [0, 0.25, 0.25, 0.75, 0.75, 1]
+    a = drawn(vc.subplots()[1].ecdfplot(y = [1, 2], stat = 'count', complementary = True), 'line')[0]
+    assert a['y'].tolist() == [1, 1, 2, 2] and a['x'].tolist() == [2, 1, 1, 0]
+    ax = vc.subplots()[1].ecdfplot(in_long_form(), x = 'mass', hue = 'state', stat = 'percent')
+    assert [a['y'][-1] for a in drawn(ax, 'line')] == [100, 100]
+
+
+@pytest.mark.parametrize('name', NAMES)
+def test_fits_and_densities_draw_in_every_format_and_come_back(name, tmp_path):
+    t = in_long_form()
+    def draw(palette):
+        fig, axes = vc.subplots(2, 3, figsize = (12, 7), palette = palette)
+        axes[0, 0].regplot(t, x = 'x', y = 'y', hue = 'state')
+        axes[0, 1].kdeplot(t, x = 'mass', hue = 'state', rug = True)
+        axes[0, 2].kdeplot(t, y = 'mass', fill = False, label = 'all')
+        axes[1, 0].kdeplot(t, x = 'x', y = 'y', hue = 'state', highlight = 'Tumor')
+        axes[1, 1].ecdfplot(t, x = 'mass', hue = 'state')
+        axes[1, 2].hist(t, y = 'mass', hue = 'state')
+        return fig
+    fig = draw(name)
+    svg = fig.to_svg()
+    assert svg == draw(name).to_svg() and not re.search(r'[" ,(]nan', svg)
+    for ext in ('png', 'pdf', 'svg', 'pptx', 'eps', 'tiff'):
+        fig.save(tmp_path / f'f.{ext}')
+    for ext in ('png', 'pdf', 'svg', 'pptx'):
+        if ext != 'pptx':
+            assert vc.open(tmp_path / f'f.{ext}').to_svg() == svg
+    spelled = {}
+    exec(fig.to_code(), spelled)
+    assert spelled['fig'].to_svg() == svg and '<svg' in fig.to_svg(interactive = True)
+    assert '<svg' in draw(vc.palettes[name].dark()).to_svg() and '<svg' in fig.in_palette('aura').to_svg()
+    joint, axes = vc.jointplot(t, 'x', 'y', 'state', kind = 'kde', marginal = 'hist', palette = name)
+    assert axes[0].get_xlim() == axes[1].get_xlim() and axes[0].get_ylim() == axes[2].get_ylim()
+    exec(joint.to_code(), spelled)
+    assert spelled['fig'].to_svg() == joint.to_svg()
+
+
+def test_fits_and_densities_say_what_they_show():
+    t = in_long_form()
+    said = lambda draw: draw(vc.subplots()[1]).figure.layout()._told()
+    assert 'points and 2 regression lines with 95% confidence bands' in said(
+        lambda ax: ax.regplot(t, x = 'x', y = 'y', hue = 'state'))
+    assert 'a polynomial fit of degree 2.' in said(
+        lambda ax: ax.regplot(t, x = 'x', y = 'y', degree = 2, errorbar = None))
+    assert said(lambda ax: ax.kdeplot(t, x = 'x', hue = 'state')).startswith('2 density curves')
+    assert said(lambda ax: ax.kdeplot(t.x, fill = False)).startswith('A density curve')
+    assert said(lambda ax: ax.kdeplot(t, x = 'x', y = 'y')).startswith('A density map')
+    assert said(lambda ax: ax.ecdfplot(t.x)).startswith('A cumulative distribution, the proportion of values up to')
+
+
+def test_wrong_fits_and_densities_raise_at_the_call():
+    t = in_long_form()
+    for wrong, said in ((lambda ax: ax.regplot(t, x = 'x'), 'takes x and y'),
+                        (lambda ax: ax.regplot(t, x = 'x', y = 'y', degree = 0), 'whole number'),
+                        (lambda ax: ax.regplot(t, x = 'x', y = 'y', errorbar = 'sd'), "errorbar is 'ci'"),
+                        (lambda ax: ax.kdeplot(t, x = 'x', bw_adjust = 0), 'bw_adjust'),
+                        (lambda ax: ax.kdeplot(t.x, hue = t.state), 'long-form'),
+                        (lambda ax: ax.kdeplot(t, x = 'x', y = 'y', thresh = 1), 'thresh'),
+                        (lambda ax: ax.kdeplot(t, x = 'x', y = 'y', levels = [0.2, 1.4]), 'shares'),
+                        (lambda ax: ax.ecdfplot(t.x, stat = 'density'), 'stat has to be'),
+                        (lambda ax: ax.hist(x = [1], y = [2]), 'hist takes its values')):
+        fig, ax = vc.subplots()
+        with pytest.raises(ValueError, match = said):
+            wrong(ax)
+        assert not ax.artists and not fig._calls
+    with pytest.raises(TypeError, match = 'degree'):
+        vc.subplots()[1].regplot(t, x = 'x', y = 'y', order = 2)
+    with pytest.raises(ValueError, match = 'kind has to be'):
+        vc.jointplot(t, 'x', 'y', kind = 'hex')
+
+
+TISSUES = {'Liver': range(0, 120), 'Colon': range(70, 190), 'Brain': [*range(100, 140), *range(300, 360)]}
+
+
+def test_venn_regions_have_the_areas_of_their_counts():
+    from viscose import layouts
+    rng = np.random.default_rng(4)
+    for n in (2, 2, 2, 3, 3):
+        keys = [tuple(map(bool, k)) for k in np.ndindex(*[2] * n) if any(k)]
+        counts = {k: int(v) if sum(k) == 1 else int(v) // 3 for k, v in zip(keys, rng.integers(20, 60, len(keys)))}
+        circles, off = layouts.venn(counts)
+        found, whole = layouts.regions(circles), sum(counts.values())
+        # Against counting points of a fine grid
+        x, y = np.meshgrid(np.linspace(-1.5, 1.5, 1500), np.linspace(-1.5, 1.5, 1500))
+        held = [np.hypot(x - u, y - v) < r for u, v, r in circles]
+        for k in keys:
+            exact = layouts.area(circles, found[k])
+            grid = np.logical_and.reduce([h == wanted for h, wanted in zip(held, k)]).mean() * 9
+            assert exact == pytest.approx(grid, abs = 2e-3) and abs(exact - counts[k] / whole) <= off + 1e-6
+            px, py, room = layouts.heart(circles, k)
+            assert room > 0 and all((np.hypot(px - u, py - v) < r) == wanted for (u, v, r), wanted in zip(circles, k))
+        assert off == 0 or n == 3 and off < 0.05
+    # Where circles leave a region with members no place, all are of one size and hold every region
+    circles, off = layouts.venn(dict(zip([k for k in np.ndindex(2, 2, 2) if any(k)], (49, 10, 32, 20, 140, 10, 71))))
+    assert off is None and len({r for _, _, r in circles}) == 1 and len(layouts.regions(circles)) == 7
+    # One set within another, two apart, and two the same
+    for counts, wanted in (((180, 0, 20), 2), ((30, 60, 0), 2), ((0, 0, 50), 1)):
+        counts = dict(zip([(True, False), (False, True), (True, True)], counts))
+        circles, _ = layouts.venn(counts)
+        found = layouts.regions(circles)
+        assert len(found) == wanted
+        assert all(layouts.area(circles, v) == pytest.approx(counts[k] / sum(counts.values())) for k, v in
+                   found.items())
+
+
+@pytest.mark.parametrize('name', list(vc.palettes))
+def test_venn_diagrams_save_reopen_and_spell_out_in_every_palette(name, tmp_path):
+    fig, axes = vc.subplots(1, 3, figsize = (12, 4), palette = name)
+    axes[0].venn({'cis': {1, 2, 3, 4}, 'trans': {3, 4, 5}})
+    axes[1].venn(TISSUES, highlight = 'Liver and Colon')
+    axes[2].venn({('A', ): 105, ('B', ): 10, ('A', 'B'): 725}, colors = {'A': 'b1', 'B': 'a1'}, number = '{:.0f}×')
+    svg = fig.to_svg()
+    for ext in ('png', 'pdf', 'svg', 'pptx', 'eps'):
+        fig.save(tmp_path / f'f.{ext}')
+        if ext in ('png', 'pdf', 'svg'):
+            assert vc.open(tmp_path / f'f.{ext}').to_svg() == svg
+    spelled = {}
+    exec(fig.to_code(), spelled)
+    assert spelled['fig'].to_svg() == svg and not re.search(r'[" ,(]nan', svg)
+    assert '<svg' in fig.to_svg(interactive = True) and '<svg' in fig.in_palette(vc.palettes[name].dark()).to_svg()
+
+
+def test_venn_diagrams_name_every_set_and_write_every_count():
+    fig, axes = vc.subplots(1, 4, figsize = (14, 3.5))
+    axes[0].venn({'A': range(100), 'B': range(97, 160)})
+    axes[1].venn(TISSUES)
+    axes[2].venn(TISSUES, number = False)
+    axes[3].venn({'A': range(5), 'B': range(3), 'C': []})
+    fig.layout()
+    with vc.text.family(fig.pal.font, *fig._type_range()):
+        plans = [ax._venn_plan(ax.artists[0]) for ax in axes]
+    says = [[v[0] for v in labels] for _, labels in plans]
+    assert says[0][:4] == ['A', '100', 'B', '63'] and sorted(says[0][4:]) == ['3', '60', '97']
+    assert len(says[1]) == 13 and says[2] == ['Liver', '120', 'Colon', '120', 'Brain', '100']
+    # The circles lie within their axes, and those that cannot be to scale are of one size
+    for ax, (circles, _) in zip(axes, plans):
+        x0, y0, w, h = ax.rect
+        assert all(x - r > x0 - 1 and x + r < x0 + w + 1 and y - r > y0 - 1 and y + r < y0 + h + 1
+                   for x, y, r in circles)
+    assert len({round(r, 6) for _, _, r in plans[3][0]}) == 1
+    told = fig._told()
+    assert 'A Venn diagram of A (100) and B (63): 97 in A alone, 60 in B alone, 3 in A and B' in told
+    assert 'its areas not to scale' in told and '20 in Liver, Colon, and Brain' in told and 'from -0.05' not in told
+
+
+def test_overlaps_come_as_members_counts_or_a_table():
+    pd = pytest.importorskip('pandas')
+    from viscose.axes import _overlaps
+    members = {'A': ['x', 'y', 'y', None], 'B': pd.Series(['y', 'z', 'w'])}
+    counts = {(True, False): 1, (False, True): 2, (True, True): 1}
+    assert _overlaps(members) == (['A', 'B'], counts)
+    assert _overlaps({'A': 1, ('B', ): 2, ('B', 'A'): 1}) == (['A', 'B'], counts)
+    assert _overlaps(pd.DataFrame({'A': [1, 1, 0, 0, 0], 'B': [False, True, True, True, False]})) == (
+        ['A', 'B'], counts)
+
+
+def test_wrong_overlaps_raise_at_the_call():
+    for wrong, said in (({'A': 'abc', 'B': [1]}, 'needs its members'), ({('A', ): -1, ('B', ): 2}, 'from 0 on, got -1'),
+                        ({('A', 'B'): 1, ('B', 'A'): 2}, 'twice'), ([{1}, {2}], 'Sets come as'),
+                        ({k: [1] for k in 'ABCD'}, 'vc.upset shows more')):
+        fig, ax = vc.subplots()
+        with pytest.raises(ValueError, match = said):
+            ax.venn(wrong)
+        assert not ax.artists and not fig._calls
+    with pytest.raises(ValueError, match = "'Lung' to highlight"):
+        vc.upset(TISSUES, highlight = 'Lung')
+    with pytest.raises(ValueError, match = 'order has to be'):
+        vc.upset(TISSUES, order = 'name')
+    with pytest.raises(ValueError, match = 'at least 500 members'):
+        vc.upset(TISSUES, min_size = 500)
+
+
+def test_upset_shows_the_largest_overlaps_of_any_number_of_sets(tmp_path):
+    rng = np.random.default_rng(1)
+    sets = {k: np.flatnonzero(rng.random(300) < p) for k, p in zip('abcde', (0.2, 0.5, 0.4, 0.3, 0.1))}
+    fig, (sizes, dots, whole) = vc.upset(sets, top = 9, title = 'Overlaps', highlight = 'b and c')
+    fig.layout()
+    held = {k: set(v.tolist()) for k, v in sets.items()}
+    heights = drawn(sizes, 'bars')[0]['h']
+    named = [v[0] for v in sizes._own(drawn(sizes, 'bars')[0])]
+    assert len(heights) == 9 and (np.diff(heights) <= 0).all()
+    for tag, h in zip(named, heights):
+        own = tag.split(' and ')
+        rest = set().union(*(v for k, v in held.items() if k not in own))
+        assert h == len(set.intersection(*(held[k] for k in own)) - rest)
+    # The sets by size, named between their bars and their dots
+    assert dots.ylabels == sorted(held, key = lambda k: -len(held[k])) and whole.ylabels == []
+    assert drawn(whole, 'bars')[0]['h'].tolist() == sorted(map(len, held.values()), reverse = True)
+    fig.save(tmp_path / 'f.svg')
+    spelled = {}
+    exec(fig.to_code(), spelled)
+    assert vc.open(tmp_path / 'f.svg').to_svg() == spelled['fig'].to_svg() == fig.to_svg()
+    ranks = [len(v[0].split(' and ')) for v in (lambda ax: ax._own(drawn(ax, 'bars')[0]))(
+        vc.upset(sets, order = 'degree')[1][0])]
+    assert ranks == sorted(ranks)
+
+
+def test_numbers_stand_past_the_marks_on_a_turned_axis():
+    fig, axes = vc.subplots(1, 2, figsize = (8, 3))
+    axes[0].barh(['a', 'b'], [310, 91], number = True).invert_xaxis()
+    axes[1].bar(['a', 'b'], [310, 91], number = True).invert_yaxis()
+    fig.layout()
+    with vc.text.family(fig.pal.font, *fig._type_range()):
+        for ax, place, k in ((axes[0], axes[0]._tx, 2), (axes[1], axes[1]._ty, 3)):
+            spots = ax._number_spots(drawn(ax, 'numbers')[0])
+            assert all(v[k] < float(place(h)) for v, h in zip(spots, (310, 91)))
+            assert all(v[k] >= ax.rect[k - 2] for v in spots) and min(ax.get_xlim() if k == 2 else ax.get_ylim()) == 0
+
+
+MILK = [('Gal(b1-4)Glc', 'GlcNAc(b1-3)Gal(b1-4)Glc', 'GlcNAc(b1-3)'),
+        ('Gal(b1-4)Glc', 'Fuc(a1-2)Gal(b1-4)Glc', 'Fuc(a1-2)'),
+        ('Gal(b1-4)Glc', 'Neu5Ac(a2-3)Gal(b1-4)Glc', 'Neu5Ac(a2-3)'),
+        ('GlcNAc(b1-3)Gal(b1-4)Glc', 'Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc', 'Gal(b1-4)'),
+        ('GlcNAc(b1-3)Gal(b1-4)Glc', 'Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc', 'Gal(b1-3)'),
+        ('Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc', 'Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc', 'Fuc(a1-2)')]
+GENES = [('MYC', 'CDK4'), ('MYC', 'CCND1'), ('CCND1', 'CDK4'), ('CDK4', 'RB1'), ('RB1', 'E2F1'), ('E2F1', 'MYC'),
+         ('TP53', 'CDKN1A'), ('CDKN1A', 'CDK4'), ('TP53', 'MDM2'), ('MDM2', 'TP53'), ('MYC', 'MYC'), ('BAX', 'BCL2')]
+
+
+def beads(label, vertical):
+    """A drawing of as many circles in a row as a label has letters, so that no test of drawings needs glycowork."""
+    n = min(len(label), 5)
+    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d 20">' % (30 * n) + ''.join(
+        f'<circle cx="{15 + 30 * i}" cy="10" r="8" fill="#0072BC" stroke="#000"/>' for i in range(n)) + '</svg>')
+
+
+def network_plan(ax):
+    """The page plan of an axes' network."""
+    fig = ax.figure
+    fig.layout()
+    with vc.text.family(fig.pal.font, *fig._type_range()):
+        return ax._net_plan(drawn(ax, 'nodes')[0]['net'])
+
+
+def test_layers_follow_the_edges_and_leave_room():
+    from viscose import layouts
+    rng = np.random.default_rng(2)
+    n = 60
+    edges = [(int(u), v) for v in range(1, n) for u in rng.choice(v, min(v, 1 + v % 2), replace = False)]
+    spans = rng.uniform(5, 40, n).tolist()
+    rank, place, routes = layouts.layered(spans, edges, 10.0, 6.0)
+    assert all(rank[u] < rank[v] for u, v in edges) and not any(back for _, back in routes)
+    held = {}
+    for i, r in enumerate(rank):
+        held.setdefault(r, []).append((place[i], spans[i], i))
+    for (u, v), (passed, _) in zip(edges, routes):
+        assert len(passed) == rank[v] - rank[u] - 1
+        for r, x in zip(range(rank[u] + 1, rank[v]), passed):
+            held[r].append((x, 6.0, None))
+    # Nothing overlaps within a layer, the lanes of edges that pass it included
+    for row in held.values():
+        row.sort(key = lambda v: v[0])
+        for (x, w, a), (y, q, b) in zip(row, row[1:]):
+            assert y - x >= (w + q) / 2 + (5.0 if a is None or b is None else 10.0) - 1e-6
+    # A tree draws without a crossing, and a parent over the middle of its two children
+    tree = [(0, 1), (0, 2), (1, 5), (2, 3), (1, 4), (2, 6)]
+    rank, place, _ = layouts.layered([10.0] * 7, tree, 10.0, 6.0)
+    rows = [sorted((i for i in range(7) if rank[i] == r), key = lambda i: place[i]) for r in range(3)]
+    below = [[v for u, v in tree if u == i] for i in range(7)]
+    assert layouts._crossings(rows, below) == 0
+    assert place[0] == pytest.approx((place[1] + place[2]) / 2, abs = 0.1)
+    # Cycles, loops, parts, and lone nodes all find a layer
+    rank, place, routes = layouts.layered([1.0] * 7, [(0, 1), (1, 2), (2, 0), (4, 5), (3, 3)], 1.0, 1.0)
+    assert rank[:3] == [0, 1, 2] and [back for _, back in routes] == [False, False, True, False, False]
+    assert len({(r, round(p, 3)) for r, p in zip(rank, place)}) == 7
+
+
+def test_springs_place_nodes_by_how_many_edges_lie_between_them():
+    from viscose import layouts
+    path = layouts.sprung(5, [(i, i + 1) for i in range(4)])
+    assert np.ptp(path[:, 0]) == pytest.approx(4.0, abs = 0.05) and np.ptp(path[:, 1]) < 0.1
+    ring = layouts.sprung(6, [(i, (i + 1) % 6) for i in range(6)])
+    radii = np.hypot(*(ring - ring.mean(0)).T)
+    assert np.ptp(radii) < 0.05 * radii.mean()
+    parts = layouts.sprung(5, [(0, 1), (2, 3)])
+    gaps = np.hypot(*(parts[:, None] - parts[None]).transpose(2, 0, 1))[np.triu_indices(5, 1)]
+    assert gaps.min() > 0.9 and np.array_equal(parts, layouts.sprung(5, [(0, 1), (2, 3)]))
+
+
+@pytest.mark.parametrize('layout', ['layered', 'spring', 'circle'])
+def test_networks_keep_their_drawings_apart_and_their_edges_off_them(layout):
+    rng = np.random.default_rng(5)
+    edges = [(f'n{int(u)}', f'n{v}') for v in range(1, 24) for u in rng.choice(v, 1 + (v % 3 == 0) * (v > 1),
+                                                                             replace = False)]
+    fig, ax = vc.subplots(figsize = (9, 7))
+    ax.network(edges, layout, glyphs = beads, directed = True)
+    nodes, _, boxes, lines, _, _ = network_plan(ax)
+    x0, y0, w, h = ax.rect
+    boxes = np.array(boxes)
+    assert (boxes[:, :2] >= [x0 - 1, y0 - 1]).all() and (boxes[:, 2:] <= [x0 + w + 1, y0 + h + 1]).all()
+    meet = ((boxes[:, None, :2] < boxes[None, :, 2:] - 0.1) & (boxes[None, :, :2] < boxes[:, None, 2:] - 0.1)).all(2)
+    assert meet.sum() == len(boxes)
+    if layout != 'layered':
+        return
+    # An edge keeps clear of every drawing it does not join
+    t = np.linspace(0, 1, 30)[:, None]
+    for (u, v), (steps, tips, _) in zip(drawn(ax, 'nodes')[0]['net']['pairs'], lines):
+        at, points = np.array(steps[0]), [np.array([steps[0]])]
+        for step in steps[1:]:
+            step = np.array(step).reshape(-1, 2)
+            points.append(at + t * (step[-1] - at) if len(step) == 1 else (1 - t) ** 3 * at + t ** 3 * step[2] +
+                          3 * t * (1 - t) ** 2 * step[0] + 3 * t * t * (1 - t) * step[1])
+            at = step[-1]
+        points = np.concatenate(points)
+        inside = ((points[:, None] > boxes[None, :, :2]) & (points[:, None] < boxes[None, :, 2:])).all(2).any(0)
+        assert not np.delete(inside, [u, v]).any() and len(tips) == 1
+
+
+@pytest.mark.parametrize('name', list(vc.palettes))
+def test_networks_save_reopen_and_spell_out_in_every_palette(name, tmp_path):
+    nx, pd = pytest.importorskip('networkx'), pytest.importorskip('pandas')
+    graph = nx.DiGraph()
+    graph.add_edges_from((u, v, {'enzyme': e, 'steps': 1 + len(e), 'kept out': [1]}) for u, v, e in MILK)
+    nx.set_node_attributes(graph, {v: len(v) for v in graph}, 'mass')
+    fig, axes = vc.subplots(2, 2, figsize = (10, 8), palette = name)
+    axes[0, 0].network(graph, edge_labels = 'enzyme', size = 'mass', edge_width = 'steps', edge_hue = 'enzyme')
+    axes[0, 1].network(GENES, hue = {'MYC': 'Oncogene', 'TP53': 'Suppressor'}, highlight = ['MYC', 'CDK4'])
+    axes[1, 0].network(pd.DataFrame(MILK, columns = ['source', 'target', 'enzyme']), 'layered', edge_labels = 'enzyme',
+                       direction = 'right')
+    axes[1, 1].network(GENES, {k: (i % 3, i // 3) for i, k in enumerate(dict.fromkeys(sum(GENES, ())))}, color = 'b1')
+    svg = fig.to_svg()
+    assert not re.search(r'[" ,(]nan', svg)
+    # The figure keeps the network as it was at the call, without what is no plain value
+    graph.add_edge('late', 'later')
+    assert fig.in_palette(name).to_svg() == svg and b'kept out' not in fig._source()[0]
+    for ext in ('png', 'pdf', 'svg', 'pptx', 'eps'):
+        fig.save(tmp_path / f'f.{ext}')
+        if ext in ('png', 'pdf', 'svg'):
+            assert vc.open(tmp_path / f'f.{ext}').to_svg() == svg
+    spelled = {}
+    exec(fig.to_code(), spelled)
+    assert spelled['fig'].to_svg() == svg
+    assert '<svg' in fig.to_svg(interactive = True) and '<svg' in fig.in_palette(vc.palettes[name].dark()).to_svg()
+
+
+def test_a_highlight_keeps_nodes_and_the_edges_between_them():
+    fig, ax = vc.subplots()
+    ax.network([(u, v, {'enzyme': e}) for u, v, e in MILK], directed = True, edge_labels = 'enzyme')
+    nodes, edges = drawn(ax, 'nodes')[0], drawn(ax, 'edges')[0]
+    ax.highlight([MILK[0][0], MILK[0][1]])
+    assert ax._focused(nodes, 7).sum() == 2 and ax._focused(edges, 6).tolist() == [True] + [False] * 5
+    ax.highlight('Fuc(a1-2)')
+    assert not ax._focused(nodes, 7).any()
+    assert ax._focused(edges, 6).tolist() == [False, True, False, False, False, True]
+    # The pointer over a node lights its edges, which name it as their series, and an edge those of its label
+    svg = fig.to_svg(interactive = True)
+    assert 'GlcNAc(b1-3)Gal(b1-4)Glc → Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc' in svg
+
+
+def test_networks_say_what_they_hold_and_grow_their_page():
+    fig, ax = vc.network([(u, v) for u, v, _ in MILK], directed = True, title = 'Milk')
+    assert 'A network of 7 nodes and 6 edges: Gal(b1-4)Glc, ' in fig._told()
+    small = fig.width * fig.height
+    rng = np.random.default_rng(1)
+    many = [(f'node {int(rng.integers(v))}', f'node {v}') for v in range(1, 80)]
+    fig, ax = vc.network(many, directed = True)
+    assert fig.width * fig.height > 2 * small
+    # At full size, up to the page's own margins
+    _, labels, *_ = network_plan(ax)
+    assert labels[0][3] > 0.9 * fig.pal.tick_size
+    fig, _ = vc.network(many, figsize = (5, 4))
+    assert (fig.width, fig.height) == (360, 288)
+    # An undirected edge given both ways is one
+    ax = vc.subplots()[1]
+    ax.network([('a', 'b'), ('b', 'a'), ('a', 'b')])
+    assert len(drawn(ax, 'nodes')[0]['net']['pairs']) == 1
+    ax.network({'nodes': ['x', 'y'], 'edges': []})
+
+
+def test_a_layered_network_stays_within_a_page_wider_than_it_needs():
+    """Narrow nodes at the sides once went over the edge of a page that a long title had widened, as the room between
+    nodes was worked out from the widest of them."""
+    edges = [('The widest name of them all, by far', v) for v in 'abcdefghijkl']
+    for size in ((5, 3), (6, 3), (8, 3), (12, 6)):
+        fig, ax = vc.subplots(figsize = size, palette = 'lumen')
+        ax.network(edges, layout = 'layered', direction = 'down')
+        fig.layout()
+        with vc.text.family(fig.pal.font, *fig._type_range()):
+            borders = ax._net_plan(ax.artists[-1]['net'])[2]
+        assert min(b[0] for b in borders) >= ax.rect[0] - 0.01
+        assert max(b[2] for b in borders) <= ax.rect[0] + ax.rect[2] + 0.01
+
+
+def test_wrong_networks_raise_at_the_call():
+    for wrong, said in ((lambda ax: ax.network([('a', )]), 'An edge is'),
+                        (lambda ax: ax.network([('a', 'b', 3)]), 'An edge is'),
+                        (lambda ax: ax.network({'a': 'b'}), "holds its 'edges'"),
+                        (lambda ax: ax.network(GENES, 'dot'), 'layout is'),
+                        (lambda ax: ax.network(GENES, {'MYC': (0, 0)}), 'no place for node'),
+                        (lambda ax: ax.network(GENES, direction = 'up'), 'direction has to be'),
+                        (lambda ax: ax.network(GENES, size = 'mass'), "attribute 'mass'"),
+                        (lambda ax: ax.network(GENES, hue = {'EGFR': 1}), 'no node of the network'),
+                        (lambda ax: ax.network(GENES, edge_labels = ['x']), 'one value per edge')):
+        fig, ax = vc.subplots()
+        with pytest.raises(ValueError, match = said):
+            wrong(ax)
+        assert not ax.artists and not fig._calls
+
+
+EPO = ('APPRLICDSRVLERYLLEAKEAENITTGCAEHCSLNENITVPDTKVNFYAWKRMEVGQQAVEVWQGLALLSEAVLRGQALLVNSSQPWEPLQLHVDKA'
+       'VSGLRSLTTLLRALGAQKEAISPPDAASAAPLRTITADTFRKLFRVYSNFLRGKLKLYTGEACRTGDR')
+HELICES = [(8, 26, 'Helix A'), (55, 83, 'Helix B'), (92, 112, 'Helix C'), (138, 161, 'Helix D')]
+
+
+def track_plan(ax):
+    """The page plan of an axes' protein track."""
+    fig = ax.figure
+    fig.layout()
+    with vc.text.family(fig.pal.font, *fig._type_range()):
+        return ax._track_plan(drawn(ax, 'track')[0]['track'])
+
+
+def test_sites_stand_at_their_residues_and_clear_of_each_other():
+    fig, ax = vc.subplots(figsize = (9, 4))
+    ax.protein(EPO, HELICES, {24: 'abc', 38: 'abcde', 83: 'abcde', 126: 'a'}, glyphs = beads,
+               motifs = {'Sequon': 'N[^P][ST]'})
+    plan, track = track_plan(ax), drawn(ax, 'track')[0]['track']
+    assert track['marked'] == [(0, 'Sequon', [24, 38, 83])]
+    assert [v[3] for v in track['pins']] == ['N24', 'N38', 'N83', 'S126']
+    assert ax.xlabel == 'Residue' and ax.xlim[0] == pytest.approx(0.5) and ax.xlim[1] == pytest.approx(166.5)
+    ends = []
+    for (_, r, *_), (x, _, head, _, _, g, scale, *_, box) in zip(track['pins'], plan['pins']):
+        assert x == pytest.approx(float(ax._tx(r)))
+        ends.append((head + box[0], head + box[2]))
+    assert all(a[1] < b[0] for a, b in zip(ends, ends[1:]))
+    # Every site has its own column however many there are, within the axes
+    rng = np.random.default_rng(1)
+    fig, ax = vc.subplots(figsize = (7, 3))
+    at = sorted(rng.choice(np.arange(1, 851), 40, replace = False).tolist())
+    ax.protein(850, sites = at)
+    plan, (x0, _, w, _) = track_plan(ax), ax.rect
+    heads = [v[2] for v in plan['pins']]
+    assert plan['fits'] and heads == sorted(heads) and min(np.diff(heads)) > 2 * plan['pins'][0][4]
+    assert heads[0] - plan['pins'][0][4] >= x0 - 0.1 and heads[-1] + plan['pins'][-1][4] <= x0 + w + 0.1
+
+
+def test_what_lies_under_a_protein_never_meets():
+    fig, ax = vc.subplots(figsize = (8, 3))
+    ax.protein(850, [(100, 420, 'Mucin domain'), (520, 530, 'Transmembrane'), (535, 545, 'Linker')],
+               spans = [(120, 150, 'S120–T150'), (140, 190, 'T140–S190'), (820, 845, 'open'), (300, 310, None)])
+    plan = track_plan(ax)
+    assert [n[1] for n in plan['names'] if n[3] > -plan['half']] == ['Mucin domain']
+    size = plan['size']
+    with vc.text.family(fig.pal.font, *fig._type_range()):
+        wide = lambda s: vc.text.width(s, size, fig.pal.text_bold)
+        held = [(x - wide(s) / 2, x + wide(s) / 2, y + plan['cap'] / 2) for _, s, x, y, _ in plan['names'][1:]]
+        for _, left, right, y, label, x, side in plan['spans']:
+            reach = wide(label) if label else 0.0
+            held.append((min(left, x - reach * (side == 'right')), max(right, x + reach * (side == 'left')), y))
+    x0, _, w, _ = ax.rect
+    assert len(held) == 6 and all(left >= x0 - 1 and right <= x0 + w + 4 for left, right, _ in held)
+    assert not any(abs(a[2] - b[2]) < 1 and a[0] < b[1] and b[0] < a[1] for a, b in itertools.combinations(held, 2))
+
+
+@pytest.mark.parametrize('name', list(vc.palettes))
+def test_protein_tracks_save_reopen_and_spell_out_in_every_palette(name, tmp_path):
+    pd = pytest.importorskip('pandas')
+    rows = {'NanJ': 1173, 'NanI': 694, 'Tap': EPO}
+    table = pd.DataFrame({'protein': ['NanJ', 'NanJ', 'NanI', 'Tap'], 'first': [40, 400, 250, 8],
+                          'last': [180, 850, 690, 26], 'name': ['CBM32', 'GH33', 'GH33', None]})
+    sites = pd.DataFrame({'protein': ['NanI', 'Tap', 'Tap'], 'residue': [291, 24, 126], 'label': ['Asp box', None, 'O'],
+                          'hue': ['a', 'b', None], 'size': [3.0, 8.0, np.nan]})
+    fig, axes = vc.subplots(3, 1, figsize = (9, 10), palette = name, sharex = False)
+    axes[0].protein(rows, table, sites, {'NanJ': [(900, 1100, 'open')]}, highlight = ['NanI', 'CBM32'])
+    axes[1].protein(EPO, HELICES, {'N24': 'Neu5Ac(a2-3)Gal(b1-4)GlcNAc', 'S126': 'Gal(b1-3)GalNAc'},
+                    motifs = {'Sequon': 'N[^P][ST]'})
+    axes[2].protein(166, HELICES, [24, 38, 83], hue = {24: 'N', 38: 'N', 83: 'O'}, size = {24: 1, 38: 5, 83: 3})
+    svg = fig.to_svg()
+    assert not re.search(r'[" ,(]nan', svg) and fig.in_palette(name).to_svg() == svg
+    for ext in ('png', 'pdf', 'svg', 'pptx', 'eps'):
+        fig.save(tmp_path / f'f.{ext}')
+        if ext in ('png', 'pdf', 'svg'):
+            assert vc.open(tmp_path / f'f.{ext}').to_svg() == svg
+    spelled = {}
+    exec(fig.to_code(), spelled)
+    assert spelled['fig'].to_svg() == svg
+    live = fig.to_svg(interactive = True)
+    assert '400–850' in live and '1,173 residues' in live
+    assert '<svg' in fig.in_palette(vc.palettes[name].dark()).to_svg()
+    told = fig._told()
+    assert '3 proteins, NanJ, NanI, and Tap, with 4 domains, 3 sites, and 1 span (CBM32, GH33, ' in told
+    assert 'A protein of 166 residues, with 4 domains and 2 sites (' in told and 'y: from' not in told
+    a = drawn(axes[0], 'track')[0]
+    assert axes[0]._focused(a, len(axes[0]._own(a))).tolist() == [False, True, False, True, False, True, False] + [
+        True, False, False] + [False]
+
+
+def test_bars_over_a_protein_share_its_residues():
+    fig, (top, low) = vc.subplots(2, 1, figsize = (8, 4), sharex = True)
+    top.stacked_bar([24, 38], [[9, 5], [22, 19]], ['Complex', 'Sialylated'], width = 2.4)
+    low.protein(EPO, HELICES, [24, 38])
+    fig.layout()
+    assert top.xlim == low.xlim and float(top._tx(24)) == pytest.approx(track_plan(low)['pins'][0][0])
+
+
+def test_wrong_proteins_raise_at_the_call():
+    for wrong, said in ((lambda ax: ax.protein(''), 'its sequence or its length'),
+                        (lambda ax: ax.protein({}), 'at least one protein'),
+                        (lambda ax: ax.protein({'A': 0}), 'got 0 for A'),
+                        (lambda ax: ax.protein(100, [(5, 120, 'x')]), 'from 1 to 100'),
+                        (lambda ax: ax.protein(100, [(20, 5, 'x')]), 'from 1 to 100'),
+                        (lambda ax: ax.protein(100, sites = [101]), 'from 1 to 100'),
+                        (lambda ax: ax.protein(100, sites = [2.5]), 'from 1 to 100'),
+                        (lambda ax: ax.protein(100, sites = ['site 4']), 'from 1 to 100'),
+                        (lambda ax: ax.protein(EPO, sites = ['N25']), 'Residue 25 of the sequence is I, not N'),
+                        (lambda ax: ax.protein(100, motifs = {'Sequon': 'N'}), 'only a length'),
+                        (lambda ax: ax.protein({'A': 100}, [(1, 5, 'x')]), 'a dict by protein'),
+                        (lambda ax: ax.protein({'A': 100}, {'B': [(1, 5, 'x')]}), 'none of the proteins'),
+                        (lambda ax: ax.protein(100, sites = [5], glyphs = 'sketch'), 'Glyphs come from')):
+        fig, ax = vc.subplots()
+        with pytest.raises(ValueError, match = said):
+            wrong(ax)
+        assert not ax.artists and not fig._calls
+
+
+def test_polar_axes_place_x_around_a_circle_and_y_outward():
+    fig, ax = vc.subplots(figsize = (5, 4))
+    ax.scatter([0, 6, 12, 18, 30], [1, 2, 3, 4, 2], legend = False)
+    ax.set_polar(24)
+    fig.layout()
+    x0, y0, w, h = ax.rect
+    assert w == h and ax.ylim == (0.0, 4.0) and ax.xlim == (0.0, 24.0)
+    px, py = ax.page([0, 6, 12, 18, 30], [1, 2, 3, 4, 2])
+    R, cx, cy = w / 2, x0 + w / 2, y0 + w / 2
+    assert np.allclose(px, [cx, cx + R / 2, cx, cx - R, cx + R / 2])
+    assert np.allclose(py, [cy + R / 4, cy, cy - 3 * R / 4, cy, cy])
+    assert np.allclose(ax.data(px, py), [[0, 6, 12, 18, 6], [1, 2, 3, 4, 2]])
+    # Counterclockwise from another start, as a compass has it with 90 at the top
+    ax.set_polar(360, 90, clockwise = False)
+    fig.layout()
+    px, py = ax.page([90, 180, 0], [4, 4, 4])
+    R, cx, cy = ax.rect[2] / 2, ax.rect[0] + ax.rect[2] / 2, ax.rect[1] + ax.rect[2] / 2
+    assert np.allclose(px, [cx, cx - R, cx + R]) and np.allclose(py, [cy + R, cy, cy])
+
+
+def test_polar_ticks_split_a_turn_evenly_and_name_each_place_once():
+    from viscose.axes import _turn_ticks
+    for turn, wanted in ((24, range(0, 24, 3)), (360, range(0, 360, 45)), (12, range(12)), (7, range(7)),
+                         (100, range(0, 100, 10)), (52, range(0, 50, 10))):
+        assert _turn_ticks(turn, 0.0, 12)[0] == list(wanted), turn
+    assert _turn_ticks(math.tau, 0.0, 12)[1][2] == 'π/2' and len(_turn_ticks(24, 0.0, 6)[0]) == 6
+    fig, ax = vc.subplots()
+    ax.set_polar(24)
+    ax.set_xticks([0, 6, 12, 18, 24])
+    fig.layout()
+    assert ax.xlabels == ['0', '6', '12', '18']
+    # Categories share the turn, the first at the top
+    fig, ax = vc.subplots()
+    ax.bar(['a', 'b', 'c', 'd', 'e'], [1, 2, 3, 4, 5])
+    ax.set_polar()
+    fig.layout()
+    assert ax.xlabels == list('abcde') and ax.xlim == (0.0, 5.0)
+    assert float(ax.page(0, 5)[0]) == pytest.approx(ax.rect[0] + ax.rect[2] / 2)
+    # No label meets its neighbor or the circle, whatever its length
+    fig, ax = vc.subplots(figsize = (4, 4))
+    ax.bar(['GalNAc', 'Neu5Ac', 'GlcNAc', 'Fucose', 'Mannose', 'Sulfate', 'Galactose'], np.arange(1, 8))
+    ax.set_polar()
+    fig.layout()
+    with vc.text.family(fig.pal.font, *fig._type_range()):
+        labels, R = ax._rim()[0], ax.rect[2] / 2
+    for _, _, x, y, tw, th in labels:
+        assert math.hypot(max(abs(x) - tw / 2, 0), max(abs(y) - th / 2, 0)) >= R
+        assert ax.rect[0] + R + x - tw / 2 >= 0 and ax.rect[0] + R + x + tw / 2 <= fig.width
+
+
+def rhythms(ax):
+    """Every kind of mark that polar axes take."""
+    t = np.linspace(0, 24, 25)
+    ax.axvspan(12, 24, color = 'muted', alpha = 0.12)
+    ax.axhspan(1.0, 1.2)
+    ax.hist(np.random.default_rng(1).normal(8, 2, 60) % 24, bins = np.arange(25), density = True)
+    ax.fill_between(t, np.full(25, 2.0), 2.5 + np.cos(t / 24 * math.tau))
+    ax.plot(t, 2 + np.cos(t / 24 * math.tau), label = 'Control', marker = True)
+    ax.scatter([1, 5, 9], [1, 2, 3], label = 'Genes', names = ['Mgat1', 'Fut8', 'St3gal4'])
+    ax.stem([2, 14], [3.0, 2.0])
+    ax.vlines([3, 15], 0.0, 2.5)
+    ax.hlines([2.8], [4], [9])
+    ax.errorbar([20, 22], [2.0, 2.4], yerr = [0.3, 0.2])
+    ax.axvline(6)
+    ax.axhline(1.5, dash = '--')
+    ax.arrow(5, 2.0, 11, 1.0)
+    ax.annotate('noon', (12, 3.0))
+    ax.legend()
+    ax.set_xlabel('ZT (h)')
+    ax.set_ylabel('Amplitude')
+
+
+@pytest.mark.parametrize('name', list(vc.palettes))
+def test_polar_axes_save_reopen_and_spell_out_in_every_palette(name, tmp_path):
+    fig, axes = vc.subplots(1, 3, figsize = (14, 5), palette = name)
+    rhythms(axes[0])
+    axes[0].set_polar(24)
+    axes[1].set_polar()
+    axes[1].stacked_bar(['a', 'b', 'c', 'd'], [[1, 2], [2, 1], [3, 1], [1, 1]], ['x', 'y'])
+    axes[1].legend('right')
+    axes[2].set_polar(24)
+    axes[2].kdeplot(np.random.default_rng(3).normal(9, 2, 200))
+    axes[2].set_ylim(0, 0.1)
+    axes[2].highlight('nothing')
+    svg = fig.to_svg()
+    assert not re.search(r'[" ,(]nan', svg) and fig.in_palette(name).to_svg() == svg
+    for ext in ('png', 'pdf', 'svg', 'pptx', 'eps'):
+        fig.save(tmp_path / f'f.{ext}')
+        if ext in ('png', 'pdf', 'svg'):
+            assert vc.open(tmp_path / f'f.{ext}').to_svg() == svg
+    spelled = {}
+    exec(fig.to_code(), spelled)
+    assert spelled['fig'].to_svg() == svg
+    assert 'Mgat1' in fig.to_svg(interactive = True) and '<svg' in fig.in_palette(vc.palettes[name].dark()).to_svg()
+    # Nothing leaves the circle, values past the limits included, but for a raised slab
+    fig, ax = vc.subplots(palette = name)
+    rhythms(ax)
+    ax.set_polar(24)
+    ax.set_ylim(0, 2.2)
+    ops, (x0, y0, w, _) = fig._canvas().ops, ax.rect
+    ends = [(x + op['ctm'][4], y + op['ctm'][5]) for op in ops if op.get('mark') and op['kind'] in ('path', 'strokes')
+            and op['ctm'][0] == 1.0 for seg in op['path'] for x, y in zip(seg[1::2], seg[2::2])]
+    assert len(ends) > 500
+    assert max(math.hypot(x - x0 - w / 2, y - y0 - w / 2) for x, y in ends) < w / 2 + 6.0
+
+
+def test_a_bar_on_polar_axes_is_a_wedge_of_its_height():
+    fig, ax = vc.subplots(palette = 'poster')
+    ax.bar([0, 6], [2, 4], width = 3)
+    ax.set_polar(24)
+    c = fig._canvas()
+    x0, y0, w, _ = ax.rect
+    wedges = [op for op in c.ops if op.get('mark')]
+    assert len(wedges) == 2
+    for op, tall in zip(wedges, (0.5, 1.0)):
+        at = np.array([seg[1:3] for seg in op['path'] if len(seg) > 1], dtype = float) - [x0 + w / 2, y0 + w / 2]
+        r, angle = np.hypot(*at.T), np.degrees(np.arctan2(at[:, 0], at[:, 1]))
+        assert r.max() == pytest.approx(tall * w / 2) and r.min() == pytest.approx(0.0, abs = 1e-6)
+        assert np.ptp(angle[r > 1]) == pytest.approx(45.0)
+
+
+def test_polar_axes_take_only_what_bends():
+    fig, ax = vc.subplots()
+    ax.set_polar(24)
+    for wrong in (lambda: ax.boxplot([[1, 2, 3]]), lambda: ax.barh([1, 2], [3, 4]), lambda: ax.heatmap([[1, 2]]),
+                  lambda: ax.plot([1, 2], [0.1, 0.2], y_fraction = True),
+                  lambda: ax.barplot(['a', 'b'], [[1, 2], [3, 4]])):
+        calls = len(fig._calls)
+        with pytest.raises(ValueError, match = 'Polar axes take scatter, plot'):
+            wrong()
+        assert len(fig._calls) == calls and not ax.artists
+    fig, ax = vc.subplots()
+    ax.boxplot([[1, 2, 3]])
+    with pytest.raises(ValueError, match = 'and no box mark'):
+        ax.set_polar(24)
+    for wrong in (0, -1, math.nan, math.inf, 'day'):
+        with pytest.raises(ValueError, match = 'a number above zero'):
+            vc.subplots()[1].set_polar(wrong)
+
+
+def chromatogram(**kwargs):
+    fig, ax = vc.subplots(figsize = (6, 4), **kwargs)
+    x = np.linspace(0, 60, 401)
+    for k, name in enumerate(('Control', 'Knockout')):
+        ax.plot(x, 9 * np.exp(-(x - 20) ** 2) + (4 + k) * np.exp(-(x - 31.05) ** 2), label = name)
+    return fig, ax
+
+
+def test_an_inset_enlarges_its_axes_marks_where_it_covers_none():
+    fig, ax = chromatogram(palette = 'poster')
+    sub = ax.inset((29, 34))
+    fig.layout()
+    # As wide as asked with its labels, inside the plot area, away from the curves and from the part it enlarges
+    x0, y0, w, h = ax.rect
+    left, right, bottom, top = sub._margins()
+    x, y, wide, tall = sub.rect
+    assert x0 <= x - left and x + wide + right <= x0 + w + 1e-6
+    assert y0 <= y - bottom and y + tall + top <= y0 + h + 1e-6
+    ink = np.concatenate([ax.boxes(), sub._part()])
+    across = np.minimum(ink[:, 2], x + wide) - np.maximum(ink[:, 0], x)
+    up = np.minimum(ink[:, 3], y + tall) - np.maximum(ink[:, 1], y)
+    assert not ((across > 0) & (up > 0)).any()
+    # Its y axis fits what shows there, not the taller peak elsewhere
+    assert sub.xlim == (29.0, 34.0) and 5.0 < sub.ylim[1] < 6.0 < ax.ylim[1]
+    # The enlarged curve runs through the inset at its limits, whatever is plotted after the call
+    ax.scatter([31], [2.0])
+    c = fig._canvas()
+    dot = [op for op in c.ops if op['kind'] == 'path' and len(op['path']) == 6 and op.get('fill')]
+    px, py = sub.page(31, 2.0)
+    assert any(abs(np.mean([s[1] for s in op['path'][:-1]]) + op['ctm'][4] - px) < 2 and
+               abs(np.mean([s[2] for s in op['path'][:-1]]) + op['ctm'][5] - py) < 2 for op in dot)
+    # A scale set by hand from zero holds there too, and an inset's own limits come first
+    ax.set_ylim(0)
+    fig.layout()
+    assert sub.ylim[0] == 0.0
+    sub.set_ylim(1, 3)
+    fig.layout()
+    assert sub.ylim == (1.0, 3.0)
+    assert 'An inset enlarges x from 29 to 34 and y from 1 to 3.' in fig.alt_text
+
+
+def test_an_inset_covers_the_labels_of_its_axes():
+    """Labels once stood through an inset that covered their points."""
+    fig, ax = vc.subplots(palette = 'lumen')
+    ax.scatter([0, 5, 10], [0, 5, 10])
+    ax.annotate('Under it', (5, 5))
+    ax.annotate('Beside it', (0, 0))
+    inner = ax.inset(rect = (0.3, 0.3, 0.5, 0.5))
+    inner.plot([0, 1], [0, 1])
+    inner.annotate('On it', (0, 1))
+    ops = fig._canvas(shapes = True).ops
+    at = {op['text']: i for i, op in enumerate(ops) if op['kind'] == 'text'}
+    ground = next(i for i, op in enumerate(ops) if op.get('name') == 'inset')
+    assert max(at['Under it'], at['Beside it']) < ground < at['On it']
+    assert sum(op['kind'] == 'text' and op['text'] == 'Beside it' for op in ops) == 1
+
+
+def test_an_inset_goes_where_it_is_told_and_takes_plots_of_its_own():
+    fig, ax = vc.subplots(figsize = (6, 4))
+    ax.scatter(range(50), range(50))
+    sub = ax.inset(rect = (0.1, 0.6, 0.3, 0.3))
+    sub.hist(np.arange(50) % 7, bins = 7)
+    fig.layout()
+    (x0, y0, w, h), rect = ax.rect, sub.rect
+    assert np.allclose(rect, (x0 + 0.1 * w, y0 + 0.6 * h, 0.3 * w, 0.3 * h))
+    assert 'Inset: A bar chart of 7 bars.' in fig.alt_text and sub._tick_sizes()[0] < ax._tick_sizes()[0]
+    # Left to itself, it keeps clear of a legend inside the axes too
+    fig, ax = chromatogram()
+    ax.legend('upper right')
+    sub = ax.inset(size = (0.3, 0.3))
+    sub.plot([1, 2], [1, 2])
+    fig.layout()
+    tw, th = ax._legend_grid()[1]
+    left, top = ax._legend_corner(tw, th)
+    x, y, wide, tall = sub.rect
+    assert x + wide < left or y + tall < top - th
+
+
+def test_an_inset_says_what_it_cannot_take():
+    fig, ax = chromatogram()
+    calls = len(fig._calls)
+    for wrong in (dict(rect = (0, 0, 1)), dict(rect = (0, 0, 0, 1)), dict(size = 0.4), dict(size = (0.4, math.nan)),
+                  dict(xlim = (1, 2, 3)), dict(xlim = (math.nan, 2))):
+        with pytest.raises((ValueError, TypeError)):
+            ax.inset(**wrong)
+        assert len(fig.axes) == 1 and len(fig._calls) == calls
+    with pytest.raises(ValueError, match = 'no inset of its own'):
+        ax.inset().inset()
+    ax.set_polar(60)
+    with pytest.raises(ValueError, match = 'not of polar ones'):
+        ax.inset((1, 2))
+
+
+@pytest.mark.parametrize('name', list(vc.palettes))
+def test_insets_save_reopen_and_spell_out_in_every_palette(name, tmp_path):
+    fig, axes = vc.subplots(1, 3, figsize = (15, 5), palette = name)
+    rng = np.random.default_rng(5)
+    axes[0].stem(np.arange(100, 1000, 9), rng.gamma(1, 10, 100))
+    axes[0].inset((400, 500), rect = (0.5, 0.6, 0.45, 0.3)).annotate('peak', (451, 10))
+    axes[1].scatter(rng.lognormal(0, 1, 300), rng.lognormal(0, 1, 300), hue = ['a', 'b'] * 150)
+    axes[1].set_xscale('log')
+    axes[1].inset((1, 2), (0, 2))
+    axes[2].heatmap(rng.normal(size = (8, 8)))
+    axes[2].inset(rect = (0.5, 0.5, 0.3, 0.3)).bar(['u', 'v'], [1, 2])
+    svg = fig.to_svg()
+    assert not re.search(r'[" ,(]nan', svg) and fig.to_svg() == svg and fig.in_palette(name).to_svg() == svg
+    for ext in ('png', 'pdf', 'svg', 'pptx', 'eps'):
+        fig.save(tmp_path / f'f.{ext}')
+        if ext in ('png', 'pdf', 'svg'):
+            assert vc.open(tmp_path / f'f.{ext}').to_svg() == svg
+    spelled = {}
+    exec(fig.to_code(), spelled)
+    assert spelled['fig'].to_svg() == svg and '.inset(' in fig.to_code()
+    assert '<svg' in fig.to_svg(interactive = True) and '<svg' in fig.in_palette(fig.pal.dark()).to_svg()
+    page = vc.compose([[fig, chromatogram(palette = name)[0]]], figsize = (180, 60), unit = 'mm')
+    page.save(tmp_path / 'page.png')
+    assert vc.open(tmp_path / 'page.png').to_svg() == page.to_svg()
+
+
+def test_polar_axes_stay_whole_under_the_widgets_wheel():
+    pytest.importorskip('anywidget')
+    fig, axes = vc.subplots(1, 2)
+    axes[0].scatter([1, 2], [3, 4])
+    axes[1].scatter([1, 2], [3, 4])
+    axes[1].set_polar(24)
+    assert [len(a['rect']) for a in fig.widget().axes] == [4, 0]
+
+
+def test_a_networks_edges_stay_readable_and_cast_no_shadow():
+    from viscose.palettes import apca
+    pairs = [(f'n{i}', f'n{i + 1}', {'step': f'e{i}'}) for i in range(9)]
+    for name in vc.palettes:
+        fig, ax = vc.network(pairs, palette = name, edge_hue = 'step', directed = True)
+        ops = [op for op in fig._canvas(shapes = True).ops if (op.get('artist') or '').startswith('edges')]
+        edges = next(a for a in ax.artists if a['kind'] == 'edges')
+        assert min(apca(v, fig.pal.color('paper')) for v in edges['rgb']) >= 30, name
+        assert ops and not any(op.get('mark') for op in ops)
+    # Colors given by hand stay, as long as a thin line in them can be seen
+    fig, ax = vc.network(pairs[:2], edge_hue = 'step', edge_colors = ['b1', 'a2'], directed = True)
+    fig.layout()
+    assert ax.artists[0]['rgb'] == [fig.pal.color('b1'), fig.pal.color('a2')]
+
+
+def test_edge_labels_keep_clear_of_nodes_and_each_other():
+    pairs = [('root', f'n{i}', {'step': f'Neu5Ac(a2-{i})'}) for i in range(5)]
+    fig, ax = vc.network(pairs, edge_labels = 'step', directed = True)
+    fig.layout()
+    with vc.text.family(fig.pal.font, *fig._type_range()):
+        _, _, borders, _, notes, _ = ax._net_plan(ax.artists[-1]['net'])
+        boxes = [b[:4] for b in borders] + [(x, y, x + width(v['step'], size, fig.pal.text_bold), y + CAP_HEIGHT * size)
+                                            for (_, x, y, size), (_, _, v) in zip(notes, pairs)]
+    for a, b in itertools.combinations(boxes, 2):
+        assert min(a[2], b[2]) - max(a[0], b[0]) < 0.1 or min(a[3], b[3]) - max(a[1], b[1]) < 0.1
+
+
+def test_scatter_writes_names_beside_their_points_without_overlap():
+    rng = np.random.default_rng(8)
+    x, y = rng.normal(0, 1, 300), rng.normal(0, 1, 300)
+    genes = [f'Gene{i}' for i in range(300)]
+    top = [genes[i] for i in np.argsort(-y)[:25]]
+    fig, ax = vc.subplots(figsize = (7, 6))
+    ax.scatter(x, y, names = genes, annotate = top)
+    svg = fig.to_svg()
+    assert fig.to_svg() == svg
+    notes = [a for a in ax.artists if a['kind'] == 'text']
+    assert sorted(a['s'] for a in notes) == sorted(top)
+    x0, y0, w, h = ax.rect
+    with vc.text.family(fig.pal.font, *fig._type_range()):
+        spots, boxes = ax._place_names(), []
+        for a in notes:
+            left, middle, leader, _ = spots[id(a)]
+            tw, size = ax._note_size(a)[0], a['size']
+            boxes.append((left, middle - 0.6 * size, left + tw, middle + 0.4 * size))
+            # Inside the plot, beside its point or joined to it by a hairline
+            px, py = ax.page(a['x'], a['y'])
+            assert x0 <= left and left + tw <= x0 + w and y0 <= middle <= y0 + h
+            away = math.hypot(max(left - px, 0, px - left - tw), max(abs(middle - py) - 0.5 * size, 0))
+            assert leader is not None or away < 14
+    for a, b in itertools.combinations(boxes, 2):
+        assert min(a[2], b[2]) <= max(a[0], b[0]) or min(a[3], b[3]) <= max(a[1], b[1])
+    # Few points are all named with True, right of each where nothing is in the way
+    fig, ax = vc.subplots()
+    ax.scatter([1, 2, 3], [1, 2, 3], names = ['a', 'b', None], annotate = True)
+    fig.layout()
+    with vc.text.family(fig.pal.font, *fig._type_range()):
+        spots = ax._place_names()
+    for a in (a for a in ax.artists if a['kind'] == 'text'):
+        px, py = ax.page(a['x'], a['y'])
+        assert a['s'] in 'ab' and 0 < spots[id(a)][0] - px < 12 and abs(spots[id(a)][1] - py) < 1
+    with pytest.raises(ValueError, match = "'z', which none of the points"):
+        ax.scatter([1], [2], names = ['a'], annotate = ['z'])
+    with pytest.raises(ValueError, match = 'the names of points'):
+        ax.scatter([1], [2], annotate = True)
+    with pytest.raises(ValueError, match = "True, False, or 'free'"):
+        ax.annotate('a', (1, 1), spread = 'around')
+
+
+def test_free_labels_keep_clear_of_drawings_legends_and_zoomed_out_points(tmp_path):
+    fig, ax = vc.subplots(figsize = (6, 5))
+    rng = np.random.default_rng(2)
+    x, y = rng.normal(0, 1, 60), rng.normal(0, 1, 60)
+    ax.scatter(x, y, hue = ['a'] * 30 + ['b'] * 30, names = [str(i) for i in range(60)], annotate = ['3', '40'])
+    ax.annotate('bead', (x[5], y[5]), glyph = beads, spread = True)
+    ax.annotate('note', (x[9], y[9]), spread = 'free')
+    svg = fig.to_svg()
+    for ext in ('png', 'svg', 'pptx', 'pdf'):
+        fig.save(tmp_path / f'f.{ext}')
+    assert vc.open(tmp_path / 'f.png', functions = {'beads': beads}).to_svg() == svg == fig.to_svg()
+    assert len(ax.boxes()) > 60
+    # A label whose point leaves the limits goes with it
+    ax.set_xlim(x[9] - 0.01, x[9] + 0.01)
+    ax.set_ylim(y[9] - 0.01, y[9] + 0.01)
+    fig.layout()
+    with vc.text.family(fig.pal.font, *fig._type_range()):
+        assert len(ax._place_names()) == 1
+    # A figure editor's drag pins it where it was dropped
+    fig, ax = vc.subplots()
+    ax.scatter([1, 2], [1, 2])
+    ax.annotate('note', (1, 1), spread = 'free')
+    fig.layout()
+    e = next(e for e in fig.elements() if e.kind == 'note')
+    moved = fig.drag(e, 30, 20)
+    assert moved._calls[-1][3]['pin'] is True and not moved._calls[-1][3].get('spread')
+    after = next(e for e in moved.elements() if e.kind == 'note')
+    assert np.allclose(np.subtract(after.box, e.box)[:2], (30, 20), atol = 1)
+
+
+def test_stars_write_p_values_as_papers_do():
+    assert [vc.stars(p) for p in (0.2, 0.049, 0.0099, 1e-9, math.nan)] == ['', '*', '**', '***', '']
+    assert vc.stars(0.2, ns = 'ns') == 'ns' and vc.stars(None) == ''
+    assert vc.stars([[0.2, 0.04], [None, 0.0004]]).tolist() == [['', '*'], ['', '***']]
+    assert vc.stars(0.04, levels = (0.1, 0.05)) == '**'
+
+
+def test_heatmap_cells_take_a_table_of_labels_and_outlines(tmp_path):
+    import pandas as pd
+    m = pd.DataFrame([[1.0, -2.0], [np.nan, 0.5]], ['r', 's'], ['u', 'v'])
+    p = pd.DataFrame([[0.2, 0.0001], [0.01, 0.04]], ['r', 's'], ['u', 'v'])
+    fig, ax = vc.subplots(palette = 'ember')
+    ax.heatmap(m, m.columns, m.index, annot = m.round(1).astype(str) + vc.stars(p), boxed = p < 0.05)
+    # An empty cell takes neither label nor outline
+    assert [a['s'] for a in ax.artists if a['kind'] == 'text'] == ['1.0', '-2.0***', '0.5*']
+    assert ax.artists[1]['kind'] == 'boxes' and ax.artists[1]['cells'].tolist() == [[0, 1], [1, 1]]
+    assert 'Outlined: r by v and s by v.' in fig.alt_text
+    svg = fig.to_svg()
+    fig.save(tmp_path / 'h.svg')
+    held = {}
+    exec(fig.to_code(), held)
+    assert vc.open(tmp_path / 'h.svg').to_svg() == svg == held['fig'].to_svg()
+    # Numbers are formatted as the values themselves are
+    fig, ax = vc.subplots()
+    ax.heatmap([[1, 2]], annot = [[10.0, None]], fmt = 'd')
+    assert [a['s'] for a in ax.artists if a['kind'] == 'text'] == ['10']
+    for wrong in (dict(annot = [['a']]), dict(boxed = [True, False])):
+        with pytest.raises(ValueError, match = 'the cells of a table of shape'):
+            ax.heatmap([[1, 2]], **wrong)
+
+
+def test_bars_take_a_text_each_for_their_number():
+    import pandas as pd
+    said = lambda ax: [a['s'] for a in ax.artists if a['kind'] == 'numbers']
+    fig, ax = vc.subplots()
+    ax.bar(['a', 'b', 'c'], [3, 1, 2], bottom = [0, 3, 0], number = ['3', '+1', None])
+    assert said(ax) == [['3', '+1', '']]
+    # From a table's column, each text with its bar, whatever the order
+    table = pd.DataFrame({'x': ['a', 'b', 'a', 'b'], 'y': [1.0, 2, 3, 4], 'h': ['u', 'u', 'v', 'v'], 'n': list('pqrs')})
+    ax = fig.add_subplot(1, 1, 1)
+    ax.bar(table[:2], 'x', 'y', order = ['b', 'a'], number = 'n')
+    assert said(ax) == [['q', 'p']]
+    ax = fig.add_subplot(1, 1, 1)
+    ax.bar(table, 'x', 'y', hue = 'h', number = 'n')
+    assert said(ax) == [['p', 'r', 'q', 's']]
+    ax = fig.add_subplot(1, 1, 1)
+    ax.barh(table, 'x', 'y', hue = 'h', stacked = True, number = 'n')
+    assert said(ax) == [['p', 'q'], ['r', 's']]
+    ax = fig.add_subplot(1, 1, 1)
+    ax.stacked_bar(['a', 'b'], [[1, 2], [3, 4]], number = [['p', 'q'], ['r', '']])
+    assert said(ax) == [['p', 'r'], ['q', '']]
+    with pytest.raises(ValueError, match = 'one text per bar'):
+        ax.bar(['a', 'b'], [1, 2], number = ['1'])
+    with pytest.raises(ValueError, match = 'format string'):
+        ax.barplot({'a': [1, 2], 'b': [2, 3]}, number = ['1', '2'])
+    held = {}
+    fig, ax = vc.subplots()
+    ax.bar(['a', 'b'], [3, 1], number = ['3', '+1'])
+    exec(fig.to_code(), held)
+    assert held['fig'].to_svg() == fig.to_svg()
+
+
+def test_column_names_may_come_before_their_table():
+    import pandas as pd
+    table = pd.DataFrame({'a': [1.0, 2, 3, 4], 'b': [2.0, 3, 5, 4], 'c': list('uuvv')})
+    for method, args in (('regplot', ('a', 'b')), ('lineplot', ('a', 'b')), ('barplot', ('c', 'b')),
+                         ('kdeplot', ('a', )), ('boxplot', ('c', 'b')), ('ecdfplot', ('a', ))):
+        found = []
+        for given in (lambda f: f(*args, data = table), lambda f: f(table, **dict(zip('xy', args)))):
+            fig, ax = vc.subplots()
+            given(getattr(ax, method))
+            found.append(fig.to_svg())
+            held = {}
+            exec(fig.to_code(), held)
+            assert held['fig'].to_svg() == found[-1]
+        assert found[0].count('<path') == found[1].count('<path') > 0
+        assert fig.edit(next(e for e in fig.elements() if e.kind == 'marks'), alpha = 0.5) is not None
+
+
+def test_names_take_smaller_type_before_any_goes():
+    names = ['Gene%d' % i for i in range(26)]
+    fig, ax = vc.subplots(figsize = (4, 5), palette = 'lumen')
+    ax.barh(names, range(26))
+    svg = fig.to_svg()
+    assert ax.ylabels == names and fig.pal.tick_size * 0.8 <= ax._tick_sizes()[1] < fig.pal.tick_size
+    assert fig.to_svg() == svg
+    # Far too many still thin, as does a size set by hand, and numbers never shrink
+    for n, options in ((80, {}), (26, {'labelsize': fig.pal.tick_size})):
+        fig, ax = vc.subplots(figsize = (4, 5), palette = 'lumen')
+        ax.barh(['Gene%d' % i for i in range(n)], range(n))
+        ax.tick_params('y', **options)
+        fig.layout()
+        assert len(ax.ylabels) < n and ax._tick_sizes()[1] == fig.pal.tick_size
+    # Names broken into lines stay level where a little smaller type lets them
+    fig, ax = vc.subplots(figsize = (6, 4.2), palette = 'lumen')
+    ax.bar(['glycowork\nv1.9', 'Welch\n+ flat', '+ variance\nmoderation', '+ implied\ncalls', 'Approach\n1'], [1] * 5)
+    ax.set_ylabel('Estimated true positives')
+    ax.set_yticks([0, 1], ['0', '1,000'])
+    fig.layout()
+    assert ax.xrot == 0.0 and 0.8 <= ax._tick_sizes()[0] / fig.pal.tick_size < 1.0
+
+
+def test_a_color_bars_long_name_stays_on_the_page():
+    for name in ('log2 fold change in flux share', 'log2 fold change in flux share, KO against WT'):
+        fig, ax = vc.subplots(figsize = (4, 2.8), palette = 'poster')
+        ax.heatmap(np.eye(4), colorbar = True, colorbar_label = name)
+        box = next(e for e in fig.elements() if e.kind == 'colorbar').box
+        # Its top tick label stands half a line over the bar
+        assert box[3] <= ax.rect[1] + ax.rect[3] + 5 and box[1] >= 0
+
+
+def test_edge_labels_stand_where_no_other_edge_runs():
+    # Six reactions leave one node along a common trunk, where a label could belong to any of them
+    graph = [('root', f'leaf {i}', {'diffs': f'Fuc(a1-{i})'}) for i in range(6)]
+    fig, ax = vc.subplots(figsize = (9, 4), palette = 'lumen')
+    ax.network(graph, edge_labels = 'diffs', layout = 'layered', direction = 'down')
+    _, _, _, edges, notes, _ = network_plan(ax)
+    with vc.text.family(fig.pal.font, *fig._type_range()):
+        for i, (_, x, y, size) in enumerate(notes):
+            w, h = vc.text.width(f'Fuc(a1-{i})', size), vc.text.CAP_HEIGHT * size
+            for j, (steps, _, _) in enumerate(edges):
+                px, py = vc.marks.traced(steps).T
+                inside = ((px > x) & (px < x + w) & (py > y) & (py < y + h)).any()
+                assert inside if i == j else not inside
+    # The head of a thick edge stays in proportion to it
+    fig, ax = vc.subplots(palette = 'lumen')
+    ax.network([('a', 'b'), ('b', 'c')], edge_width = [1, 9], directed = True)
+    thin, thick = [(math.hypot(*tips[0][2:]), lw) for _, tips, lw in network_plan(ax)[3]]
+    assert thin[0] < thick[0] < 4 * thick[1]
+    # Nothing left of a filtered network draws as nothing
+    fig, ax = vc.network([])
+    assert not ax.artists and '<svg' in fig.to_svg()
+    # An edge breaks off for its label, so that a thick one does not run on between the letters
+    gaps = []
+    for label in ('binds', ''):
+        fig, ax = vc.subplots(palette = 'poster')
+        ax.network([('a', 'b')], edge_labels = [label], widths = (9, 9), edge_width = [1])
+        gaps.append([v for v in fig.to_svg().split('\n') if 'fill="#FFFFFF" /></g>' in v and 'transform' not in v])
+    assert [len(v) for v in gaps] == [1, 0]
+
+
+def test_a_protein_track_settles_in_its_rows(tmp_path):
+    # How much a row needs over its backbone follows from the page, which the first layout does not know yet
+    fig, ax = vc.subplots(figsize = (4, 3), palette = 'lumen')
+    ax.protein(500, domains = [(1, 100, 'A'), (400, 500, 'B')], spans = [(20, 60, 'pep'), (40, 90, 'pep2')])
+    svg = fig.to_svg()
+    fig.save(tmp_path / 'track.svg')
+    assert fig.to_svg() == svg and vc.open(tmp_path / 'track.svg').to_svg() == svg
+    # A name that the chart gave its axis changes like one given by hand
+    named = next(e for e in fig.elements() if e.kind == 'xname')
+    assert fig.edit(named, text = 'Position').axes[0].xlabel == 'Position'
+    # One motif needs no name
+    ax.protein('ANVTANAT', motifs = 'N[^P][ST]')
+    assert ax.artists[-1]['track']['marked'] == [(0, 'N[^P][ST]', [2, 6])]
+
+
+def test_empty_axes_become_interactive_svgs():
+    from xml.etree import ElementTree
+    fig, ax = vc.subplots()
+    ax.off()
+    for svg in (fig.to_svg(interactive = True), fig.to_svg(themes = True)):
+        assert ElementTree.fromstring(svg).tag.endswith('svg')
+
+
+def test_a_table_keeps_its_columns_and_edits_find_their_place(tmp_path):
+    pd = pytest.importorskip('pandas')
+    data = pd.DataFrame({'day': [1, 2, 3, 1, 2, 3], 'count': [2, 4, 3, 5, 6, 9], 'site': list('aaabbb'), 'rest': 0})
+    for draw in (lambda ax: ax.step('day', 'count', data = data), lambda ax: ax.step(data, 'day', 'count'),
+                 lambda ax: ax.plot(data, 'day', 'count', hue = 'site')):
+        fig, ax = vc.subplots(palette = 'lumen')
+        draw(ax)
+        svg = fig.to_svg()
+        fig.save(tmp_path / 'table.svg')
+        assert vc.open(tmp_path / 'table.svg').to_svg() == svg and 'rest' not in fig.to_code()
+        for e in fig.elements():
+            if e.kind == 'marks':
+                assert fig.edit(e, color = 'a3').to_svg() != svg
+
+
+def test_an_ecdf_of_many_values_stays_exact_to_the_page():
+    v = np.exp(np.random.default_rng(4).normal(0, 2, 60_000))
+    at = np.quantile(v, np.linspace(0.001, 0.999, 500))
+    below = np.searchsorted(np.sort(v), at, side = 'right')
+    for scale in ('linear', 'log'):
+        fig, ax = vc.subplots(palette = 'lumen')
+        ax.set_xscale(scale)
+        # What is zero or below has no place on a logarithmic axis, but counts
+        off = 2 * (scale == 'log')
+        ax.ecdfplot(np.r_[v, [0.0, -1.0][:off]])
+        true = (below + off) / (v.size + off)
+        line = ax.artists[-1]
+        assert 100 < len(line['x']) < 9000 and line['y'][0] == off / (v.size + off) and line['y'][-1] == 1
+        assert np.abs(line['y'][np.searchsorted(line['x'], at, side = 'right') - 1] - true).max() <= 1 / 2000
+
+
+@pytest.mark.parametrize('method', ['scatter', 'plot', 'lineplot', 'regplot', 'kdeplot', 'ecdfplot', 'hist'])
+def test_a_group_takes_a_color_of_its_own_in_the_editor(method):
+    pd = pytest.importorskip('pandas')
+    x = np.random.default_rng(2).normal(size = (2, 30))
+    data = pd.DataFrame({'x': x[0], 'y': x[1], 'site': ['one', 'two', 'three'] * 10})
+    fig, ax = vc.subplots(palette = 'lumen')
+    getattr(ax, method)(data, 'x', hue = 'site', **({} if method in ('kdeplot', 'ecdfplot', 'hist') else {'y': 'y'}))
+    groups = {e.key: e for e in fig.elements() if e.kind == 'marks'}
+    assert list(groups) == ['one', 'two', 'three'] and all(
+        fig.properties(e)['color'] is None and 'label' not in fig.properties(e) for e in groups.values())
+    edited = fig.edit(groups['two'], color = 'a3')
+    assert edited._calls[0][3]['colors'] == {'one': 'a1', 'two': 'a3', 'three': 'a0'}
+    assert edited.properties(groups['two'])['color'] == 'a3' and edited.edit(groups['two'], color = None).to_png(
+        40) == fig.to_png(40) != edited.to_png(40)
+    assert fig.edit(groups['two'], highlit = True).axes[0]._focus == {'two'}
+
+
+def test_no_color_is_offered_that_would_do_nothing():
+    fig, axes = vc.subplots(1, 3, palette = 'lumen')
+    axes[0].scatter([1, 2], [3, 4], c = [5, 6])
+    axes[1].bar(['p', 'q'] * 2, [1, 2, 3, 4], hue = ['h', 'h', 'i', 'i'])
+    axes[2].network([('a', 'b')], hue = {'a': 'one', 'b': 'two'})
+    assert not any('color' in fig.properties(e) for e in fig.elements() if e.kind == 'marks')
+
+
+@pytest.mark.parametrize('method', ['boxplot', 'violinplot', 'barplot', 'pointplot', 'kdeplot', 'ecdfplot'])
+def test_a_wide_table_keeps_every_column_it_draws(method, tmp_path):
+    """A word that is also a column's name, such as highlight's, once threw the other columns out of the file."""
+    pd = pytest.importorskip('pandas')
+    wide = pd.DataFrame(np.random.default_rng(0).normal(5, 1, (20, 3)), columns = ['ctl', 'trt', 'h'])
+    fig, ax = vc.subplots(palette = 'lumen')
+    kwargs = {'colors': {'ctl': 'a1', 'trt': 'b1', 'h': 'a3'}} if method == 'ecdfplot' else {'highlight': 'trt'}
+    getattr(ax, method)(wide, **kwargs, **({'orient': 'h'} if method in ('boxplot', 'barplot') else {}))
+    fig.save(tmp_path / 'w.svg')
+    assert vc.open(tmp_path / 'w.svg').to_svg() == fig.to_svg()
+    space = {}
+    exec(fig.to_code(), space)
+    assert space['fig'].to_svg() == fig.to_svg()
+    # A list of columns as an Index counts as naming them
+    fig, ax = vc.subplots(palette = 'lumen')
+    ax.plot(wide.assign(t = np.arange(20.0), rest = 'x' * 1000), x = 't', y = wide.columns[:2])
+    fig.save(tmp_path / 'y.svg')
+    assert vc.open(tmp_path / 'y.svg').to_svg() == fig.to_svg() and 'x' * 1000 not in fig.to_code()
+
+
+def test_facets_give_a_level_one_marker_and_one_area():
+    data = {'p': ['P1'] * 4 + ['P2'] * 4, 'x': range(8), 'y': range(8), 'kind': list('ababbccb')}
+    for by in ('style', 'size'):
+        _, axes = vc.facet(data, 'scatter', col = 'p', x = 'x', y = 'y', palette = 'lumen', **{by: 'kind'})
+        given = [{i[0]: i[3:5] for i in ax.legend_items} for ax in axes]
+        assert given[0]['b'] == given[1]['b'] and given[0]['b'] != given[0]['a']
+    ax = vc.subplots()[1].scatter([1, 2], [1, 2], size = ['s', 'l'], sizes = {'s': 10, 'l': 90})
+    assert sorted(float(np.max(a['s'])) for a in ax.artists) == [10.0, 90.0] or float(np.max(ax.artists[0]['s'])) == 90
+    with pytest.raises(ValueError, match = 'sizes has nothing for l'):
+        vc.subplots()[1].scatter([1, 2], [1, 2], size = ['s', 'l'], sizes = {'s': 10})
+
+
+def test_facets_keep_places_and_bins():
+    years = {'p': list('aabb'), 'year': [2000, 2010, 2001, 2010], 'n': [1, 2, 3, 4]}
+    for kind, along in (('bar', 'x'), ('barh', 'y')):
+        _, axes = vc.facet(years, kind, col = 'p', **{along: 'year', 'xy'.replace(along, ''): 'n'})
+        assert [np.asarray(ax.artists[0]['x']).tolist() for ax in axes] == [[2000, 2010], [2001, 2010]]
+    values = np.r_[np.linspace(0, 1, 50), np.linspace(0, 10, 50)]
+    _, axes = vc.facet({'p': ['a'] * 50 + ['b'] * 50, 'v': values}, 'hist', col = 'p', x = 'v', bins = 10)
+    first, second = (ax.artists[0] for ax in axes)
+    assert np.allclose(first['x'], second['x']) and np.allclose(first['w'], second['w']) and len(first['x']) == 10
+    with pytest.raises(ValueError, match = "no column 'nope'"):
+        vc.facet(years, 'bar', col = 'p', x = 'year', y = 'nope')
+
+
+def test_numbers_among_missing_ones_stay_numbers():
+    pd = pytest.importorskip('pandas')
+    given = [0, 1, 24, None]
+    ax = vc.subplots()[1].lineplot(x = given, y = [1, 2, 3, 4])
+    assert ax.artists[-1]['x'].tolist() == [0, 1, 24]
+    wide = pd.DataFrame({'a': [1.0, 2.0, 3.0], 'b': pd.Series([1, None, 3], dtype = object)})
+    assert [len(v) for v in vc.subplots()[1].barplot(wide).artists[0]['groups']] == [2, 2]
+    for method in ('kdeplot', 'ecdfplot', 'hist'):
+        getattr(vc.subplots()[1], method)([1.0, 2.0, pd.NA, 4.0])
+    # A filtered column has no first entry by the label 0
+    column = pd.Series(np.arange(20.0))
+    for method in ('kdeplot', 'ecdfplot'):
+        assert getattr(vc.subplots()[1], method)(column[column > 6]).artists
+
+
+def test_mistakes_with_tables_raise_at_the_call():
+    table = {'k': ['a', 'a', 'b'], 'v': [1, 2, 3], 'w': ['x', 'y', 'z']}
+    for method, args, said in (
+            ('lineplot', dict(x = 'k', y = 'v'), 'no table'), ('barplot', dict(x = 'k', y = 'v'), 'no table'),
+            ('kdeplot', dict(x = 'v'), 'no table'), ('kdeplot', dict(x = 'k', y = 'v'), 'no table'),
+            ('regplot', dict(x = 'k', y = 'v'), 'no table'), ('hist', dict(x = 'v'), 'no table'),
+            ('bar', dict(x = 'k', height = 'v'), 'no table'), ('barh', dict(y = 'k', width = 'v'), 'no table'),
+            ('fill_between', dict(x = 'k', y1 = 'v'), 'no table'),
+            ('barplot', dict(data = table, x = 'k', y = 'w'), 'numbers, got text'),
+            ('lineplot', dict(data = table, x = 'v', y = 'w'), 'numbers, got text'),
+            ('bar', dict(data = table, x = 'k', y = 'v'), 'one value per bar, and a has 2'),
+            ('barplot', dict(data = table, x = 'k', y = 'v', errorbar = ('sd', 2)), 'Only a confidence interval')):
+        with pytest.raises(ValueError, match = said):
+            getattr(vc.subplots()[1], method)(**args)
+
+
+def test_columns_named_by_numbers_work_as_any(tmp_path):
+    pd = pytest.importorskip('pandas')
+    table = pd.DataFrame(np.arange(8.0).reshape(4, 2))
+    fig, axes = vc.subplots(1, 3, palette = 'lumen')
+    axes[0].plot(table)
+    axes[1].scatter(table, x = 0, y = 1)
+    axes[2].bar(table, x = 0, y = 1)
+    assert len(axes[0].artists) == 2 and axes[1].artists[0]['y'].tolist() == [1, 3, 5, 7]
+    assert axes[2].artists[0]['h'].tolist() == [1, 3, 5, 7] and list(table.columns) == [0, 1]
+    fig.save(tmp_path / 'n.svg')
+    assert vc.open(tmp_path / 'n.svg').to_svg() == fig.to_svg()
+    assert len(vc.facet(table.assign(p = list('aabb')), 'scatter', col = 'p', x = 0, y = 1)[1]) == 2
+
+
+def test_a_lone_interval_of_a_line_shows():
+    """A band needs two neighbors, so an interval between points without one drew nothing."""
+    ax = vc.subplots()[1].lineplot(x = [1, 1, 1, 2, 3, 3, 3], y = [1, 2, 3, 2, 3, 4, 5])
+    kinds = {a['kind']: a for a in ax.artists}
+    assert 'band' not in kinds and np.isfinite(kinds['interval']['lo']).tolist() == [True, False, True]
+    ax.figure.to_svg()
+    ax = vc.subplots()[1].lineplot(x = [1, 1, 2, 2, 3, 4, 4], y = [1, 2, 3, 2, 3, 4, 5])
+    kinds = {a['kind']: a for a in ax.artists}
+    assert np.isfinite(kinds['band']['y1']).tolist() == [True, True, False, False]
+    assert np.isfinite(kinds['interval']['lo']).tolist() == [False, False, False, True]
+
+
+def test_a_level_without_data_leaves_the_others_their_colors():
+    pd = pytest.importorskip('pandas')
+    hue = pd.Categorical(['a', 'b'] * 10, categories = ['a', 'none', 'b'])
+    table = pd.DataFrame({'x': np.arange(20.0), 'y': np.random.default_rng(1).normal(size = 20), 'g': hue})
+    for method, args in (('scatter', 'xy'), ('lineplot', 'xy'), ('regplot', 'xy'), ('kdeplot', 'x'), ('ecdfplot', 'x')):
+        fig, ax = vc.subplots(palette = 'lumen')
+        getattr(ax, method)(table, **{k: k for k in args}, hue = 'g')
+        fig.to_svg()
+        made = fig.edit(next(e for e in fig.elements() if e.kind == 'marks' and e.key == 'b'), color = 'a3')
+        assert made._calls[0][3]['colors']['b'] == 'a3'
+
+
+def test_a_hue_along_a_scale_keeps_the_sides_of_a_jointplot():
+    rng = np.random.default_rng(3)
+    _, axes = vc.jointplot(x = rng.normal(size = 30), y = rng.normal(size = 30), hue = rng.normal(size = 30))
+    assert [len(ax.artists) > 0 for ax in axes] == [True] * 3
+    assert sum(a['kind'] == 'density' for a in axes[1].artists) == 1
+
+
+def test_dates_bound_a_density_along_their_own_axis():
+    days = np.datetime64('2024-01-01') + np.arange(60)
+    ax = vc.subplots()[1].kdeplot(y = days, clip = (np.datetime64('2024-01-05'), None))
+    assert ax._dates == {'x': False, 'y': True}
+    vc.subplots()[1].kdeplot(x = days, y = np.arange(60.0) ** 1.5, clip = ((np.datetime64('2024-01-05'), None), None))
+
+
+def test_an_ecdf_counts_what_a_logarithmic_axis_leaves_out():
+    for before in (True, False):
+        ax = vc.subplots()[1]
+        for step in (lambda: ax.set_xscale('log'), lambda: ax.ecdfplot([0, 0, 1, 10, 100]))[::1 if before else -1]:
+            step()
+        line = ax.artists[-1]
+        at = np.searchsorted(line['x'], 1.0, side = 'right') - 1
+        assert line['y'][at] == 0.6
+        ax.figure.to_svg()
+
+
+def test_a_number_clears_the_whisker_on_a_turned_axis_with_a_bracket():
+    fig, ax = vc.subplots(palette = 'lumen')
+    ax.barplot({'a': [3.0, 4.0, 5.0], 'b': [6.0, 7.0, 9.0]}, number = True)
+    ax.bracket('a', 'b', 0.01)
+    ax.invert_yaxis()
+    fig.layout()
+    whisker = next(a for a in ax.artists if a['kind'] == 'interval')
+    with vc.text.family(fig.pal.font, *fig._type_range()):
+        for i, _, _, y, size, _ in ax._number_spots(next(a for a in ax.artists if a['kind'] == 'numbers')):
+            foot, head = sorted(float(ax._ty(whisker[k][i])) for k in ('lo', 'hi'))
+            assert y >= head or y + vc.text.CAP_HEIGHT * size <= foot
+
+
+@pytest.mark.parametrize('name', NAMES)
+def test_one_grouping_as_color_shape_and_area_takes_one_entry_per_level(name):
+    x, k = np.arange(9.0), list('abc') * 3
+    ax = vc.subplots(palette = name)[1].scatter(x, x, hue = k, style = k, size = k, legend = 'right')
+    assert [(i[0], i[4]) for i in ax.legend_items] == [('a', 20), ('b', 90), ('c', 160)]
+    assert len({i[3] for i in ax.legend_items}) == len({i[1] for i in ax.legend_items}) == 3
+    ax.figure.to_svg()
+    ax = vc.subplots(palette = name)[1].scatter(x, x, style = k, size = k)
+    assert [(i[0], i[4]) for i in ax.legend_items] == [('a', 20), ('b', 90), ('c', 160)]
+    # Two groupings that differ in one point stay apart, each under its own name
+    other = ['b', *k[1:]]
+    ax = vc.subplots(palette = name)[1].scatter(x, x, hue = k, style = other)
+    assert [i[0] for i in ax.legend_items] == ['Color', 'a', 'b', 'c', 'Shape', 'b', 'c', 'a']
+    fig, _ = vc.facet({'x': x, 'k': k, 'p': list('ppppppqqq')}, 'scatter', col = 'p', x = 'x', y = 'x', hue = 'k',
+                      style = 'k', palette = name)
+    assert [e.key for e in fig.elements() if e.kind == 'legend' and e.key] == list('abc')
+
+
+@pytest.mark.parametrize('method', ['boxplot', 'stripplot', 'violinplot', 'barplot', 'pointplot'])
+def test_group_plots_take_their_columns_right_after_the_table(method, tmp_path):
+    table = {'g': list('aabb') * 3, 'v': np.arange(12.0)}
+    drawn = []
+    for args, kwargs in (((table, 'g', 'v'), {}), (('g', 'v'), {'data': table}), ((table, ), {'x': 'g', 'y': 'v'})):
+        fig, ax = vc.subplots(palette = 'lumen')
+        getattr(ax, method)(*args, **kwargs)
+        drawn.append(fig.to_svg())
+    assert len(set(drawn)) == 1
+    fig.save(tmp_path / 'g.svg')
+    assert vc.open(tmp_path / 'g.svg').to_svg() == drawn[0]
+
+
+def test_pandas_splits_by_the_column_it_names():
+    """df.plot.hist(column = 'a', by = 'g'), as pandas' own manual calls it, met an error about its arguments."""
+    pd = pytest.importorskip('pandas')
+    table = pd.DataFrame(np.random.default_rng(0).normal(size = (60, 3)), columns = list('abc')).assign(
+        g = list('xyz') * 20, h = list('pq') * 30)
+    titles = lambda axes: [ax.title_text for ax in axes if ax.title_text]
+    assert titles(table.plot.hist(column = 'a', by = 'g', backend = 'viscose')) == ['x', 'y', 'z']
+    assert titles(table.plot.hist(column = ['a', 'b'], by = ['g', 'h'], backend = 'viscose')) == [
+        'x, p', 'x, q', 'y, p', 'y, q', 'z, p', 'z, q']
+    assert titles(table.plot.box(column = ['a', 'b'], by = ['g', 'h'], backend = 'viscose')) == ['a', 'b']
+    assert len(table.plot.box(column = ['a', 'b'], backend = 'viscose').artists[0]['groups']) == 2
+    assert len(table.plot.hist(column = 'a', backend = 'viscose').artists) == 1
+
+
+def test_sets_come_as_a_table_with_gaps_and_counts_are_written_in_full():
+    pd = pytest.importorskip('pandas')
+    fig, ax = vc.subplots(palette = 'lumen')
+    ax.venn(pd.DataFrame({'A': [1.0, np.nan, 0], 'B': [0, 1.0, np.nan]}))
+    assert '1 in A alone, 1 in B alone, 0 in A and B' in fig.alt_text
+    for wrong in ({'A': ['yes', 'no'], 'B': ['no', 'yes']}, {'A': [1, -1], 'B': [1, 0]}):
+        with pytest.raises(ValueError, match = 'A table of sets says by yes or no'):
+            vc.subplots()[1].venn(pd.DataFrame(wrong))
+    for count in (math.nan, math.inf):
+        with pytest.raises(ValueError, match = 'from 0 on, got'):
+            vc.subplots()[1].venn({('A', ): count, ('B', ): 4})
+    said = lambda fig: {op.get('text') for op in fig._canvas().ops} | set(fig.alt_text.replace(',', '').split())
+    fig, ax = vc.subplots(palette = 'lumen')
+    ax.venn({('A', ): 100000, ('B', ): 3, ('A', 'B'): 12})
+    assert {'100000', '12', '3'} <= said(fig)
+    fig, ax = vc.subplots(palette = 'lumen')
+    ax.venn({('A', ): 0.1, ('B', ): 0.2, ('A', 'B'): 0.7})
+    assert '0.8' in fig.to_svg() + fig.alt_text and '0.7999' not in fig.to_svg() + fig.alt_text
+    for colors in (['none', 'a1'], [None, 'none']):
+        with pytest.raises(ValueError, match = 'fills its circles'):
+            vc.subplots()[1].venn({'A': {1, 2}, 'B': {2, 3}}, colors = colors)
+
+
+@pytest.mark.parametrize('name', NAMES)
+def test_circles_hold_their_size_beside_long_names_and_an_empty_set(name):
+    def circles(sets, **kwargs):
+        fig, ax = vc.subplots(palette = name, **kwargs)
+        ax.venn(sets)
+        fig.to_svg()
+        return ax, ax.artists[0]['_plan'][1]
+    long = {'A very long name of a set of glycans': {1, 2}, 'Another very long name of glycans': {2, 3}}
+    ax, (found, labels) = circles(long, figsize = (5, 4))
+    assert max(r for _, _, r in found) > 0.18 * ax.rect[3]
+    fig = ax.figure
+    with vc.text.family(fig.pal.font, *fig._type_range()):
+        spans = {}
+        for s, x, y, size, ha, rgb, bold, _, k in labels:
+            if bold:
+                tw = vc.text.width(s, size, fig.pal.title_bold)
+                left = x - {'left': 0.0, 'center': tw / 2, 'right': tw}[ha]
+                spans.setdefault(k, []).append((left, left + tw))
+                assert left > -0.5 and left + tw < fig.width + 0.5
+    (a, b), (c, d) = ((min(v[0] for v in spans[k]), max(v[1] for v in spans[k])) for k in (0, 1))
+    assert b < c or d < a
+    # One word that fits no page is cut, and the circles stay on it
+    ax, (found, _) = circles({'Pneumonoultramicroscopicsilicovolcanoconiosis': range(50), 'B': range(30, 90)},
+                             figsize = (3, 2.4))
+    x0, y0, w, h = ax.rect
+    assert all(r > 5 and x0 - 1 <= x - r and x + r <= x0 + w + 1 for x, _, r in found)
+    _, (found, _) = circles({'A': {1, 2}, 'B': set()})
+    assert found[0][2] == pytest.approx(found[1][2])
+
+
+def test_overlaps_go_by_their_sets_in_any_order():
+    sets = {'A': range(100), 'B': range(50, 180)}
+    # The alt text names the combination as asked, and the names of gradients and shadows come from the alt text
+    untold = lambda fig: re.sub('<desc.*?</desc>|grad[0-9a-z]+', '', fig.to_svg())
+    one, other, plain = (untold(vc.upset(sets, highlight = v, palette = 'lumen')[0]) for v in (
+        'A and B', 'B and A', None))
+    assert one == other != plain
+    drawn = []
+    for held in ('A and B', 'B and A'):
+        fig, ax = vc.subplots(palette = 'lumen')
+        ax.venn(sets, highlight = held)
+        drawn.append(untold(fig))
+    fig, ax = vc.subplots(palette = 'lumen')
+    ax.venn(sets)
+    assert drawn[0] == drawn[1] != untold(fig)
+    with pytest.raises(ValueError, match = 'found no set or combination'):
+        vc.upset(sets, highlight = 'A and C')
+
+
+def test_an_edge_without_an_end_leaves_its_node():
+    pd = pytest.importorskip('pandas')
+    table = pd.DataFrame({'source': ['a', 'b', 'c'], 'target': ['b', np.nan, np.nan], 'l': ['p', None, np.nan]})
+    fig, _ = vc.network(table, edge_labels = 'l', palette = 'lumen')
+    assert fig.alt_text.startswith('A network of 3 nodes and 1 edge: ') and 'nan' not in fig.alt_text + fig.to_svg()
+    # A table's ends are its first two columns unless it has both a source and a target
+    fig, _ = vc.network(pd.DataFrame({'protein': ['a', 'b'], 'source': ['x', 'y']}), palette = 'lumen')
+    assert '4 nodes and 2 edges' in fig.alt_text
+    for kwargs in ({'size': [1, 2, math.inf]}, {'edge_width': [1, math.inf]}):
+        fig, ax = vc.subplots()
+        ax.network([('a', 'b'), ('b', 'c')], **kwargs)
+        fig.to_svg()
+
+
+def test_edges_between_the_same_nodes_stand_apart_unless_they_are_one():
+    nx = pytest.importorskip('networkx')
+    graph = nx.MultiGraph()
+    graph.add_edge('a', 'b', w = 1)
+    graph.add_edge('b', 'a', w = 1)
+    assert '2 edges' in vc.network(graph, edge_width = 'w', palette = 'lumen')[0].alt_text
+    graph = nx.MultiDiGraph()
+    for said in 'xyz':
+        graph.add_edge('a', 'b', l = said)
+    graph.add_edge('b', 'a', l = 'back')
+    fig, ax = vc.network(graph, layout = 'spring', edge_labels = 'l', palette = 'lumen')
+    edges, notes = network_plan(ax)[3:5]
+    assert len({tuple(steps[1][:2]) for steps, _, _ in edges}) == 4
+    assert len({(round(x), round(y)) for _, x, y, _ in notes}) == 4
+    # Listed from either end, with one value for each as listed
+    fig, ax = vc.subplots(palette = 'lumen')
+    ax.network([('a', 'b'), ('b', 'a'), ('b', 'c')], edge_labels = ['p', 'p', 'q'])
+    net = drawn(ax, 'nodes')[0]['net']
+    assert net['pairs'] == [(0, 1), (1, 2)] and net['notes'] == ['p', 'q']
+    for key in (('a', 'b'), ('b', 'a')):
+        ax = vc.subplots()[1]
+        ax.network([('b', 'a')], edge_labels = {key: 'x'})
+        assert drawn(ax, 'nodes')[0]['net']['notes'] == ['x']
+
+
+def test_a_loops_label_stands_beside_its_loop_within_the_page():
+    fig, ax = vc.subplots(palette = 'lumen', figsize = (5, 4))
+    ax.network([('a', 'b'), ('a', 'a')], edge_labels = ['x', 'autophosphorylation'])
+    _, _, _, edges, notes, _ = network_plan(ax)
+    loop = max(v for step in edges[1][0] for v in step[::2])
+    with vc.text.family(fig.pal.font, *fig._type_range()):
+        _, x, _, size = notes[1]
+        right = x + vc.text.width('autophosphorylation', size, fig.pal.text_bold)
+    # The curve reaches less far than the points that bend it
+    assert x < loop < right <= ax.rect[0] + ax.rect[2] + 1
+
+
+def test_edges_in_a_set_come_out_in_one_order():
+    made = [vc.network(v, palette = 'lumen')[0].to_svg() for v in (
+        {('b', 'c'), ('a', 'b'), ('c', 'd')}, [('a', 'b'), ('b', 'c'), ('c', 'd')])]
+    assert made[0] == made[1]
+
+
+def test_diagrams_from_sets_come_out_the_same_in_every_run():
+    """The order of a set changes with each start of Python, and the drawing must not."""
+    code = ('import hashlib, viscose as vc\n'
+            'W = ["alpha", "beta", "gamma", "delta", "eps", "zeta"]\n'
+            'pairs = set(zip(W, W[1:]))\n'
+            'for draw in (lambda ax: ax.network(pairs), lambda ax: ax.network({"nodes": set(W), "edges": [W[:2]]}),\n'
+            '             lambda ax: ax.protein("N" * 200, sites = {"N10", "N50", "N51", "N120"}),\n'
+            '             lambda ax: ax.venn({"A": set(W[:4]), "B": set(W[2:])}, highlight = {"A", "B"})):\n'
+            '    fig, ax = vc.subplots(palette = "lumen")\n'
+            '    draw(ax)\n'
+            '    print(hashlib.md5((fig.to_svg() + fig.to_code()).encode()).hexdigest())\n')
+    told = {subprocess.run([sys.executable, '-c', code], capture_output = True, text = True, check = True, env = {
+        **os.environ, 'PYTHONHASHSEED': seed, 'VISCOSE_NO_VIEWER': '1'}).stdout for seed in ('0', '1', '2')}
+    assert len(told) == 1
+
+
+def test_large_networks_take_seconds():
+    rng = np.random.default_rng(1)
+    edges = [(int(rng.integers(v)), v) for v in range(1, 300)] + [tuple(sorted(v)) for v in rng.choice(300, (300, 2))
+                                                                   .tolist() if v[0] != v[1]]
+    for layout in ('spring', 'layered'):
+        start = time.perf_counter()
+        vc.network(edges, layout = layout, figsize = (8, 8), palette = 'lumen')[0].to_svg()
+        # About a second on a desktop, and a minute and more before
+        assert time.perf_counter() - start < 20
+
+
+def test_a_protein_shows_what_lies_within_its_limits_either_way_around():
+    fig, ax = vc.subplots(palette = 'lumen', figsize = (8, 3))
+    ax.protein(300, sites = [20, 150, 290], domains = [(50, 150, 'Fc')])
+    ax.set_xlim(100, 200)
+    fig.to_svg()
+    pins = ax.artists[0]['track']['_plan'][1]['pins']
+    assert [p is not None for p in pins] == [False, True, False]
+    fig, ax = vc.subplots(palette = 'lumen', figsize = (8, 3))
+    ax.protein(300, sites = [20, 150], domains = [(50, 150, 'Fc')], spans = [(200, 250, 'Tail')])
+    ax.invert_xaxis()
+    fig.to_svg()
+    plan = ax.artists[0]['track']['_plan'][1]
+    assert plan['pins'][0][0] > plan['pins'][1][0] and plan['fits']
+    assert ax.rect[0] <= ax._reach(50, 150)[0] < ax._reach(50, 150)[1] <= ax.rect[0] + ax.rect[2]
+
+
+def test_motifs_come_per_protein_and_with_flags():
+    chains = {'P1': 'NASNGT' * 9, 'P2': 'NGSAAA' * 9}
+    marked = lambda ax: [(row, name, len(starts)) for row, name, starts, *_ in ax.artists[0]['track']['marked']]
+    for motifs in ({'P1': {'Sequon': 'N[^P][ST]'}, 'P2': {'Sequon': 'N[^P][ST]'}}, {'Sequon': 'N[^P][ST]'}):
+        ax = vc.subplots()[1]
+        ax.protein(chains, motifs = motifs)
+        assert marked(ax) == [(0, 'Sequon', 18), (1, 'Sequon', 9)]
+    ax = vc.subplots()[1]
+    ax.protein('NGT' * 20, motifs = '(?i)n[^p][st]')
+    assert [v[2] for v in marked(ax)] == [20]
+    with pytest.raises(ValueError):
+        vc.subplots()[1].protein('NGT' * 20, motifs = 'N[^P')
+    with pytest.raises(ValueError, match = 'hue names residue 10'):
+        vc.subplots()[1].protein(300, sites = [5, 9], hue = {5: 'p', 10: 'q'})
+
+
+def test_an_enlarged_part_takes_its_heights_from_what_shows_in_it():
+    fig, ax = vc.subplots(palette = 'lumen')
+    ax.plot([0, 100], [0, 100])
+    inset = ax.inset(xlim = (40, 60))
+    fig.layout()
+    assert inset.ylim == pytest.approx((39, 61))
+    fig, ax = vc.subplots(palette = 'lumen')
+    ax.scatter([1, 2, 3, 90], [1, 2, 3, 90])
+    ax.errorbar([1, 2, 3, 90], [1, 2, 3, 90], [0.1, 0.2, 0.3, 40])
+    inset = ax.inset(xlim = (0, 4))
+    fig.layout()
+    assert 0.5 < inset.ylim[0] < 0.9 and 3.3 < inset.ylim[1] < 3.6
+    for change in ('set_yscale', 'set_xscale', 'invert_yaxis', 'invert_xaxis'):
+        with pytest.raises(ValueError, match = 'enlarges a part'):
+            getattr(inset, change)(*['log'] * change.startswith('set'))
+
+
+def test_insets_keep_clear_of_each_other_and_of_names_beside_lines(tmp_path):
+    fig, ax = vc.subplots(palette = 'lumen', figsize = (5, 4))
+    ax.scatter(np.arange(20), np.arange(20) ** 2)
+    a, b = ax.inset(xlim = (2, 5)), ax.inset(xlim = (10, 12))
+    fig.save(tmp_path / 'a.svg')
+    fig.save(tmp_path / 'b.svg')
+    assert (tmp_path / 'a.svg').read_bytes() == (tmp_path / 'b.svg').read_bytes()
+    (l, b0, r, t), (k, c, s, u) = a._ground, b._ground
+    assert r <= k + 1 or s <= l + 1 or t <= c + 1 or u <= b0 + 1
+    fig, ax = vc.subplots(palette = 'lumen', figsize = (5, 4))
+    ax.plot([0, 10], [0, 9], label = 'Series one')
+    ax.legend()
+    ax.inset(rect = (0.55, 0.4, 0.45, 0.6)).plot([0, 1], [1, 0])
+    fig.layout()
+    [left, *_] = next(v for a, v in ((a, ax._boxes({id(b) for b in ax.artists if b is not a})) for a in ax.artists)
+                      if a.get('direct') == 'end')[0]
+    sheets = [[x for step in op['path'] for x in step[1::2]] for op in fig._canvas().ops if op['kind'] == 'path' and
+              op['fill'] and op['fill_rgb'] == vc.palettes['lumen'].color('paper')]
+    # The first lies under the marks of the axes, and the last over them
+    sheet = [v for v in sheets if 50 < max(v) - min(v) < 0.9 * fig.width][-1]
+    assert 0 < min(sheet) < left and left - 3 < max(sheet) < left
+
+
+def test_polar_axes_take_a_linear_turn_and_name_the_hours_of_a_day():
+    fig, ax = vc.subplots(palette = 'lumen')
+    ax.set_polar(24, top = 12)
+    ax.scatter([3], [1])
+    fig.layout()
+    assert ax.xlabels == ['12', '15', '18', '21', '0', '3', '6', '9']
+    with pytest.raises(ValueError, match = 'linear'):
+        ax.set_xscale('log')
+    ax.set_yscale('log')
+    fig.to_svg()
+    fig, ax = vc.subplots()
+    ax.plot([1, 2, 3], [1, 2, 3])
+    inset = ax.inset(xlim = (1, 2))
+    for wrong in (ax, inset):
+        with pytest.raises(ValueError, match = 'no inset that enlarges'):
+            wrong.set_polar(24)
+
+
+def test_a_line_that_leaves_polar_axes_ends_at_their_rim():
+    def farthest(draw):
+        fig, ax = vc.subplots(palette = 'poster', figsize = (4, 4))
+        ax.set_polar(24)
+        draw(ax)
+        ax.set_ylim(0, 6)
+        x0, y0, w, h = (fig.layout(), ax.rect)[1]
+        reached = 0.0
+        for op in fig._canvas().ops:
+            if op.get('mark') and op['kind'] == 'path':
+                m = op['ctm']
+                for step in op['path']:
+                    for x, y in zip(step[1::2], step[2::2]) if isinstance(step[0], str) else zip(step[::2], step[1::2]):
+                        reached = max(reached, math.hypot(m[0] * x + m[2] * y + m[4] - x0 - w / 2,
+                                                          m[1] * x + m[3] * y + m[5] - y0 - h / 2))
+        return reached, min(w, h) / 2
+    for draw in (lambda ax: ax.vlines([3], 0, [8]), lambda ax: ax.plot([3, 3], [0, 8])):
+        reached, rim = farthest(draw)
+        assert 0.9 * rim < reached < rim + 6
+
+
+def test_limits_left_open_keep_a_turned_axis_turned():
+    fig, ax = vc.subplots(palette = 'lumen')
+    ax.plot([0, 1, 2], [0, 1, 2])
+    ax.invert_yaxis()
+    ax.invert_xaxis()
+    ax.set_xlim(None, None)
+    ax.set_ylim(None, None)
+    fig.layout()
+    assert ax.xlim[0] > ax.xlim[1] and ax.ylim[0] > ax.ylim[1]
+
+
+def test_axes_over_a_protein_come_out_the_same_as_a_copy():
+    fig = vc.Figure(8, 5, 'lumen')
+    ax = fig.add_subplot(2, 1, 1)
+    ax.protein(100)
+    fig.add_subplot(2, 1, 2, sharex = ax).bar([2, 5], [1, 2])
+    assert fig.to_svg() == fig.in_palette('lumen').to_svg()
+
+
+def test_brackets_leave_with_the_groups_they_join():
+    """Taking out a box plot under a bracket met an error about its groups, in the editor too."""
+    groups = {'u': [1, 2, 3], 'v': [2, 3, 4]}
+    fig, ax = vc.subplots(palette = 'lumen')
+    ax.boxplot(groups)
+    ax.bracket('u', 'v', 0.01)
+    marks_of = lambda fig: [e for e in fig.elements() if e.kind == 'marks']
+    bare = fig.edit(marks_of(fig)[0], shown = False)
+    assert not [call for call in bare._calls if call[1] in ('boxplot', 'bracket')]
+    bare.to_svg()
+    # Where another plot gives the same groups, they stay
+    fig, ax = vc.subplots(palette = 'lumen')
+    ax.boxplot(groups)
+    ax.stripplot(groups)
+    ax.bracket('u', 'v', 0.01)
+    left = fig.edit(marks_of(fig)[0], shown = False)
+    assert [call[1] for call in left._calls] == ['stripplot', 'bracket']
+    left.to_svg()
+
+
+@pytest.mark.parametrize('name', NAMES)
+@pytest.mark.parametrize('layout', ['down', 'right', 'spring', 'circle'])
+def test_loops_and_names_stand_clear_of_edges(name, layout):
+    fig, ax = vc.subplots(palette = name, figsize = (5, 4))
+    flow = {'direction': layout, 'layout': 'layered'} if layout in ('down', 'right') else {'layout': layout}
+    ax.network([('Lactase', 'Kinase one'), ('Kinase one', 'End'), ('End', 'Lactase'), ('Kinase one', 'Kinase one'),
+                ('End', 'End')], directed = True, edge_labels = ['cuts', 'makes', 'turns', 'itself', 'folds'], **flow)
+    nodes, labels, borders, edges, notes, _ = network_plan(ax)
+    x0, y0, w, h = ax.rect
+    with vc.text.family(fig.pal.font, *fig._type_range()):
+        widths = [vc.text.width(s, size, fig.pal.text_bold) for s, (*_, size) in zip(
+            ('cuts', 'makes', 'turns', 'itself', 'folds'), notes)]
+        names = [(x, y, x + vc.text.width(s, size, fig.pal.text_bold), y + CAP_HEIGHT * size) for s, (_, x, y, size, _)
+                 in zip(('Lactase', 'Kinase one', 'End'), labels)]
+    traced = [marks.traced(steps) for steps, _, _ in edges]
+    for j, line in enumerate(traced):
+        # No edge, its head included, runs through a name, nor off the axes
+        line = np.concatenate([line, [(tx, ty) for tx, ty, _, _ in edges[j][1]]])
+        assert (line[:, 0] > x0 - 1).all() and (line[:, 0] < x0 + w + 1).all()
+        assert (line[:, 1] > y0 - 1).all() and (line[:, 1] < y0 + h + 1).all()
+        for l, b, r, t in names:
+            assert not ((line[:, 0] > l) & (line[:, 0] < r) & (line[:, 1] > b) & (line[:, 1] < t)).any()
+    for j, home in ((3, 1), (4, 2)):
+        _, x, y, size = notes[j]
+        box = x, y, x + widths[j], y + CAP_HEIGHT * size
+        assert box[2] <= x0 + w + 1 and not any(box[0] < r and l < box[2] and box[1] < t and b < box[3]
+                                                for l, b, r, t in names)
+        # Its loop passes the label, and no other edge runs through the loop
+        assert abs(traced[j][:, 0].max() - box[0]) < 15
+        (l, b), (r, t) = traced[j].min(0), traced[j].max(0)
+        middle = np.array([(l + r) / 2, (b + t) / 2])
+        for other in (v for i, v in enumerate(traced) if i != j):
+            assert np.hypot(*(other - middle).T).min() > 0.2 * min(r - l, t - b)
+
+
+def test_loops_of_one_node_list_their_labels():
+    fig, ax = vc.subplots(palette = 'lumen')
+    ax.network([('a', 'a', {'l': s}) for s in ('one', 'two', 'three')] + [('a', 'b', {'l': 'x'})], directed = True,
+               edge_labels = 'l', layout = 'spring')
+    notes = network_plan(ax)[4][:3]
+    assert len({round(x) for _, x, _, _ in notes}) == 1
+    heights = sorted(y for _, _, y, _ in notes)
+    assert min(np.diff(heights)) > CAP_HEIGHT * notes[0][3]
