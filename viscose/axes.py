@@ -6,7 +6,9 @@ import inspect
 import itertools
 import math
 import numbers
+import os
 import re
+import threading
 from collections.abc import Iterator, MappingView
 from dataclasses import replace
 from io import BytesIO
@@ -20,7 +22,7 @@ from .palettes import LC_MARK, LC_TEXT, apca, legible, mix
 HEAT_IMAGE_CELLS = 2500
 # The kinds of marks that a highlight keeps in full shade or lets recede
 FOCUS_KINDS = ('points', 'line', 'band', 'bars', 'box', 'violin', 'heat', 'stems', 'vsegs', 'interval', 'numbers',
-               'density', 'field', 'rug', 'venn', 'edges', 'nodes', 'track')
+               'density', 'field', 'rug', 'venn', 'edges', 'nodes', 'track', 'grounds', 'arrows', 'steps')
 # What alt text calls each kind of mark, as (one, several, what it counts), and how many of what it names it lists
 DESCRIBED = {'points': ('a scatter plot of %d point', 'a scatter plot of %d points'), 'line': ('a line', '%d lines'),
              'bars': ('a bar chart of %d bar', 'a bar chart of %d bars'),
@@ -34,10 +36,11 @@ DESCRIBED = {'points': ('a scatter plot of %d point', 'a scatter plot of %d poin
              'dendro': ('a dendrogram', 'dendrograms'), 'density': ('a density curve', '%d density curves'),
              'field': ('a density map', '%d density maps'), 'venn': ('a Venn diagram', '%d Venn diagrams'),
              'nodes': ('a network', '%d networks'), 'track': ('a protein track', '%d protein tracks'),
+             'steps': ('a schematic', '%d schematics'),
              'picture': ('a picture', '%d pictures')}
 LISTED = 6
 # Those that lie on the page without data axes
-DIAGRAMS = ('venn', 'edges', 'nodes', 'picture')
+DIAGRAMS = ('venn', 'edges', 'nodes', 'picture', 'grounds', 'arrows', 'steps')
 # What bends around a circle, with the methods that draw it
 POLAR = {'points': 'scatter', 'line': 'plot', 'band': 'fill_between', 'bars': 'bar', 'density': 'kdeplot',
          'stems': 'stem', 'vsegs': 'vlines', 'hsegs': 'hlines', 'errors': 'errorbar', 'vline': 'axvline',
@@ -49,6 +52,13 @@ METERS = {'pm': 1e-12, 'Å': 1e-10, 'nm': 1e-9, 'µm': 1e-6, 'mm': 1e-3, 'cm': 1
 RUNG = (1.5, 6.0, 11.0, 3.0)
 # What an inset of a picture, its lanes, and its scale bar leave to the picture itself
 BESIDE_PICTURE = ('scalebar', 'lanes', 'rungs')
+# One schematic is laid out at a time
+_LAYING = threading.Lock()
+# How far a schematic's arrows stay from a drawing or a plot, in sizes of the type
+CLEAR = 0.35
+# What a plot in a step of a schematic takes of the palette's sizes
+STEP_PLOT = {'tick_size': 0.7, 'label_size': 0.7, 'spacing': 0.7, 'line_width': 0.38, 'point_scale': 0.3,
+             'spine_width': 0.7, 'tick_length': 0.6, 'bar_round': 0.5, 'lip': 0.5, 'crust': 0.7}
 # How strongly the tint of an inset's ground and of what leads to it shows
 INSET_TINT = 0.09
 # The contrast (APCA) below which an interval's part over its bar takes the color that reads there
@@ -86,13 +96,19 @@ METHODS = {'Axes': {'set_xticklabels': 'set_xticks(ticks, labels)', 'set_ytickla
                       'tight_layout': 'a layout that makes its own room', 'subplots_adjust':
                       'a layout that makes its own room'}}
 
+# Points per inch and per millimeter
+UNITS = {'in': 72.0, 'mm': 72.0 / 25.4}
 # How far the white of a drawing's sticker reaches on a dark page, in points
 PICTURE_CUT = 2.0
 # How wide, in points, an interactive SVG lets the pointer find a named arrow or stick
 GRIP = 9.0
 LEGEND_ROW = 16.0
 COLORBAR_WIDTH = 11.0
-LEGEND_SPOTS = ('direct', 'below', 'right', 'upper left', 'upper right', 'lower left', 'lower right')
+LEGEND_SPOTS = ('direct', 'below', 'right', 'above', 'upper left', 'upper right', 'lower left', 'lower right')
+# Those outside the plots, where a legend can stand for several axes, and those of them whose entries run in rows
+LEGEND_SIDES, LEGEND_ROWS = ('right', 'below', 'above'), ('below', 'above')
+# How wide a point that legend(entries = ...) gives is drawn, as a share of its name's size
+LEGEND_POINT = 0.8
 # A legend on the right takes at most this share of its cell's width, else it goes below the plot
 LEGEND_RIGHT_SHARE = 0.4
 # A group of points is named at its middle only where this share of its points lies nearer its own middle than any other
@@ -594,6 +610,61 @@ def _attribute(what, given, keys, own, kind):
     return list(given)
 
 
+def _staged(steps):
+    """A schematic's parts from the steps a call gives: a list holds steps in order, a list among them branches side by
+    side, a list among those the steps of one branch, and so on in turn, while a dict names groups of steps."""
+    several = lambda v: np.iterable(v) and not isinstance(v, (str, dict))
+    def one(v):
+        if _missing(v) or not str(v).strip():
+            raise ValueError(f'A step of a schematic goes by its name, got {v!r}')
+        return layouts.Part('step', str(v))
+    def groups(v):
+        return [layouts.Part('group', str(k), chain(u, f'The group {str(k)!r}')) for k, u in v.items()]
+    def chain(v, what = 'A list'):
+        out = []
+        for u in _in_order(v) if several(v) else [v]:
+            if isinstance(u, dict):
+                out += groups(u)
+            elif several(u):
+                ways = [q for w in _in_order(u) for q in (groups(w) if isinstance(w, dict) else [layouts.Part(
+                    'chain', '', chain(w))] if several(w) else [one(w)])]
+                out += ways[0].parts if len(ways) == 1 and ways[0].kind == 'chain' else ways if len(ways) == 1 else [
+                    layouts.Part('branches', '', [q.parts[0] if q.kind == 'chain' and len(q.parts) == 1 else q
+                                                  for q in ways])]
+            else:
+                out.append(one(u))
+        if not out:
+            raise ValueError(f'{what} of a schematic holds no step')
+        return out
+    return layouts.Part('chain', '', chain(steps, 'The list'))
+
+
+def _renamed(steps, old, new):
+    """A schematic's steps, as a call gives them, with the one or the group called `old` under another name."""
+    if isinstance(steps, dict):
+        return {new if str(k) == old else k: _renamed(v, old, new) for k, v in steps.items()}
+    if np.iterable(steps) and not isinstance(steps, str):
+        return [_renamed(v, old, new) for v in steps]
+    return new if str(steps) == old else steps
+
+
+def _step_drawings(v):
+    """What a step of a schematic shows instead of a block, as (maker, label) for text.glyph: glycans by their names, or
+    an SVG by its text, its file, or the drawing that gives it."""
+    out = []
+    for u in [v] if isinstance(v, str) or not np.iterable(v) else v:
+        if hasattr(u, 'as_svg'):
+            u = u.as_svg()
+        if isinstance(u, os.PathLike) or str(u).lower().endswith('.svg'):
+            with open(u, encoding = 'utf-8') as f:
+                u = f.read()
+        kind = 'svg' if '<svg' in str(u) else 'glycan'
+        if text.glyph(kind, str(u)) is None:
+            raise ValueError(f'glyphs draws glycans in IUPAC-condensed, and SVG files, and could not draw {str(u)!r}')
+        out.append((kind, str(u)))
+    return out
+
+
 def _overlaps(sets):
     """The names of several sets, and how many members each combination of them holds that no other set shares, by a
     tuple that says for each set whether it is one of them. They come as {name: members}, as counts by the names that
@@ -773,6 +844,45 @@ def _wrap_words(s, size, bold, room, tracking = 0.0):
     return '\n'.join(out)
 
 
+def _wrap_even(s, size, bold, room, tracking = 0.0):
+    """The text broken as _wrap_words breaks it, at the narrowest width that takes no more lines than `room` does, so
+    that its lines come out about as long as each other."""
+    out = _wrap_words(s, size, bold, room, tracking)
+    lines = _extra_lines(out)
+    # Never narrower than a word that fits, which would break within it
+    words = [text.width(word, size, bold, tracking) for word in re.split('[ \n]', str(s))]
+    low = max([v for v in words if v <= room], default = room)
+    while lines > _extra_lines(s) and room - low > 0.5:
+        middle = (low + room) / 2
+        trial = _wrap_words(s, size, bold, middle, tracking)
+        if _extra_lines(trial) == lines:
+            out, room = trial, middle
+        else:
+            low = middle
+    return out
+
+
+def _same_series(item, items):
+    """A legend's item where `items` holds it, else one of its name in its color, the same series in other marks, or
+    None."""
+    return item if item in items else next((v for v in items if v[:2] == item[:2] and 'header' not in (
+        v[2], item[2])), None)
+
+
+def _unit(unit, allowed):
+    """A unit's name, as any other would quietly be read as one of these."""
+    if unit not in allowed:
+        raise ValueError(f"unit has to be {' or '.join(map(repr, allowed))}, got {unit!r}")
+    return unit
+
+
+def _check_length(name, v):
+    """A width or a size, which has to be a number over zero, or None."""
+    if v is not None and not (isinstance(v, (numbers.Real, np.number)) and 0.0 < float(v) < math.inf):
+        raise ValueError(f'{name} has to be a number over zero, got {v!r}')
+    return None if v is None else float(v)
+
+
 def _check_cmap(cmap):
     """A palette brings its color scales; any other name would fail, or worse succeed, as an attribute lookup."""
     if cmap not in ('diverging', 'sequential', 'sequential_r'):
@@ -869,13 +979,15 @@ def _check_names(names, n):
         raise ValueError(f'names needs one name per mark, got {len(names)} for {n}')
 
 
-def _spread_glyphs(placements, canvas, marks = (), ports = None, pad = 4.0, step = 3.0, radii = None):
+def _spread_glyphs(placements, canvas, marks = (), ports = None, pad = 4.0, step = 3.0, radii = None, sure = None):
     """Places each drawing at the free spot nearest its anchor, all clear of each other, with short leaders that do not
     cross, from glycowork's _spread_glycans, which annotate_figure placed glycans with. `placements` holds (x, y, w, h,
     anchor x, anchor y) per drawing, (x, y) being its ink's natural top left corner, in points with y running down
     from the top of `canvas`, (width, height), the room they stay in; `marks` holds (x, y, weight) of what a drawing
     should rather not hide, and `ports` per drawing the (dx, dy, radius) from its corner of the symbols a leader may
     end on, its middle by default, and `radii` each anchor's own, a point's marker, from whose edge nearness counts.
+    A drawing that `sure` holds True for hides nothing at its natural spot, where it needs no leader, and leaves it
+    only for one that would cross it there.
     Gives the corners, the leaders as (x0, y0, x1, y1) or None, and how many leaders cross another, run through a
     drawing, run long, or a drawing that found room only past the canvas's right."""
     P = np.array(placements, dtype = float).reshape(-1, 6)
@@ -884,6 +996,7 @@ def _spread_glyphs(placements, canvas, marks = (), ports = None, pad = 4.0, step
     ports = [np.array([(w / 2, h / 2, min(w, h) / 2)]) if q is None or not len(q) else
              np.array(q, dtype = float).reshape(-1, 3) for q, (_, _, w, h, _, _) in zip(ports or [None] * n, P)]
     pos, ends = P[:, :2].copy(), np.full((n, 2), np.nan)
+    sure = np.zeros(n, dtype = bool) if sure is None else np.asarray(sure, dtype = bool)
     placed = np.zeros(n, dtype = bool)
     edge, radii = min(2.0, pad), np.zeros(n) if radii is None else np.asarray(radii, dtype = float)
     soft = np.concatenate([np.asarray(marks, dtype = float).reshape(-1, 3),
@@ -942,10 +1055,10 @@ def _spread_glyphs(placements, canvas, marks = (), ports = None, pad = 4.0, step
         px, py = np.delete(P[:, 4], i), np.delete(P[:, 5], i)
         hi_x, hi_y = max(edge, cw - w - edge), max(edge, ch - h - edge)
         # Its natural spot, if free, right by its point, and hiding next to nothing, needs no search
-        at_x, at_y = np.array([x0]), np.array([y0])
-        if (edge <= x0 <= hi_x and edge <= y0 <= hi_y and port(i, at_x, at_y)[2][0] < 9.0 and
-                held(i, at_x, at_y)[0] <= 6.0 and not ((boxes[:, 0] - pad < x0 + w) & (boxes[:, 2] + pad > x0) &
-                                                       (boxes[:, 1] - pad < y0 + h) & (boxes[:, 3] + pad > y0)).any()
+        at_x, at_y, gap = np.array([x0]), np.array([y0]), 0.0 if sure[i] else pad
+        if ((sure[i] or edge <= x0 <= hi_x and edge <= y0 <= hi_y and port(i, at_x, at_y)[2][0] < 9.0 and
+             held(i, at_x, at_y)[0] <= 6.0) and not ((boxes[:, 0] - gap < x0 + w) & (boxes[:, 2] + gap > x0) &
+                                                     (boxes[:, 1] - gap < y0 + h) & (boxes[:, 3] + gap > y0)).any()
                 and not (len(drawn) and hits_box(a0, b0, a1, b1, x0 - 1.0, y0 - 1.0, x0 + w + 1.0,
                                                  y0 + h + 1.0).any())):
             return x0, y0
@@ -1027,7 +1140,8 @@ def _spread_glyphs(placements, canvas, marks = (), ports = None, pad = 4.0, step
         # Puts drawing i at (x, y), with its leader
         pos[i], placed[i] = (x, y), True
         ex, ey, gap = port(i, np.array([x]), np.array([y]))
-        ends[i] = (ex[0], ey[0]) if gap[0] >= 9.0 else (np.nan, np.nan)
+        ends[i] = (ex[0], ey[0]) if gap[0] >= 9.0 and not (sure[i] and np.allclose(pos[i], P[i, :2])) else (
+            np.nan, np.nan)
     def tangled():
         # Pairs of drawings whose leaders cross, leaders running through another drawing by (drawing, drawing it runs
         # through), and drawings whose leader runs long
@@ -1046,7 +1160,7 @@ def _spread_glyphs(placements, canvas, marks = (), ports = None, pad = 4.0, step
                 float(np.hypot(*(ends - P[:, 4:6]).T)[~np.isnan(ends[:, 0])].sum()))
     for _ in range(3):
         moved = False
-        for i in sorted(range(n), key = lambda i: (-P[i, 2] * P[i, 3], i)):
+        for i in sorted(range(n), key = lambda i: (not sure[i], -P[i, 2] * P[i, 3], i)):
             spot = place(i)
             moved |= not (placed[i] and np.allclose(spot, pos[i]))
             settle(i, *spot)
@@ -1155,14 +1269,18 @@ class Axes:
         self._ridge_labels = None
         self._fixed, self._cell, self._span, self._legend_y, self._align = None, None, (1, 1), None, {}
         # For an inset, the axes it lies on, and whether it shows their marks enlarged
-        self._inset = None
+        self._inset, self._small = None, (None, None, None)
+        # Whether a schematic on these axes may take as much room as it needs across the page and down it
+        self._free = (False, False)
         self.rect = self._room = (0.0, 0.0, 1.0, 1.0)
         # Room over the plot for a composed panel's letter and heading, set by Figure._layout for a panel's top row
         self._lead = 0.0
         # Whether a composed page shows this legend's entries in another panel's legend already (see Figure._layout)
         self._merged = False
-        # The axes its legend stands for
-        self._served = [self]
+        # The axes its legend stands for, how it is set beyond its place, the entries given by hand, the names set in
+        # bold with their colors, the plot call that set it, and where it was drawn last
+        self._served, self._legend_asked, self._legend_given = [self], {}, None
+        self._legend_bold, self._legend_call, self._legend_drawn = {}, None, None
         # The right edge of the cell a title fits where columns lie to its right, from the last placing (_fit_labels)
         self._title_room = None
         # Axes whose limits these share, and whether their tick labels and name stay hidden as an inner panel's
@@ -2161,7 +2279,8 @@ class Axes:
         track = dict(names = names, lengths = lengths, glyphs = glyphs, marked = marked,
                      blocks = [(i, a, b, k, shades[k]) for i, a, b, k in blocks], spans = stretches,
                      pins = [(i, r, label, named, tints.get(g, self.pal.color(self.pal.muted if order else site_color)),
-                              float(u)) for (i, r, label, named, _, _), g, u in zip(pins, groups, area)])
+                              float(u)) for (i, r, label, named, _, _), g, u in zip(pins, groups, area)],
+                     about = [v[4:] for v in pins])
         parts = ['%d %s%s' % (len(v), kind, 's' * (len(v) != 1)) for v, kind in (
             (blocks, 'domain'), (pins, 'site'), (stretches, 'span')) if v]
         said = [v[3] for v in blocks] + [v[2] or v[3] for v in track['pins']]
@@ -2286,6 +2405,85 @@ class Axes:
             self._labeled(label, shade, kind, None if kind == 'line' else 'o')
         if entries and legend:
             self.legend(legend)
+        return self.off()
+
+    def schematic(self, steps, links = None, notes = None, glyphs = None, plots = None, colors = None, direction = None,
+                  number = False, arrows = True, z = 3, highlight = None):
+        """A workflow of steps with arrows from each to the next, such as ['Serum', 'PNGase F', 'PGC-LC-MS/MS'], which
+        finds the places, sizes, and ways of them all. A list among the steps holds branches, as in ['Serum',
+        ['N-glycans', 'O-glycans'], 'PGC-LC-MS/MS'], a list among the branches the steps of one, and a dict names a
+        group of steps, which stand on a ground of their own, as in {'Wet lab': ['Lysis', 'Digestion']}.
+
+        `links` adds arrows from one step or group to another by name, as (from, to) or (from, to, label), and labels
+        the ones between neighbors; one that leads back is dashed. `notes` holds smaller text under a name,
+        {name: text}, and `colors` a color for a step or for all that a group holds. `glyphs` draws a step instead of a
+        block, {step: glycan}, as glycowork's SNFG drawing of a glycan in IUPAC-condensed, of several in a list, or as
+        an SVG, such as an icon, from its file or text. `plots` names steps that hold a plot, or gives its least size
+        in sizes of the type, {step: (width, height)}, and inset(at = step) returns the axes in it.
+
+        The whole runs to the 'right' or 'down', whichever shows it larger, and a group within it as `direction` says,
+        {group: 'down'}. `number` counts the steps, `arrows` = False leaves only those in `links`, and `highlight`
+        keeps the steps and groups that it names in full shade."""
+        given = {k: v for k, v in locals().items() if k not in ('self', 'steps')}
+        root = _staged(steps)
+        found, held = [p for p in root.walk() if p.kind == 'step'], [p for p in root.walk() if p.kind == 'group']
+        named = {}
+        for p in found + held:
+            named.setdefault(p.name, []).append(p)
+        def checked(what, given, of = named):
+            given = {str(k): v for k, v in (given or {}).items()}
+            if lost := [k for k in given if k not in of]:
+                raise ValueError(f'{what} names {lost[0]!r}, which is no step{" or group" * (of is named)} of the '
+                                 'schematic')
+            return given
+        single = {p.name: p for p in found}
+        ways = direction if isinstance(direction, dict) else {} if direction is None else {'': direction}
+        if wrong := [v for v in ways.values() if v not in ('right', 'down')]:
+            raise ValueError(f"direction is 'right' or 'down', or says so by group, got {wrong[0]!r}")
+        checked('direction', {k: v for k, v in ways.items() if k}, {p.name for p in held})
+        notes, drawn = checked('notes', notes), checked('glyphs', glyphs, single)
+        rooms = plots if isinstance(plots, dict) else dict.fromkeys([plots] if isinstance(plots, str) else plots or ())
+        rooms = checked('plots', rooms, single)
+        for k, v in rooms.items():
+            if k in drawn or len(named[k]) > 1:
+                raise ValueError(f'The step {k!r} holds a drawing already, and so no plot' if k in drawn else
+                                 f'plots names {k!r}, which several steps are called: give each its own name')
+            if v is not None and (np.shape(v) != (2, ) or not min(v) > 0 or not np.isfinite(v).all()):
+                raise ValueError(f'The plot in {k!r} takes its (width, height) in sizes of the type, got {v!r}')
+        shades = {k: self.pal.color(v) for k, v in checked('colors', colors).items()}
+        base = self.pal.color('a1')
+        shade = lambda p: next((shades[q.name] for q in p.line() if q.name in shades), base)
+        joints = []
+        for v in links or ():
+            v = (v, ) if isinstance(v, str) else tuple(v)
+            if len(v) not in (2, 3):
+                raise ValueError(f'A link is (from, to) or (from, to, label), got {v!r}')
+            ends = []
+            for k in map(str, v[:2]):
+                if len(named.get(k, ())) != 1:
+                    raise ValueError(f'links names {k!r}, which is no step or group of the schematic' if k not in named
+                                     else f'links names {k!r}, which several steps are called: give each its own name')
+                ends.append(named[k][0])
+            if layouts.meeting(*ends) is None:
+                raise ValueError(f'No arrow leads from {v[0]!r} to {v[1]!r}, as one of them holds the other')
+            joints.append((*ends, '' if len(v) == 2 or _missing(v[2]) else str(v[2])))
+        drawn = {k: _step_drawings(v) for k, v in drawn.items()}
+        # The log keeps what was read, so that the figure draws again without the files
+        given['glyphs'] = {k: v[0][1] if len(v) == 1 else [u for _, u in v] for k, v in drawn.items()} or None
+        usual = inspect.signature(Axes.schematic).parameters
+        self.figure._noted = (steps, ), {k: v for k, v in given.items() if v is not usual[k].default}
+        flow = dict(root = root, steps = found, groups = held, notes = {k: str(v) for k, v in notes.items()},
+                    glyphs = drawn, rooms = rooms, number = bool(number),
+                    ways = {k: v == 'right' for k, v in ways.items()}, links = layouts.joined(root, joints, arrows),
+                    text = [q.name for q in found])
+        about = dict(flow = flow, focus = _keyset(highlight))
+        if held:
+            self._add('grounds', z - 2, rgb = [shade(p) for p in held], **about)
+        if flow['links']:
+            self._add('arrows', z - 1, rgb = self.pal.color(self.pal.muted), **about)
+        n = len(found)
+        self._add('steps', z, rgb = [shade(p) for p in found], told = f'a schematic of {n} step{"s" * (n != 1)}: ' + (
+            _listed(flow['text'])), **about)
         return self.off()
 
     def contour(self, x, y, values, levels = 5, color = 'muted', lw = 0.7, alpha = 1.0, dash = None, label = None,
@@ -2471,10 +2669,12 @@ class Axes:
             rank = {u: i for i, u in enumerate(sorted(means, key = lambda u: (math.fsum(means[u]) / len(means[u]), u)))}
             joined = dict(units = [np.array([rank[u] for u in own], dtype = int) for own in units],
                           pairs = [(*k, *np.array(v).T) for k, v in pairs.items()])
-        if positions is not None:
+        # A category is one place on an axis, so groups whose labels are the same stand by their number
+        if positions is not None or labeled and len(set(cat_levels)) < len(cat_levels):
             if isinstance(positions, str):
                 raise ValueError(f'Name the columns of a table as x = and y =, such as x = {positions!r}')
-            base = np.asarray(positions, dtype = float)
+            base = np.arange(len(cat_levels), dtype = float) if positions is None else np.asarray(
+                positions, dtype = float)
             if labeled:
                 (self.set_yticks if horizontal else self.set_xticks)(base, cat_levels)
         elif labeled:
@@ -3109,7 +3309,7 @@ class Axes:
                     v = int(v) if whole and v == int(v) else v
                     v = fmt(v) if callable(fmt) else format(v, fmt)
                 self.annotate(v, (j + 0.5, m.shape[0] - r - 0.5), size = annot_size or 8.0 * self.pal.spacing,
-                              halo = 0.0, color = self.pal.on(rgb[r, j]), ha = 'center', clip = True)
+                              halo = 0.0, color = self.pal.text_on(rgb[r, j]), ha = 'center', clip = True)
         self.set_xlim(0, m.shape[1])
         self.set_ylim(0, m.shape[0])
         # An empty list of labels means none, as None does
@@ -3190,20 +3390,23 @@ class Axes:
         return self
 
     def text(self, x, y, s, size = None, color = 'ink', bold = None, ha = 'left', va = 'center', rotation = 0.0,
-             halo = 0.0, z = 20, axes_fraction = False, linespacing = 1.25):
+             halo = 0.0, z = 20, axes_fraction = False, linespacing = 1.25, width = None):
         """Text at a data position, or at a fraction of the axes with axes_fraction = True; several lines are
-        `linespacing` sizes apart."""
+        `linespacing` sizes apart. `width`, in points, breaks it at its words into lines no wider, about as long as each
+        other."""
         _check_place(ha, va)
         self._add('text', z, x = float(x) if axes_fraction else float(self._at(x, 'x')),
                   y = float(y) if axes_fraction else float(self._at(y, 'y')), s = str(s), size = size,
                   rgb = self.pal.color(color), bold = bold, ha = ha, va = va, rotation = rotation, halo = halo,
                   dx = 0.0, dy = 0.0, frac = axes_fraction, tag = False, clip = False, spread = False,
-                  linespacing = linespacing, placed = True, glyph = None, plain = color in ('ink', 'muted'))
+                  linespacing = linespacing, placed = True, glyph = None, plain = color in ('ink', 'muted'),
+                  wide = _check_length('width', width))
         return self
 
     def annotate(self, s, xy, offset = (0.0, 0.0), size = None, color = 'ink', bold = None, ha = 'left', va = 'center',
                  rotation = 0.0, halo = None, z = 20, svg_label = False, clip = True, spread = False,
-                 linespacing = 1.25, glyph = None, y_fraction = False, vertical = False, pin = False, name = None):
+                 linespacing = 1.25, glyph = None, y_fraction = False, vertical = False, pin = False, name = None,
+                 width = None):
         """Text next to a data point, offset in points, with a halo of the page's color that keeps it readable over the
         marks. With svg_label = True, SVG output writes it the way matplotlib writes text, so that glycowork's
         annotate_figure can replace it with a glycan drawing. As in matplotlib, it shows only while its point is within
@@ -3223,7 +3426,8 @@ class Axes:
         label exactly where its offset puts it, as a figure editor leaves a label someone dragged: on that side of its
         point whatever room there is, and joined to the point by a hairline once it stands apart. A highlight or an
         interactive SVG links the label to the point, stick, or other mark whose name it reads as; `name` gives that
-        name, or several, where it reads otherwise, as a drawing does or a part of a label."""
+        name, or several, where it reads otherwise, as a drawing does or a part of a label. `width`, in points, breaks
+        a label at its words into lines no wider, about as long as each other."""
         if spread not in (True, False, 'free'):
             raise ValueError(f"spread has to be True, False, or 'free', got {spread!r}")
         free = spread == 'free' and not glyph
@@ -3242,7 +3446,7 @@ class Axes:
                   free = free, linespacing = linespacing,
                   glyph = text.check_glyphs(glyph), grow = size is None, yfrac = bool(y_fraction),
                   vertical = bool(vertical), pin = bool(pin), names = _names(name),
-                  plain = color in ('ink', 'muted'))
+                  plain = color in ('ink', 'muted'), wide = _check_length('width', width))
         return self
 
     def _anchor(self, a):
@@ -3416,17 +3620,28 @@ class Axes:
         self.grid_on = True
         return self
 
-    def inset(self, xlim = None, ylim = None, rect = None, size = (0.42, 0.42), zoom = None):
+    def inset(self, xlim = None, ylim = None, rect = None, size = (0.42, 0.42), zoom = None, at = None, scale = None):
         """Axes within these, returned to plot on or, with `xlim` or `ylim`, an enlarged part of these: their marks as
         they stand whenever the page is drawn, between those limits, with y fitted to what shows there unless `ylim`
         says otherwise, and a tint that leads from that part to the inset. `rect` places its plot area as (left, bottom,
         width, height) in fractions of these axes; without it, an inset of that `size`, its tick labels included, goes
-        where the fewest marks lie. `zoom` = True enlarges without limits, to set them on the inset. It takes every
-        method of axes, so that annotate names what it shows."""
+        where the fewest marks lie. `zoom` = True enlarges without limits, to set them on the inset. `at` names a step
+        of a schematic that holds a plot, and the inset is that plot, whose type and marks are smaller, by `scale` if
+        not as the schematic itself is drawn. It takes every method of axes, so that annotate names what it shows."""
         zoom = xlim is not None or ylim is not None if zoom is None else bool(zoom)
         if self._inset or zoom and self._polar:
             raise ValueError('An inset takes no inset of its own' if self._inset else
                              'An inset enlarges a part of straight axes, not of polar ones')
+        if at is not None:
+            rooms = {k for a in self.artists if a['kind'] == 'steps' for k in a['flow']['rooms']}
+            if at not in rooms or zoom or rect is not None:
+                raise ValueError(f'No step {at!r} of a schematic on these axes holds a plot, as its plots = [{at!r}] '
+                                 f'makes room for' if at not in rooms else 'An inset at a step fills the room there')
+            if any(ax._inset and ax._inset[0] is self and at in ax._inset[2:] for ax in self.figure.axes):
+                raise ValueError(f'The step {at!r} holds a plot already')
+            fitted, fixed = (self._flow_scaled(), False) if scale is None else (float(scale), True)
+        elif scale is not None:
+            raise ValueError('scale is for the plot in a step of a schematic, which at names')
         given = size if rect is None else rect
         if np.shape(given) != ((2, ) if rect is None else (4, )) or not np.isfinite(given).all() or not (
                 min(given[-2:]) > 0):
@@ -3434,7 +3649,7 @@ class Axes:
                              f'fractions of its axes, with a width and a height above zero, got {given!r}')
         ax = type(self)(self.figure, self.figure.pal)
         ax._fixed = (*((None, None) if rect is None else ()), *map(float, given), 'inset')
-        ax._inset = self, zoom
+        ax._set_in(self, zoom, *(() if at is None else (at, fitted, fixed)))
         if zoom:
             # What it shows stands at the places of these axes, categories included
             ax._cats = self._cats
@@ -3448,6 +3663,24 @@ class Axes:
             self.figure.axes.remove(ax)
             raise
         return ax
+
+    def _set_in(self, parent, zoom, *at):
+        """Make these an inset of `parent`. In a step of a schematic, `at` is its name, the scale of type and marks
+        there, and whether that was given rather than the schematic's own."""
+        self._inset = (parent, zoom, *at)
+        self.pal = self._sized(self.pal)
+
+    def _sized(self, pal):
+        """The page's palette as these axes take it: in a step of a schematic, with its type and marks made smaller, as
+        far as a medium takes the type."""
+        if not self._inset or not self._inset[2:]:
+            return pal
+        least = self.figure._type_range()[1] or 0.0
+        if self._small[0] is not pal or self._small[1] != least:
+            sized = {k: v * self._inset[3] * getattr(pal, k) for k, v in STEP_PLOT.items()}
+            sized.update({k: max(sized[k], least) for k in ('tick_size', 'label_size')})
+            self._small = pal, least, replace(pal, **sized)
+        return self._small[2]
 
     def set_yscale(self, s, functions = None):
         """'linear', 'log', 'sqrt' (signed, so zero and below keep their place), or 'function' with
@@ -3492,34 +3725,73 @@ class Axes:
         self.grid_on = on
         return self
 
-    def legend(self, loc = 'direct', glyphs = None, nudge = None, rest = 'below', of = None):
+    def legend(self, loc = 'direct', glyphs = None, nudge = None, rest = 'below', of = None, entries = None,
+               columns = None, width = None, size = None, ha = None, emphasis = None, unit = 'mm'):
         """Name what the plot shows. By default directly, each label in its series' color beside what it names: at a
         line's or a band's right end, moving apart as little as it takes, with a hairline to each one that moved; at
         the middle of a group of points, wherever the groups hold together, on the free spot nearest it; over a
         histogram's highest bar; at the right of stacked bars; and along reference lines. Whatever has no such place
         goes into a legend below the axes, or right of them with rest = 'right', as scatter's legend has it. A place,
-        below or right of the axes, or inside at upper left, upper right, lower left, or lower right, puts everything
-        into one legend there. `glyphs` draws the entries' names as glyphs where it can, such as 'glycan' (see
-        tick_params), in a legend. `nudge` moves labels that name series directly from where they are placed, as
-        {label: (right, up)} in points, as a figure editor does with one dragged. `of` is a list of axes that this one
-        legend stands for: it names each of their series once, and they show no legend of their own, as Figure.legend
-        sets it for a whole page."""
+        below, right of, or above the axes, or inside at upper left, upper right, lower left, or lower right, puts
+        everything into one legend there, and so does a place on the page, (x, y) in millimeters from its top left, or
+        with unit = 'fraction' in figure fractions from its lower left, where the legend's top lies, and its left end,
+        its middle, or its right end, as `ha` says. `glyphs` draws the entries' names as glyphs where it can, such as
+        'glycan' (see tick_params), in a legend. `nudge` moves labels that name series directly from where they are
+        placed, as {label: (right, up)} in points, as a figure editor does with one dragged. `of` is a list of axes that
+        this one legend stands for: it names each of their series once, and they show no legend of their own, as
+        Figure.legend sets it for a whole page.
+
+        `entries` says what a legend with a place names, and in which order: series by their labels, as in
+        ['Treated', 'Control'], or names with a color each, as in {'Exact': 'b3', 'Missed': 'muted'}, for what was
+        colored by hand; (color, marker) shows a point, (color, dash) a line, a color alone a swatch, and None the
+        series of that label as drawn. Entries run in rows that end at the plots' right, at the page's for a legend
+        placed on it, or at `width` in `unit`, or in so many `columns` that line up. `size` sets the names, and all else
+        in proportion. `emphasis` sets names in bold, in their entry's color for a list of them, or in the colors of a
+        dict, as in set_xticks."""
         # Any other name would quietly land at the lower left
-        if loc not in LEGEND_SPOTS:
-            raise ValueError(f"A legend's place has to be one of {', '.join(LEGEND_SPOTS)}, got {loc!r}")
+        placed = not isinstance(loc, str) and np.shape(loc) == (2, )
+        if placed:
+            loc = float(loc[0]), float(loc[1])
+        elif loc not in LEGEND_SPOTS:
+            raise ValueError(f"A legend's place has to be one of {', '.join(LEGEND_SPOTS)}, or (x, y) on the page, got "
+                             f'{loc!r}')
         if rest not in ('below', 'right'):
             raise ValueError(f"What a legend cannot name directly goes 'below' or 'right', got {rest!r}")
-        if of is not None and loc not in ('right', 'below'):
-            raise ValueError(f"A legend of several axes goes 'right' or 'below', got {loc!r}")
+        if of is not None and not placed and loc not in LEGEND_SIDES:
+            raise ValueError("A legend of several axes goes 'right', 'below', 'above', or to (x, y) on the page, got "
+                             f'{loc!r}')
         if of is not None and not all(ax in self.figure.axes for ax in of):
             raise ValueError("A legend's `of` lists axes of its figure")
+        if entries is not None and loc == 'direct':
+            raise ValueError("`entries` fill a legend with a place, such as 'above'; labels beside the series name "
+                             'what is drawn there')
+        if columns is not None and (not isinstance(columns, (int, np.integer)) or columns < 1):
+            raise ValueError(f'columns has to be a whole number over zero, got {columns!r}')
+        if ha is not None:
+            _check_place(ha, 'center')
+        given = None if entries is None else []
+        for name, v in (() if given is None else entries.items() if isinstance(entries, dict) else
+                        [(v, None) for v in ([entries] if isinstance(entries, str) else entries)]):
+            color, shape = v if isinstance(v, (tuple, list)) and len(v) == 2 else (v, None)
+            kind = ('patch' if shape is None else 'point' if isinstance(shape, str) and shape in marks.MARKERS else
+                    'line')
+            given.append((str(name), None if color is None else self.pal.color(color), kind,
+                          _dashed(shape) if kind == 'line' else shape or 'o', None))
+        bold = emphasis if isinstance(emphasis, dict) else dict.fromkeys([emphasis] if isinstance(emphasis, str) else
+                                                                         emphasis or ())
         for ax in of or ():
             # A later legend of these axes takes the place of an earlier one
             ax._served = [ax]
+        for ax in self.figure.axes if of is not None else ():
+            ax._served = [v for v in ax._served if v is ax or v not in of]
         self._served = [self] if of is None else [ax for ax in self.figure.axes if ax is self or ax in of]
         self._legend_opts, self._legend_glyphs = loc, text.check_glyphs(glyphs)
         self._legend_fallback, self._nudge = rest, {str(k): (float(v[0]), float(v[1])) for k, v in (nudge or
                                                                                                       {}).items()}
+        self._legend_given, self._legend_call = given, len(self.figure._calls)
+        self._legend_bold = {str(k): None if v is None else self.pal.color(v) for k, v in bold.items()}
+        self._legend_asked = dict(columns = columns, width = _check_length('width', width),
+                                  size = _check_length('size', size), ha = ha, unit = _unit(unit, ('fraction', 'mm')))
         return self
 
     def highlight(self, keys):
@@ -3587,6 +3859,13 @@ class Axes:
                 v = float(self._ty(a['v']) if k == 'hline' else self._tx(a['v']))
                 ends = ([x0, x0 + w], [v, v]) if k == 'hline' else ([v, v], [y0, y0 + h])
                 pieces.append((*map(np.array, ends), a['lw']))
+            elif k == 'aline':
+                if (found := self._slant(a)) is not None:
+                    # As much of it as lies within the axes
+                    xs, ys = (np.linspace(*v, int(math.hypot(*np.ptp(found, axis = 1))) + 2) for v in found)
+                    inside = (xs >= x0) & (xs <= x0 + w) & (ys >= y0) & (ys <= y0 + h)
+                    if inside.any():
+                        pieces.append((xs[inside][[0, -1]], ys[inside][[0, -1]], a['lw']))
             elif k == 'hsegs':
                 for y, xa, xb in zip(self._ty(a['y']), self._tx(a['x0']), self._tx(a['x1'])):
                     pieces.append((np.array([xa, xb]), np.array([y, y]), a['lw']))
@@ -3953,6 +4232,10 @@ class Axes:
             if a['kind'] == 'text':
                 a['_ha'], a['_dx'] = a['ha'], a['dx']
                 a['s'] = a.get('raw', a['s'])
+                if a.get('wide') and self._note(a)[0] is None:
+                    a['raw'] = a['s']
+                    a['s'] = _wrap_even(a['s'], a['size'] or self.pal.tick_size,
+                                        self.pal.text_bold if a['bold'] is None else a['bold'], a['wide'])
             elif a['kind'] == 'track':
                 a['track']['share'] = 0.5
         self._range()
@@ -4382,9 +4665,10 @@ class Axes:
 
     def _place_names(self):
         """Where labels with spread = 'free' go, as {id: (x, y, leader, None)}, the left end of their line's middle on
-        the page and the segment from the point to a label that stands apart, or None: each at the free spot nearest its
-        point, beside it to the right where that is free, by `_spread_glyphs`, clear of each other and of as many marks
-        as it can. Drawings and labels that name series have settled before. Kept for the page as laid out."""
+        the page and the segment from the point to a label that stands apart, or None: each right beside its point where
+        a side of it is free (`_at_points`), else at the free spot nearest it, by `_spread_glyphs`, clear of each other
+        and of as many marks as it can. Drawings and labels that name series have settled before. Kept for the page as
+        laid out."""
         x0, y0, w, h = self.rect
         lo, hi = sorted(self.ylim)
         notes = [a for a in self.artists if a.get('free') and math.isfinite(a['x'] + a['y']) and not (
@@ -4398,7 +4682,7 @@ class Axes:
         spots, top, gap = {}, y0 + h, 3.0 * self.pal.spacing
         if notes:
             own, placements, sizes = {id(a) for a in self.artists if a.get('free')}, [], []
-            weights = self._weights(own, 0.0)
+            weights = self._weights(own, 0.0, 6.0)
             # A label starts past its point's marker
             dots = self._boxes({id(a) for a in self.artists if a['kind'] != 'points'})
             reach = [float(np.max((dots[:, 2] - dots[:, 0]) / 2, initial = 0.0, where = (
@@ -4408,11 +4692,18 @@ class Axes:
                 bh = (text.CAP_HEIGHT + 0.22 + a['linespacing'] * _extra_lines(a['s'])) * size
                 placements.append((px + radius + gap - x0, top - (py + bh / 2), tw, bh, px - x0, top - py))
                 sizes.append((tw, bh, size))
-            corners, leaders, _ = _spread_glyphs(placements, (w, h), weights, pad = gap, radii = reach)
-            for a, (px, py), radius, (cx, cy), (tw, bh, size), line in zip(notes, points, reach, corners, sizes,
-                                                                           leaders):
+            sure = self._at_points(own, points, reach, sizes, gap)
+            for i, (left, high) in sure.items():
+                placements[i] = (left - x0, top - high, *placements[i][2:])
+            # A label's hairline ends at the nearest place along it
+            ports = [[(x, bh / 2, bh / 2) for x in np.linspace(bh / 2, max(tw - bh / 2, bh / 2), int(tw / bh) + 1)]
+                     for tw, bh, _ in sizes]
+            corners, _, _ = _spread_glyphs(placements, (w, h), weights, ports, pad = gap, radii = reach,
+                                           sure = [i in sure for i in range(len(notes))])
+            for i, (a, (px, py), radius, (cx, cy), (tw, bh, size)) in enumerate(zip(notes, points, reach, corners,
+                                                                                    sizes)):
                 left, high, leader = cx + x0, top - cy, None
-                if line is not None:
+                if i not in sure or not np.allclose((left, high), sure[i]):
                     # From the point's edge to the nearest place of the label's box
                     ex, ey = min(max(px, left), left + tw), min(max(py, high - bh), high)
                     far = math.hypot(ex - px, ey - py)
@@ -4424,11 +4715,62 @@ class Axes:
         self._name_spots, self._name_settled = (key, spots), (key[3], points, spots)
         return spots
 
-    def _weights(self, away, em):
+    def _at_points(self, own, points, radii, sizes, gap):
+        """The labels, each (width, height, font size) in `sizes`, that fit right beside their `points`, whose markers
+        have `radii`, as {place in `points`: (left, top)}: on the first side, from the right on, where one lies clear
+        of every mark, line, and text but the artists in `own` and nearer its own point than any other, else a little
+        farther out, else where it is about as near. Those with the fewest such places choose first."""
+        x0, y0, w, h = self.rect
+        kinds = {id(a): a['kind'] for a in self.artists if id(a) not in own}
+        thin = ('line', 'hline', 'vline', 'aline', 'hsegs', 'vsegs', 'field')
+        dots, lines, words, solid = (self._boxes({id(a) for a in self.artists if not among(kinds.get(id(a)))})
+                                     for among in (lambda k: k == 'points', lambda k: k in thin, lambda k: k == 'text',
+                                                   lambda k: k and k != 'points' and k != 'text' and k not in thin))
+        def clear(boxes, cand, beside = 0.0):
+            # How far each place lies from the nearest of the boxes, and from one on its own line `beside` less
+            if not len(boxes):
+                return np.full(len(cand), np.inf)
+            dx = np.maximum(boxes[:, None, 0] - cand[:, 2], cand[:, 0] - boxes[:, None, 2]) - beside
+            dy = np.maximum(boxes[:, None, 1] - cand[:, 3], cand[:, 1] - boxes[:, None, 3])
+            return np.hypot(np.maximum(dx, 0.0), np.maximum(dy, 0.0)).min(0)
+        found, held = [], {}
+        for (px, py), radius, (tw, bh, size) in zip(points, radii, sizes):
+            near, cand = min(gap, 0.35 * size), []
+            for far in (radius + near, radius + near + 2.5 * self.pal.spacing):
+                # The eight sides, then those halfway between them, along which the label slides past its point
+                for ux, uy in ((1, 0), (1, -1), (1, 1), (0, -1), (0, 1), (-1, -1), (-1, 1), (-1, 0), (1, -0.5),
+                               (1, 0.5), (0.5, -1), (0.5, 1), (-0.5, -1), (-0.5, 1), (-1, -0.5), (-1, 0.5)):
+                    k = far / (math.sqrt(2) if abs(ux) == abs(uy) else 1.0)
+                    left = px + k * ux - tw * (1 - ux) / 2
+                    # A line's box reaches below its letters, which count over a point
+                    low = py + k * uy - bh * (1 - uy) / 2 - 0.22 * size * max(uy, 0)
+                    cand.append((left, low, left + tw, low + bh))
+            cand = np.array(cand)
+            l, b, r, t = cand.T
+            mine = np.hypot(np.maximum(np.maximum(l - px, px - r), 0.0), np.maximum(np.maximum(b - py, py - t), 0.0))
+            # The point's own marker and the lines through it are in nobody's way
+            others = [v[~((v[:, 0] <= px) & (v[:, 2] >= px) & (v[:, 1] <= py) & (v[:, 3] >= py))]
+                      for v in (dots, lines)]
+            edge, away = min(2.0, gap), clear(others[0], cand)
+            good = ((l >= x0 + edge) & (r <= x0 + w - edge) & (b >= y0 + edge - 0.22 * size) & (t <= y0 + h - edge) &
+                    (away >= 0.8) & (clear(others[1], cand) >= 0.8) & (clear(solid, cand) >= 0.8) &
+                    (clear(words, cand) >= near))
+            first, next_best = away >= mine - radius + 1.0, away >= 0.8 * (mine - radius)
+            found.append(np.concatenate([cand[good & first], cand[good & ~first & next_best]]))
+        for i in sorted(range(len(found)), key = lambda i: len(found[i])):
+            # Two names side by side need more room than two lines, or they read as one
+            size = sizes[i][2]
+            free = np.flatnonzero(clear(np.array([*held.values()]), found[i], 0.6 * size) >= 0.35 * size)
+            if len(free):
+                held[i] = found[i][free[0]]
+        return {i: (float(box[0]), float(box[3])) for i, box in held.items()}
+
+    def _weights(self, away, em, thin = 0.25):
         """What the axes draw, but for the artists whose ids are in `away`, as rows of (x, y from the top, weight) in
         points from the plot area's upper left, for `_spread_glyphs` to keep labels off: a label had rather move off its
-        group than hide its points, so a point weighs more than for a drawing, however small it is drawn. Text already
-        there is no place for a label at all, nor within two `em` beside it, where the two would read as one."""
+        group than hide its points, so a point weighs more than for a drawing, however small it is drawn, and a piece of
+        a line `thin`. Text already there is no place for a label at all, nor within two `em` beside it, where the two
+        would read as one."""
         x0, y0, _, h = self.rect
         top, points = y0 + h, {id(a) for a in self.artists if a['kind'] == 'points'}
         dots = self._boxes({id(a) for a in self.artists if id(a) not in points})
@@ -4438,7 +4780,7 @@ class Axes:
         l, b, r, t = boxes.T
         small = np.maximum(r - l, t - b) <= 24.0
         single = np.column_stack([(l + r) / 2 - x0, top - (b + t) / 2,
-                                  np.where((r - l > 3.0) & (t - b > 3.0), 40.0, 0.25)])
+                                  np.where((r - l > 3.0) & (t - b > 3.0), 40.0, thin)])
         # A box past 24 points as marks 6 points apart, and all in the boxes' order
         marks = []
         for run in _runs(small, whole = True):
@@ -4957,74 +5299,115 @@ class Axes:
         base = max(tops, default = h) + 0.85 * size
         return base, max(0.0, base + text.CAP_HEIGHT * size - h)
 
+    def _legend_scale(self):
+        """Points per unit of a legend's layout, and the size of its names: the palette's own, or as large as asked with
+        all else in proportion."""
+        pal, size = self.pal, self._legend_asked.get('size')
+        own = 7.4 * pal.spacing if pal.caps else pal.tick_size - 0.5 * pal.spacing
+        return (pal.spacing, own) if size is None else (pal.spacing * size / own, size)
+
     def _legend_entries(self, items = None, room = None):
         """Each item's text size, tracking, shown text, width, glyph or None, and how much taller than a row it is, in
         legend order: of the items the legend shows, or of `items`. A text wider than `room` points, where one is given,
         wraps at its words."""
         pal = self.pal
-        size = 7.4 * pal.spacing if pal.caps else pal.tick_size - 0.5 * pal.spacing
+        unit, size = self._legend_scale()
         track = 0.7 if pal.caps else 0.0
         out = []
         shown = [self._items()[i] for i in self._legend_keep] if items is None else items
         for s, rgb, kind, marker, area in shown:
             # Its rows are of one height, but where a glyph needs more
-            shown = text.spaced(pal, s).replace('\n', ' ')
+            name, shown = s, text.spaced(pal, s).replace('\n', ' ')
             header = kind == 'header'
             g = None if header or not self._legend_glyphs else text.glyph(self._legend_glyphs, s)
             if g is None:
-                bold, swatch = pal.text_bold or header, 0.0 if header else 18.0 * pal.spacing
+                bold, swatch = pal.text_bold or header or name in self._legend_bold, 0.0 if header else 18.0 * unit
                 if room is not None and text.width(shown, size, bold, track) + swatch > room:
                     shown = _wrap_words(shown, size, bold, room - swatch, track)
                 out.append((shown, rgb, kind, marker, area, text.width(shown, size, bold, track) + swatch, None,
                             1.25 * size * shown.count('\n')))
                 continue
             left, bottom, right, top = g.extent(size * text.GLYPH_SYMBOL, self._legend_cut() is not None or self._cut)
-            out.append((shown, rgb, kind, marker, area, right - left + 18.0 * pal.spacing, g,
-                        max(0.0, top - bottom + 4.0 * pal.spacing - LEGEND_ROW * pal.spacing)))
+            out.append((shown, rgb, kind, marker, area, right - left + 18.0 * unit, g,
+                        max(0.0, top - bottom + 4.0 * unit - LEGEND_ROW * unit)))
         return size, track, out
 
     def _items(self):
         """The legend's entries: the axes' own, or those of all axes it stands for, each once and after the one that it
-        follows on its own axes."""
-        if len(self._served) == 1:
+        follows on its own axes, where a name in one color is the same series whatever its marks on other axes, or those
+        asked for by `entries`, a name alone as the series of that label show it."""
+        if len(self._served) == 1 and self._legend_given is None:
             return self.legend_items
         out = []
         for ax in self._served:
             at = 0
             for item in ax.legend_items:
-                if item not in out:
+                same = _same_series(item, [v for v in out if v == item or v not in ax.legend_items])
+                if same is None:
                     out.insert(at, item)
-                at = out.index(item) + 1
-        return out
+                at = out.index(same or item) + 1
+        if self._legend_given is None:
+            return out
+        return [v for given in self._legend_given for v in ([given] if given[1] is not None else [
+            item for item in out if item[0] == given[0] and item[2] != 'header'])]
 
     def _legend_span(self):
-        """Left end and width of the plots a legend below serves, then of the room it has there, their cells."""
+        """Left end and width of the plots a legend below or above serves, then of the room it has there, their cells;
+        under a panel's heading it starts where the heading does."""
         out = []
         for box in ('rect', '_room'):
             boxes = [getattr(ax, box) for ax in self._served]
             lo = min(v[0] for v in boxes)
             out += [lo, max(v[0] + v[2] for v in boxes) - lo]
+        head = self.figure._head_over(self._served) if self._legend_loc == 'above' else None
+        if head is not None:
+            pad = 3.0 * self.pal.spacing
+            out = [head, out[0] + out[1] - head, head - pad, out[2] + out[3] - head + pad]
         return out
 
     def _legend_cut(self):
         """The color of the cut under a legend's glyphs: a sticker's white on a dark page, the page's own color as a
-        halo inside the axes, or None."""
+        halo over a plot, or None."""
         if self.pal.is_dark:
             return 1.0, 1.0, 1.0
-        return None if self._legend_loc in ('right', 'below') else self.pal.color('paper')
+        return self.pal.color('paper') if self._legend_over() else None
+
+    def _legend_over(self):
+        """Whether the legend lies over a plot: in a corner of its own, or placed on the page inside any."""
+        if self._legend_loc is None or isinstance(self._legend_loc, str):
+            return self._legend_loc not in LEGEND_SIDES
+        x, y = self._legend_spot()[:2]
+        return any(ax.rect[0] <= x <= ax.rect[0] + ax.rect[2] and ax.rect[1] <= y <= ax.rect[1] + ax.rect[3]
+                   for ax in self.figure.axes)
+
+    def _legend_spot(self):
+        """Where a legend placed on the page lies, on the page or on the region of the composed panel that brought it:
+        the place asked for, in page points, and how wide it may run from there to the page's margin."""
+        (x, y), asked, margin = self._legend_loc, self._legend_asked, 3.0 * self.pal.spacing
+        left, bottom, right, top = self.figure._sheet(self.figure._brought_by(self._legend_call))
+        x, y = ((left + x * UNITS['mm'], top - y * UNITS['mm']) if asked['unit'] == 'mm' else
+                (left + x * (right - left), bottom + y * (top - bottom)))
+        return x, y, {None: right - x, 'left': right - x, 'right': x - left,
+                      'center': 2 * min(x - left, right - x)}[asked['ha']] - margin
 
     def _legend_room(self):
-        """How wide a legend's entry may be once the axes are placed: below the plot its axes' cell less the page's
-        margin, and inside it the plot's width; None elsewhere, where entries keep one line."""
-        if self._room[2] <= 1.0 or self._legend_loc == 'right':
+        """How wide a legend's entry may be: as wide as asked, or once the axes are placed below or above the plot its
+        axes' cell less the page's margin, inside it the plot's width, and on the page as far as its margin; None
+        elsewhere, where entries keep one line."""
+        loc, width = self._legend_loc, self._legend_asked.get('width')
+        if width is not None:
+            return width * (UNITS['mm'] if self._legend_asked['unit'] == 'mm' else self.figure.width)
+        if self._room[2] <= 1.0 or loc == 'right':
             return None
-        return self._legend_span()[3] - 6.0 * self.pal.spacing if self._legend_loc == 'below' else (
+        if not isinstance(loc, str):
+            return max(self._legend_spot()[2], 1.0)
+        return self._legend_span()[3] - 6.0 * self.pal.spacing if loc in LEGEND_ROWS else (
             self.rect[2] - 18.0 * self.pal.spacing)
 
     def _legend_natural(self):
         """Legend size before the axes are placed: one row or one column."""
         _, _, entries = self._legend_entries()
-        widths, row, extra = [e[5] for e in entries], LEGEND_ROW * self.pal.spacing, [e[7] for e in entries]
+        widths, row, extra = [e[5] for e in entries], LEGEND_ROW * self._legend_scale()[0], [e[7] for e in entries]
         return ((max(widths), row * len(widths) + sum(extra)) if self._legend_loc == 'right' else
                 (sum(widths), row + max(extra)))
 
@@ -5032,27 +5415,40 @@ class Axes:
         """Offsets of the legend's items from its top left to the middle of their rows, less half a row, wrapped to the
         axes, and the legend's total size."""
         _, _, w, h = self.rect
-        k = self.pal.spacing
+        loc, columns, k = self._legend_loc, self._legend_asked.get('columns'), self._legend_scale()[0]
         _, _, entries = self._legend_entries(room = self._legend_room())
         widths, extra = [e[5] for e in entries], [e[7] for e in entries]
         row = LEGEND_ROW * k
-        if self._legend_loc == 'below':
-            # An entry wider than the plot takes the width of the axes' cell, within which the legend then stays
-            _, w, _, room = self._legend_span()
-            w = max(w, min(max(widths, default = 0.0), room - 6.0 * k))
-            spots, lines, x, y = [], [0.0], 0.0, 0.0
+        if columns:
+            # Row by row, each column as wide as its widest entry
+            wide = [max(widths[i::columns]) for i in range(min(columns, len(widths)))]
+            tall = [max(extra[i:i + columns]) for i in range(0, len(extra), columns)]
+            spots = [(sum(wide[:i % columns]) + 14.0 * k * (i % columns), (n := i // columns) * row + sum(tall[:n]) +
+                      tall[n] / 2) for i in range(len(widths))]
+            return spots, (sum(wide) + 14.0 * k * (len(wide) - 1), row * len(tall) + sum(tall))
+        placed = not isinstance(loc, str)
+        if placed or loc in LEGEND_ROWS:
+            if placed or self._legend_asked.get('width') is not None:
+                w = self._legend_room()
+            else:
+                # An entry wider than the plot takes the width of the axes' cell, within which the legend then stays
+                _, w, _, room = self._legend_span()
+                w = max(w, min(max(widths, default = 0.0), room - 6.0 * self.pal.spacing))
+            spots, lines, x, y, end = [], [0.0], 0.0, 0.0, 0.0
             for v, more in zip(widths, extra):
                 if x and x + v > w:
                     x, y = 0.0, y + row
                     lines.append(0.0)
                 lines[-1] = max(lines[-1], more)
                 spots.append((x, y, len(lines) - 1))
+                end = max(end, x + v)
                 x += v + 14.0 * k
             # A line takes what its tallest glyph adds, and those above it push it down
             spots = [(x, y + sum(lines[:n]) + lines[n] / 2) for x, y, n in spots]
-            return spots, (w if y else sum(widths) + 14.0 * k * (len(widths) - 1), y + row + sum(lines))
-        per = max(1, int(h // row)) if self._legend_loc == 'right' else len(widths)
-        tall = any(extra) and self._legend_loc == 'right'
+            return spots, (end if placed else w if y else sum(widths) + 14.0 * k * (len(widths) - 1),
+                           y + row + sum(lines))
+        per = max(1, int(h // row)) if loc == 'right' else len(widths)
+        tall = any(extra) and loc == 'right'
         spots, offset, total_h, start = [], 0.0, 0.0, 0
         while start < len(widths):
             end = start + 1
@@ -5239,8 +5635,9 @@ class Axes:
             raw = a.setdefault('raw', a['s'])
             px = self.rect[0] + a['x'] * self.rect[2]
             room = {'left': page - 3.0 - px, 'right': px - 3.0}.get(a['ha'], 2.0 * min(px, page - px) - 6.0)
-            wrapped = _wrap_words(raw, a['size'] or pal.tick_size, pal.text_bold if a['bold'] is None else a['bold'],
-                                  room)
+            wrapped = (_wrap_even if a.get('wide') else _wrap_words)(
+                raw, a['size'] or pal.tick_size, pal.text_bold if a['bold'] is None else a['bold'],
+                min(room, a.get('wide') or math.inf))
             if wrapped != a['s']:
                 a['s'] = wrapped
                 changed = True
@@ -5358,6 +5755,23 @@ class Axes:
             elif k == 'arrow':
                 for end in '01':
                     rows.append((a['x' + end], a['x' + end], a['y' + end], 0.0))
+            elif k == 'text' and not (a['frac'] or a.get('yfrac') or a['spread'] or a.get('free') or a['rotation'] or
+                                      a.get('direct')) and a['s'].strip() and self._in_x(a['x']):
+                # Text over a group, such as its value, but for what stands over a bracket without a text of its own
+                x, (wide, box), size = float(self._tx(a['x'])) + a['dx'], self._note_size(a), a['size'] or pal.tick_size
+                if box is None:
+                    left, more = {'left': 0.0, 'center': -wide / 2, 'right': -wide}[a['ha']], _extra_lines(a['s'])
+                    # Of several lines, only what `va` lets rise counts past the first
+                    up = {'top': 0.0, 'center': text.CAP_HEIGHT * size / 2, 'baseline': text.CAP_HEIGHT * size,
+                          'bottom': (text.CAP_HEIGHT + 0.22) * size}[a['va']] + a['linespacing'] * size * more * {
+                              'center': 0.5, 'bottom': 1.0}.get(a['va'], 0.0)
+                else:
+                    left, up = box[0], box[3]
+                if any(b['kind'] == 'bracket' and not b['s'].strip() and abs(float(
+                        self._tx(b['x0']) + self._tx(b['x1'])) / 2 - x - left - wide / 2) < 2.0 for b in self.artists):
+                    continue
+                ends = self.data(np.array([x + left, x + left + wide]), self.rect[1])[0]
+                rows.append((ends.min(), ends.max(), a['y'], a['dy'] + up))
         rows = [[np.broadcast_to(np.asarray(v, dtype = float), np.shape(np.atleast_1d(r[2]))) for v in r] for r in rows]
         xl, xr, ys, extra = (np.concatenate([np.zeros(0)] + [r[i] for r in rows]) for i in range(4))
         known = np.isfinite(ys) & ~np.isnan(xl) & ~np.isnan(xr) & ((ys > 0) if log else True)
@@ -5554,6 +5968,11 @@ class Axes:
             return [self._group_names(a, i) for i in range(len(a['groups']))]
         if k == 'nodes':
             return [[v] for v in a['net']['names']]
+        if k in ('grounds', 'steps'):
+            return [[q.name for q in p.line() if q.name] for p in a['flow'][{'steps': k}.get(k, 'groups')]]
+        if k == 'arrows':
+            return [[v['label']] * bool(v['label']) + [f"{v['of'][0].name} → {v['of'][1].name}"] for v in a['flow'][
+                'links']]
         if k == 'track':
             t = a['track']
             own = [(i, ()) for i in range(len(t['names']))] + [(v[0], v[3:4]) for v in t['blocks']] + [
@@ -5601,6 +6020,11 @@ class Axes:
             # Those between two nodes in focus too
             held = [v in focus for v in a['net']['names']]
             kept |= np.array([held[u] and held[v] for u, v in a['net']['pairs']], dtype = bool)
+        if a['kind'] in ('arrows', 'grounds'):
+            # So do a schematic's arrows, and a ground stays whole under a step in focus
+            held = lambda p, some = False: any(q.name in focus for q in (p.walk() if some else p.line()))
+            kept |= np.array([held(v['of'][0]) and held(v['of'][1]) for v in a['flow']['links']] if a['kind'] ==
+                             'arrows' else [held(p, True) for p in a['flow']['groups']], dtype = bool)
         return kept
 
     def _chosen(self, c, a, n, own = False):
@@ -5812,6 +6236,14 @@ class Axes:
         it covers the fewest of their marks, and of such places the one nearest to the upper right."""
         (px, py, pw, ph), (x, y, w, h, _) = self._inset[0].rect, self._fixed
         (left, right, bottom, top), k, parent = margins, self.pal.spacing, self._inset[0]
+        if self._inset[2:]:
+            flow = next(a['flow'] for a in parent.artists if a['kind'] == 'steps' and self._inset[2] in a['flow'][
+                'rooms'])
+            x, y, w, h = parent._flow_plan(flow)['rooms'][self._inset[2]]
+            self._ground = x, y, x + w, y + h
+            x, y, w, h = x + left, y + bottom, max(w - left - right, 10.0), max(h - bottom - top, 10.0)
+            wide, tall = self._proportioned(w, h) if self._pictured() else (w, h)
+            return x + (w - wide) / 2, y + (h - tall) / 2, wide, tall
         if x is not None:
             x, y, w, h = px + x * pw, py + y * ph, w * pw, h * ph
             self._ground = x - left, y - bottom, x + w + right, y + h + top
@@ -5880,7 +6312,10 @@ class Axes:
     def _draw_inset(self, c):
         """What lies under an inset's own marks: its ground, which covers the marks of its axes, under its tick labels
         too, its grid, and, where it enlarges, the marks of those axes, in the inset's place and limits."""
-        (parent, zoom), n = self._inset, len(c.ops)
+        (parent, zoom), n = self._inset[:2], len(c.ops)
+        if self._inset[2:]:
+            # A step of a schematic is the ground already
+            return self._draw_axes(c, 'inset')
         x, y, w, h = self.rect
         if self._pictured() and zoom:
             # On a picture, where a tint would change its shades, a line around the part and its enlargement leads there
@@ -5924,6 +6359,14 @@ class Axes:
                 op.pop('mark', None)
 
     def _draw_marks(self, c):
+        if self._inset and self._inset[2:] and self._focus is None:
+            # A plot in a step that recedes does so too
+            parent, _, name = self._inset[:3]
+            if any(p.name == name and not kept for a in parent.artists if a['kind'] == 'steps' for p, kept in zip(
+                    a['flow']['steps'], parent._focused(a, len(a['flow']['steps'])))):
+                view = copy.copy(self)
+                view._focus = set()
+                return view._draw_marks(c)
         if self._inset:
             self._draw_inset(c)
         x0, y0, w, h = self.rect
@@ -5970,6 +6413,7 @@ class Axes:
                     # an inset, whose ground would cut it off
                     if (not self._inset and k not in ('hline', 'vline', 'vspan', 'hspan', 'image', 'contour', 'aline',
                                                       'rect', 'bracket', 'numbers', 'edges', 'boxes', 'picture',
+                                                      'grounds', 'arrows',
                                                       *BESIDE_PICTURE)
                             and not (done == 'context' and k in FOCUS_KINDS) and not op.get('grain')
                             and op['kind'] != 'text' and not op.get('drawing')):
@@ -6619,7 +7063,7 @@ class Axes:
                 at = (y - min(v - r for _, v, r in circles)) / (max(v + r for _, v, r in circles) -
                                                                 min(v - r for _, v, r in circles)) * (len(under) - 1)
                 i = min(int(at), max(len(under) - 2, 0))
-                rgb = pal.color(pal.on(mix(under[i], 1 - at + i, under[min(i + 1, len(under) - 1)])))
+                rgb = pal.color(pal.text_on(mix(under[i], 1 - at + i, under[min(i + 1, len(under) - 1)])))
             text.draw(c, x, y, s, size, rgb, pal.title_bold if bold else pal.text_bold, ha = ha)
 
     def _track_plan(self, track):
@@ -6791,7 +7235,7 @@ class Axes:
                 inside = y > -half
                 if line is not None:
                     marks.polyline(c, [x, x], [level[i] + line, level[i] + y + 1.3 * cap], shade, 0.6, cap = 0)
-                text.draw(c, x, level[i] + y, name, size, pal.color(pal.on(shade)) if inside else legible(
+                text.draw(c, x, level[i] + y, name, size, pal.color(pal.text_on(shade)) if inside else legible(
                     shade, paper, LC_TEXT), pal.text_bold, ha = 'center')
                 said(n, count + q, name)
         shift = before + len(plan['pins'])
@@ -6817,6 +7261,272 @@ class Axes:
             text.draw(c, tx, level[i] + ty, words, size, self._paint(c, a, ink, back), pal.text_bold,
                       ha = 'left' if turn else 'center', rotation = turn)
             said(n, before + j, *[v for v in (named, label) if v])
+
+    def _flow_sizes(self, flow, wrap, larger):
+        """What each step and each group's name of a schematic take, in sizes of the type, with names broken at `wrap`:
+        their width, their height, where below its top an arrow meets a step, whether it is a block, and the height of a
+        plot in it, and their lines of text as (text, size, bold) from the top. Glycans are `larger` by that factor."""
+        pal, em, out = self.pal, self.pal.tick_size, {}
+        cap, small = text.CAP_HEIGHT, 0.84
+        for p in flow['steps'] + flow['groups']:
+            group, drawn, room = p.kind == 'group', flow['glyphs'].get(p.name), p.name in flow['rooms']
+            size = 1.1 if group else 1.0
+            lines = [(p.name, size, pal.text_bold or group or room)] + [(v, small, pal.text_bold) for v in (
+                flow['notes'].get(p.name), ) if v]
+            # A word such as LC-MS/MS breaks only where it is a long one
+            word = max(text.width(v, size * em, lines[0][2]) for v in p.name.split()) / em
+            lines = [(_wrap_even(v, k * em, bold, (30.0 if group else max(wrap, word * (word <= 12.0)) if j == 0 else
+                                                   1.25 * wrap) * em), k, bold) for j, (v, k, bold) in enumerate(lines)]
+            # From the first line's caps to the last one's foot, with half a line more between a name and its note
+            tall = cap * size + sum(1.2 * k * v.count('\n') for v, k, _ in lines) + (1.45 * small if lines[1:] else 0.0)
+            wide = max(text.width(v, k * em, bold) for v, k, bold in lines) / em
+            if group:
+                out[p] = (wide, tall + 0.85, 0.0, False, 0.0, lines)
+            elif drawn:
+                scale = [self._flow_scale(v, larger) for v in drawn]
+                boxes = [text.glyph(*v).extent(u, pal.is_dark) for v, u in zip(drawn, scale)]
+                w = sum(b[2] - b[0] for b in boxes) / em + 1.1 * (len(boxes) - 1)
+                h = max(b[3] - b[1] for b in boxes) / em
+                # An arrow meets one glycan level with its reducing end
+                level = boxes[0][3] / em if len(boxes) == 1 and drawn[0][0] == 'glycan' else h / 2
+                out[p] = (max(w, wide) + 2 * CLEAR, h + 0.75 + tall + 2 * CLEAR, level + CLEAR, False, 0.0, lines)
+            elif room:
+                w, h = flow['rooms'][p.name] or (10.0, 5.6)
+                fixed = flow['rooms'][p.name] is not None
+                out[p] = (max(w, wide) + 2 * CLEAR, h + 0.75 + tall + 2 * CLEAR, tall + 0.75 + h / 2 + CLEAR, False,
+                          0.0 if fixed else h, lines)
+            else:
+                h = tall + 2 * 0.72
+                out[p] = (wide + 2 * 0.9 + 1.75 * flow['number'], h, h / 2, True, 0.0, lines)
+        return out
+
+    def _flow_scale(self, drawn, larger):
+        """How large a drawing stands in a schematic, in points per symbol: a glycan somewhat larger than on an axis,
+        and any other drawing in a box of one size."""
+        kind, label = drawn
+        if kind == 'glycan':
+            return 1.25 * self.pal.tick_size * text.GLYPH_SYMBOL * larger
+        left, bottom, right, top = text.glyph(kind, label).box
+        return self.pal.tick_size * min(3.6 / (top - bottom), 7.0 / (right - left))
+
+    def _flow_scaled(self):
+        """How large the schematic on these axes is drawn on the page as it is now, where 1 is the type's own size."""
+        self.figure._layout()
+        with text.family(self.pal.font, *self.figure._type_range()):
+            plan = self._flow_plan(next(a['flow'] for a in self.artists if a['kind'] == 'steps'))
+        return round(float(plan['em'] / self.pal.tick_size), 3)
+
+    def _flow_plan(self, flow):
+        """A schematic on the page as laid out: what each step draws and where, each group's ground and name, each
+        arrow's way, head, and label, each plot's room, and how wide and tall axes would show it at the type's own size.
+        Kept for the page as laid out."""
+        key = (self.rect, self.pal, self.pal.is_dark, self._free, self.figure._type_range())
+        # Laying out writes to the parts, which threads share
+        with _LAYING:
+            if flow.get('_plan', (None, ))[0] != key:
+                flow['_plan'] = (key, self._flow_laid(flow))
+            return flow['_plan'][1]
+
+    def _flow_laid(self, flow):
+        pal, em, root, links = self.pal, self.pal.tick_size, flow['root'], flow['links']
+        x0, y0, width, height = self.rect
+        trimmed = all(self._free)
+        room = tuple(None if free else v / em for v, free in zip((width, height), (
+            self._free[0] and not trimmed, self._free[1])))
+        small = 0.84
+        least = (self.figure._type_range()[1] or 0.0) / (small * em)
+        said = lambda v, wide: _wrap_even(v, small * em, pal.text_bold, wide * em)
+        tall = lambda v: small * (text.CAP_HEIGHT + 1.2 * v.count('\n'))
+        wide = lambda v: text.width(v, small * em, pal.text_bold) / em
+        notes, lanes = {}, {}
+        for v in links:
+            beside = v['held'].kind == 'branches'
+            if v['lane'] is None and (v['label'] or beside):
+                label = said(v['label'], 9.0)
+                was = notes.get(v['joint'], (layouts.ARROW, layouts.ARROW) if beside else (0.0, 0.0))
+                if not label:
+                    notes[v['joint']] = was
+                    continue
+                several = beside or len(v['joint'][0].ends(True)) + len(v['joint'][1].ends(False)) > 2
+                notes[v['joint']] = (max(was[0], wide(label) + 1.9 + several), max(was[1], tall(label) + 1.6 +
+                                                                                   1.4 * several))
+                if beside:
+                    continue
+                # Of several arrows, each has its label beside the part that it has to itself
+                for e in v['of'] if several else ():
+                    notes[e] = max(notes.get(e, 0.0), wide(label) + 0.7)
+        def laned(room):
+            """Give each chain the lanes of the arrows around it, with labels below it `room` wide at most."""
+            for p in root.walk():
+                p.lanes = []
+            for v in links:
+                if v['lane'] is not None:
+                    below, beside = said(v['label'], room(v['held'])), said(v['label'], 8.0)
+                    lanes[id(v)] = below if v['held'].across else beside
+                    v['held'].lanes.append((v, layouts.LANE + (tall(below) + 0.5) * bool(below),
+                                            layouts.LANE + (wide(beside) + 0.5) * bool(beside)))
+        laned(lambda held: 30.0)
+        # The smallest type of the glycans in it, in points at their usual size
+        glycans = [text.smallest(text.glyph(*u)) * self._flow_scale(u, 1.0) for v in flow['glyphs'].values() for u in v
+                   if u[0] == 'glycan'] if least else []
+        # A second round has the labels below a chain as wide as the first one left it, keeps room at the sides for the
+        # arrows that pass there, and draws glycans as large as a medium needs to take their linkages
+        aside, larger = (0.0, 0.0), 1.0
+        for last in (False, True):
+            best, inside = None, (room[0] and room[0] - sum(aside), room[1])
+            for wrap in (13.0, 9.5, 7.0):
+                sizes = self._flow_sizes(flow, wrap, larger)
+                k = layouts.flow(root, sizes, notes, flow['ways'], inside, trimmed, least)[0]
+                if best is None or k > best[0] + 0.03:
+                    best = k, wrap
+                if k >= 0.999:
+                    break
+            sizes = self._flow_sizes(flow, best[1], larger)
+            k, need = layouts.flow(root, sizes, notes, flow['ways'], inside, trimmed, least)
+            ways = layouts.ways(links, root, {u: (wide(s), tall(s)) for u, s in lanes.items()})
+            if last or not lanes and not glycans:
+                break
+            larger = max([1.0] + [1.1 * least * small * em / (v * k) for v in glycans])
+            laned(lambda held: held.box[2] - 2.0 * layouts.PAD)
+            found = [p[0] for _, way, _ in ways for p in way]
+            aside = tuple(max(v, 0.0) * k for v in (0.1 - min(found), max(found) + 0.1 - root.box[2]))
+        em *= k
+        x0 += aside[0] * em / k
+        need = need[0] + sum(aside) / k, need[1]
+        at = lambda x, y: (x0 + x * em, y0 + height - y * em)
+        boxed = lambda b: (*at(b[0], b[1] + b[3]), b[2] * em, b[3] * em)
+        def written(lines, x, y, ha):
+            """Lines of text from `y` down, each placed by its first baseline."""
+            out = []
+            for v, size, bold in lines:
+                y += text.CAP_HEIGHT * size if not out else 1.45 * size
+                out.append((v, *at(x, y), size * em, bold, ha))
+                y += 1.2 * size * v.count('\n')
+            return out
+        steps, rooms = [], {}
+        for i, p in enumerate(flow['steps']):
+            (x, y, w, h), (_, full, _, block, _, lines) = p.box, sizes[p]
+            mid, spot = x + w / 2, dict(box = boxed(p.box), block = block, drawings = [], number = None)
+            if block:
+                size = full - 2 * 0.72
+                left = x + 0.9 + 1.75 if flow['number'] else mid
+                spot['lines'] = written(lines, left, y + (h - size) / 2, 'left' if flow['number'] else 'center')
+                if flow['number']:
+                    spot['number'] = (*at(x + 0.6 + 0.72, y + h / 2), 0.72 * em, str(i + 1))
+            elif p.name in flow['glyphs']:
+                drawn = [(text.glyph(*v), self._flow_scale(v, larger) * k) for v in flow['glyphs'][p.name]]
+                boxes = [g.extent(u, pal.is_dark) for g, u in drawn]
+                right = at(mid, 0)[0] - (sum(b[2] - b[0] for b in boxes) + 1.1 * em * (len(boxes) - 1)) / 2
+                tallest = max(b[3] - b[1] for b in boxes)
+                middle = at(0, y + CLEAR)[1] - tallest / 2
+                for (g, u), b in zip(drawn, boxes):
+                    spot['drawings'].append((g, right - b[0], middle - (b[1] + b[3]) / 2, u))
+                    right += b[2] - b[0] + 1.1 * em
+                spot['lines'] = written(lines, mid, y + CLEAR + tallest / em + 0.75, 'center')
+            else:
+                top = full - (flow['rooms'][p.name] or (0.0, 5.6))[1] - CLEAR
+                spot['lines'] = written(lines, mid, y + CLEAR, 'center')
+                rooms[p.name] = boxed((x + CLEAR, y + top, w - 2 * CLEAR, h - top - CLEAR))
+            steps.append(spot)
+        grounds = [dict(box = boxed(p.box), depth = sum(q.kind == 'group' for q in p.line()) - 1, lines = written(
+            sizes[p][5], p.box[0] + p.box[2] / 2, p.box[1] + layouts.PAD, 'center')) for p in flow['groups']]
+        arrows = []
+        for v, way, spot in ways:
+            steps_of = [tuple(c for q in zip(s[::2], s[1::2]) for c in at(*q)) for s in layouts.rounded(way)]
+            label = None
+            if v['label']:
+                (x, y), ha, va = spot
+                shown = said(v['label'], 9.0) if v['lane'] is None else lanes[id(v)]
+                lines = shown.count('\n')
+                y += small * (text.CAP_HEIGHT * {'top': 1.0, 'center': 0.5, 'bottom': 0.0}[va] - 1.2 * lines * {
+                    'top': 0.0, 'center': 0.5, 'bottom': 1.0}[va])
+                label = shown, *at(x, y), small * em, ha
+            arrows.append(dict(steps = steps_of, back = v['back'], label = label))
+        return dict(steps = steps, grounds = grounds, ways = arrows, rooms = rooms, em = em,
+                    need = tuple(v * em for v in need))
+
+    def _d_grounds(self, c, a):
+        pal, flow = self.pal, a['flow']
+        plan = self._flow_plan(flow)
+        own = self._own(a)
+        # All lie under the steps that recede, and so in the first pass, whether they recede or not
+        kept = np.ones(len(own), dtype = bool) if c.passing is None else self._focused(a, len(own))
+        for i, ground in enumerate(plan['grounds'] if c.passing != 'focus' else ()):
+            n, rgb = len(c.ops), self._paint(c, a, a['rgb'][i], not kept[i])
+            x, y, w, h = ground['box']
+            # A ground within a ground is the page's own color again, and one in that is tinted
+            tint = pal.color('paper') if ground['depth'] % 2 else mix(rgb, 0.1, pal.color('paper'))
+            marks.rounded(c, x, y, w, h, (0.5 + pal.corner) * plan['em'] * (pal.corner > 0), tint)
+            ink = legible(pal.shades(rgb)[0], tint, LC_TEXT)
+            for v, u, t, size, bold, ha in ground['lines']:
+                text.draw(c, u, t, v, size, ink, bold, ha = ha, linespacing = 1.2)
+            marks.tag(c, n, part = own[i][0])
+            for op in c.ops[n:]:
+                op['ground'] = True
+            if getattr(c, 'hover', False):
+                marks.tag(c, n, hover = (tuple(own[i]), tuple(own[i])))
+
+    def _d_arrows(self, c, a):
+        pal, flow = self.pal, a['flow']
+        plan, own = self._flow_plan(flow), self._own(a)
+        pick, back = self._chosen(c, a, len(own))
+        rgb = self._paint(c, a, a['rgb'], back)
+        em, lw = plan['em'], max(0.5 * pal.line_width * plan['em'] / 10.0, 0.5)
+        head = max(0.62 * em, 3.4 * lw)
+        for i, way in enumerate(plan['ways']):
+            if not pick[i]:
+                continue
+            n, steps = len(c.ops), list(way['steps'])
+            # The line ends where its head begins
+            (x0, y0), (x1, y1) = steps[-2][-2:], steps[-1][-2:]
+            far = math.hypot(x1 - x0, y1 - y0)
+            ux, uy = (x1 - x0) / far, (y1 - y0) / far
+            tip = x1 - ux * 0.12 * em, y1 - uy * 0.12 * em
+            steps[-1] = tip[0] - ux * 0.9 * head, tip[1] - uy * 0.9 * head
+            marks.route(c, steps, rgb, lw, dash = (2.6 * lw, 2.0 * lw) if way['back'] else None)
+            marks.tip(c, *tip, ux, uy, head, rgb)
+            if way['label']:
+                v, x, y, size, ha = way['label']
+                text.draw(c, x, y, v, size, legible(rgb, pal.color('paper'), LC_TEXT), pal.text_bold, ha = ha,
+                          linespacing = 1.2)
+            marks.tag(c, n, part = own[i][-1])
+            if getattr(c, 'hover', False):
+                # A thin line is hard to find, so an unpainted one along it widens its grip
+                m = len(c.ops)
+                marks.route(c, steps, rgb, max(lw, GRIP), 0.0)
+                marks.tag(c, m, grip = True)
+                marks.tag(c, n, hover = (tuple(own[i]), (own[i][-1], *own[i][:-1])), series = tuple(
+                    p.name for p in flow['links'][i]['of']))
+
+    def _d_steps(self, c, a):
+        pal, flow = self.pal, a['flow']
+        plan, own = self._flow_plan(flow), self._own(a)
+        pick, back = self._chosen(c, a, len(own))
+        for i, step in enumerate(plan['steps']):
+            if not pick[i]:
+                continue
+            n, ink = len(c.ops), self._paint(c, a, pal.color('ink'), back)
+            x, y, w, h = step['box']
+            if step['block']:
+                rgb = self._paint(c, a, a['rgb'][i], back)
+                marks.block(c, pal, x, y, w, h, rgb, min(pal.corner * plan['em'], h / 2), 0.55)
+                ink = pal.color(pal.text_on(rgb))
+                # A block behind what is in focus keeps its text, more quietly
+                ink = legible(mix(ink, 0.55, rgb), rgb, LC_TEXT) if back else ink
+                if step['number']:
+                    u, v, r, s = step['number']
+                    marks.shapes(c, *np.array([[u], [v], [r]]), ink)
+                    size = 1.0 * r
+                    text.draw(c, u, v - text.CAP_HEIGHT * size / 2, s, size, rgb, True, ha = 'center')
+            for g, u, v, scale in step['drawings']:
+                _draw_drawing(c, g, u, v, scale, (1.0, 1.0, 1.0) if pal.is_dark else None, pal if back else None)
+            for j, (v, u, t, size, bold, ha) in enumerate(step['lines']):
+                text.draw(c, u, t, v, size, ink if step['block'] or not j else self._paint(c, a, pal.color('muted'),
+                                                                                         back), bold, ha = ha,
+                          linespacing = 1.2)
+            marks.tag(c, n, part = own[i][0])
+            if getattr(c, 'hover', False):
+                marks.tag(c, n, hover = (tuple(own[i]), tuple(own[i])))
 
     def _net_glyph(self, net, i, edge = False):
         """The drawing of a node's label or of an edge's, or None where it is text."""
@@ -7644,16 +8354,23 @@ class Axes:
                 marks.tag(c, n, grip = True)
             marks.tag(c, at, hover = ((str(a['name']), ), (str(a['name']), )))
 
-    def _d_aline(self, c, a):
-        x0, y0, w, h = self.rect
+    def _slant(self, a):
+        """The ends of an axline on the page, as [x, x] and [y, y], far enough each way to cross the whole axes, or None
+        where its points give no line."""
         px0, py0 = float(self._tx(a['x0'])), float(self._ty(a['y0']))
         dx, dy = float(self._tx(a['x1'])) - px0, float(self._ty(a['y1'])) - py0
         if not math.isfinite(px0 + py0 + dx + dy) or not (dx or dy):
-            return
-        # Far enough each way to cross the whole axes, which the clip then trims
-        reach = 2.0 * math.hypot(w, h) / math.hypot(dx, dy)
-        marks.polyline(c, [px0 - reach * dx, px0 + reach * dx], [py0 - reach * dy, py0 + reach * dy], a['rgb'],
-                       a['lw'], cap = 0, dash = a['dash'])
+            return None
+        # Its point can lie far outside the axes
+        x0, y0, w, h = self.rect
+        wide, away = math.hypot(w, h), math.hypot(px0 - x0 - w / 2, py0 - y0 - h / 2)
+        reach = max(2.0 * wide, away + wide) / math.hypot(dx, dy)
+        return [px0 - reach * dx, px0 + reach * dx], [py0 - reach * dy, py0 + reach * dy]
+
+    def _d_aline(self, c, a):
+        if (found := self._slant(a)) is not None:
+            # The clip trims it to the axes
+            marks.polyline(c, *found, a['rgb'], a['lw'], cap = 0, dash = a['dash'])
 
     def _d_rect(self, c, a):
         x0, y0, w, h = self.rect
@@ -7802,6 +8519,9 @@ class Axes:
         or a point at the base would otherwise cover half of an axis line."""
         pal = self.pal
         if grid is True and self._inset:
+            if self._inset[2:]:
+                # A step of a schematic is the ground already
+                return
             # Its grid lies on its own ground, over the marks of its axes, and the grid of those ends at its labels
             (x, y, w, h), (left, right, bottom, top) = self.rect, self._margins()
             marks.polygon(c, [x - left, x + w + right, x + w + right, x - left],
@@ -8244,51 +8964,80 @@ class Axes:
         """Where a legend of that size inside the axes starts: its left end and the middle of its first row."""
         (x0, y0, w, h), u, loc = self.rect, self.pal.spacing, self._legend_loc
         return (x0 + w - tw - 8.0 * u if 'right' in loc else x0 + 10.0 * u,
-                y0 + h - 12.0 * u if 'upper' in loc else y0 + 12.0 * u + th - LEGEND_ROW * u)
+                y0 + h - 12.0 * u if 'upper' in loc else y0 + 12.0 * u + th - LEGEND_ROW * self._legend_scale()[0])
 
     def _draw_legend(self, c, right):
         pal = self.pal
         if not self._legend_keep or self._legend_loc is None:
             return
-        u, row = pal.spacing, LEGEND_ROW * pal.spacing
+        k, u, loc, ha = pal.spacing, self._legend_scale()[0], self._legend_loc, self._legend_asked.get('ha')
+        row = LEGEND_ROW * u
         x0, y0, w, h = self.rect
         size, track, entries = self._legend_entries(room = self._legend_room())
         items = self._items()
         spots, (tw, th) = self._legend_grid()
-        loc = self._legend_loc
         # Swatches in focus step up with their marks
-        standing = any(ax._standing() for ax in self._served)
+        standing, over = any(ax._standing() for ax in self._served), self._legend_over()
         if loc == 'right':
-            left, top = x0 + w + right + 16.0 * u, y0 + h - 8.0 * u
-        elif loc == 'below':
+            left, top = x0 + w + right + 16.0 * k, y0 + h - 8.0 * u
+        elif loc in LEGEND_ROWS:
             x0, w, rx, rw = self._legend_span()
-            left = max(rx + 3.0 * u, min(x0 if tw >= w else x0 + (w - tw) / 2, rx + rw - 3.0 * u - tw))
-            top = (y0 - 40.0 * u if self._legend_y is None else self._legend_y) + (th - row)
-        else:
+            # Below, a legend narrower than the plots stands under their middle, and above over their left end, where a
+            # title starts
+            start = {'left': 0.0, 'center': (w - tw) / 2, 'right': w - tw}[ha or ('center' if loc == 'below' else
+                                                                                  'left')]
+            left = max(rx + 3.0 * k, min(x0 if tw >= w else x0 + start, rx + rw - 3.0 * k - tw))
+            if loc == 'below':
+                top = (y0 - 40.0 * k if self._legend_y is None else self._legend_y) + (th - row)
+            else:
+                # Under the heading over its plots, or right over those placed by hand
+                drop = self.figure._drops.get(id(self))
+                top = (max(ax.rect[1] + ax.rect[3] + ax._margins()[3] for ax in self._served) + 6.0 * k + th
+                       if drop is None else max(ax._room[1] + ax._room[3] for ax in self._served if ax._cell) - drop
+                       ) - row / 2
+        elif isinstance(loc, str):
             left, top = self._legend_corner(tw, th)
-        for (dx, dy), (s, rgb, k, marker, area, _, g, _), i in zip(spots, entries, self._legend_keep):
+        else:
+            # The first row's names have their tops at the place asked for, level with a letter or a heading there
+            x, y, _ = self._legend_spot()
+            left, top = x - {None: 0.0, 'left': 0.0, 'center': tw / 2, 'right': tw}[ha], (
+                y - text.CAP_HEIGHT * size / 2)
+            # Larger type on another medium's page can take it past the bottom, which it stays above
+            top = max(top, min(th + 3.0 * k, self.figure.height) - row / 2)
+        # Where each entry comes from, on one axes or on several that share the legend, nowhere for one given by hand
+        origins = [[(self, i)] if items is self.legend_items else [
+            (ax, ax.legend_items.index(v)) for ax in self._served if (v := _same_series(items[i], ax.legend_items))]
+            for i in self._legend_keep]
+        # Lines whose markers differ show them, as those tell them apart too
+        dots = [next((a for ax, j in found for a in ax._members.get(j) or () if a['kind'] == 'points'), None) if
+                items[i][2] == 'line' else None for i, found in zip(self._legend_keep, origins)]
+        dots = dots if len({a['marker'] for a in dots if a}) > 1 else [None] * len(dots)
+        # Its left end and its names' top, as (x, y) on the page says them, where a drag starts from
+        self._legend_drawn = left + {'center': tw / 2, 'right': tw}.get(ha, 0.0), top + text.CAP_HEIGHT * size / 2
+        for (dx, dy), (s, rgb, kind, marker, area, _, g, _), i, found, dot in zip(spots, entries, self._legend_keep,
+                                                                                  origins, dots):
             x, y = left + dx, top - dy
             # In PowerPoint, an entry's swatch and name are named after it, so that they stay its own in the next figure
             n = len(c.ops)
-            if k == 'header':
+            if kind == 'header':
                 text.draw(c, x, y, s, size, pal.color(pal.ink), True, va = 'center', tracking = track)
                 marks.tag(c, n, name = 'legend ' + s)
                 continue
-            # Where the entry comes from, on one axes or on several that share the legend
-            origins = [(self, i)] if len(self._served) == 1 else [
-                (ax, ax.legend_items.index(items[i])) for ax in self._served if items[i] in ax.legend_items]
-            if all(ax._veiled(j) for ax, j in origins):
+            if found and all(ax._veiled(j) for ax, j in found):
                 continue
             # An entry for what a highlight leaves as context recedes with it
-            back = all(ax._receding(j) for ax, j in origins)
+            back = bool(found) and all(ax._receding(j) for ax, j in found)
             rgb = pal.recede(rgb) if back else pal.stand(rgb) if standing else rgb
-            if k == 'line':
+            if kind == 'line':
                 marks.polyline(c, [x, x + 12.0 * u], [y, y], rgb, max(pal.line_width, 1.2 * u), cap = 0, dash = marker)
-            elif k == 'point':
-                # As large as in the plot, up to what a legend row can hold
-                marks.points(c, pal, [x + 6.0 * u], [y], min(area, 196.0 * u * u / pal.point_scale), rgb,
-                             marker = marker)
-            else:
+            if kind == 'point' or dot:
+                # As large as in the plot, up to what a legend row can hold, or what leaves its line in view, or what
+                # goes with names of a size asked for
+                shape, area = (marker, area) if not dot else (dot['marker'], float(np.max(dot['s'])))
+                area = (LEGEND_POINT * size) ** 2 / pal.point_scale if area is None else area
+                most = 8.0 * u if dot else 14.0 * u if self._legend_asked.get('size') is None else LEGEND_POINT * size
+                marks.points(c, pal, [x + 6.0 * u], [y], min(area, most * most / pal.point_scale), rgb, marker = shape)
+            elif kind != 'line':
                 lo, hi = y - 4.5 * u, y + 4.5 * u
                 marks.polygon(c, [x, x + 12.0 * u, x + 12.0 * u, x], [lo, lo, hi, hi], rgb)
             if g is not None:
@@ -8296,9 +9045,12 @@ class Axes:
                 gl, gb, _, gt = g.extent(size * text.GLYPH_SYMBOL, cut is not None or self._cut)
                 text.draw_glyph(c, g, x + 17.0 * u - gl, y - (gb + gt) / 2, size * text.GLYPH_SYMBOL, cut)
             else:
-                text.draw(c, x + 17.0 * u, y, s, size, pal.color(pal.muted if back else pal.ink), pal.text_bold,
-                          va = 'center', tracking = track, halo = 0.0 if loc in ('right', 'below') else 2.6 * u,
-                          halo_color = pal.color('paper'))
+                name, ink = items[i][0], pal.color(pal.muted if back else pal.ink)
+                if name in self._legend_bold and not back:
+                    ink = self._legend_bold[name] or rgb
+                    ink = legible(ink, pal.color('paper'), LC_TEXT) if self.figure.legible else ink
+                text.draw(c, x + 17.0 * u, y, s, size, ink, pal.text_bold or name in self._legend_bold, va = 'center',
+                          tracking = track, halo = 2.6 * u if over else 0.0, halo_color = pal.color('paper'))
             # In an interactive SVG, it lights up what it names, and needs no hover text of its own
             marks.tag(c, n, name = 'legend ' + s, series = items[i][0], hover = ((), ()))
 

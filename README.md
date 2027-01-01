@@ -302,13 +302,13 @@ fig.save('proof.png', press = True)
 
 | | |
 |---|---|
-| **Plots** | `plot`, `step`, `scatter`, `bar`, `barh`, `stacked_bar`, `hist`, `fill_between`, `errorbar`, `boxplot`, `violinplot`, `stripplot`, `barplot`, `pointplot`, `lineplot`, `regplot`, `kdeplot`, `ecdfplot`, `venn`, `network`, `protein`, `contour`, `stem`, `hlines`, `vlines`, `arrow`, `rectangle`, `heatmap`, `ridgeline`, `dendrogram`, `axhline`, `axvline`, `axline`, `axhspan`, `axvspan`, `image`, and `picture` |
-| **Figures** | `vc.clustermap`, `vc.facet`, `vc.jointplot`, `vc.upset`, `vc.network`, and `vc.picture` make a figure in one call |
+| **Plots** | `plot`, `step`, `scatter`, `bar`, `barh`, `stacked_bar`, `hist`, `fill_between`, `errorbar`, `boxplot`, `violinplot`, `stripplot`, `barplot`, `pointplot`, `lineplot`, `regplot`, `kdeplot`, `ecdfplot`, `venn`, `network`, `protein`, `contour`, `stem`, `hlines`, `vlines`, `arrow`, `rectangle`, `heatmap`, `ridgeline`, `dendrogram`, `schematic`, `axhline`, `axvline`, `axline`, `axhspan`, `axvspan`, `image`, and `picture` |
+| **Figures** | `vc.clustermap`, `vc.facet`, `vc.jointplot`, `vc.upset`, `vc.network`, `vc.schematic`, and `vc.picture` make a figure in one call |
 | **Pictures** | `picture` shows a TIFF, PNG, JPEG, SVG, or array with its pixels as they are, with `crop`, `levels`, `pixel_size`, and a stack's `page`; `scale_bar`, `lanes`, `ladder`, and `bands` label it, and `annotate`, `arrow`, `rectangle`, and `inset` name places on it by its pixels |
 | **Tables** | Every plot of values takes a DataFrame or a dict of columns, first or as `data`, with its columns by name: `x`, `y`, `hue`, `size`, `names`, and the rest; a file keeps only the columns its figure uses |
 | **Markers** | `o`, `s`, `D`, `^`, `v`, `>`, `<`, `X`, `P`, `*`, `h`, and `p`, all with the palette's effects |
-| **Annotation** | `text`, `annotate`, `bracket`, `legend`, and `colorbar`, with `_{sub}` and `^{super}` in any text; `legend()` names every line, group of points, stacked bar, histogram, and reference line where it is, and `annotate(spread = True)` does the same for any text, moving labels apart exactly as little as it takes, with a hairline to each one that moved; `scatter(annotate = names)` names chosen points, each on the free spot nearest to it, such as a volcano's top hits; `number` writes values on bars, or texts of your own, and `vc.stars` turns p-values into stars, which `heatmap(annot = ...)` writes into its cells; `annotate(y_fraction = True)` holds a label or a drawing in a band of the axes through every zoom, such as a fragment over its peak |
-| **Pages** | `vc.Figure(183, 120, unit = 'mm')` is a journal page, `fig.add_axes((x, y, w, h), unit = 'mm')` places a panel from its top left, and `fig.letter(x, y, 'a', 'Heading')` and `fig.text` write panel letters and any other text on the page; `vc.subplot_mosaic('abc;ddd')` lets axes span cells of a grid, `vc.compose` makes finished figures or their files the lettered panels of one page, `fig.for_medium('nature-1')` lays a figure out for a journal's column, a slide, a poster, or a phone, and `fig.add_subplot(2, 1, 1)` lays out a grid cell on any figure, such as one held to a window, where titles, labels, legends, and notes wrap to fit, with `sharex = ax` for panels on one axis, lined up |
+| **Annotation** | `text`, `annotate`, `bracket`, `legend`, and `colorbar`, with `_{sub}` and `^{super}` in any text; `legend()` names every line, group of points, stacked bar, histogram, and reference line where it is, and `annotate(spread = True)` does the same for any text, moving labels apart exactly as little as it takes, with a hairline to each one that moved; `scatter(annotate = names)` names chosen points, such as a volcano's top hits, each right beside its point and clear of every other mark; `width` breaks a text into lines; `number` writes values on bars, or texts of your own, and `vc.stars` turns p-values into stars, which `heatmap(annot = ...)` writes into its cells; `annotate(y_fraction = True)` holds a label or a drawing in a band of the axes through every zoom, such as a fragment over its peak |
+| **Pages** | `vc.Figure(183, 120, unit = 'mm')` is a journal page, `fig.add_axes((x, y, w, h), unit = 'mm')` places a panel from its top left, and `fig.letter(x, y, 'a', 'Heading')` and `fig.text` write panel letters and any other text on the page; on a grid, `fig.panel(axes[0], 'Heading', 'Subtitle')` letters and heads a panel, and `fig.legend('above', of = axes[0])` gives it, or the whole page, one key; `vc.subplot_mosaic('abc;ddd')` lets axes span cells of a grid, `vc.compose` makes finished figures or their files the lettered panels of one page, `fig.for_medium('nature-1')` lays a figure out for a journal's column, a slide, a poster, or a phone, and `fig.add_subplot(2, 1, 1)` lays out a grid cell on any figure, such as one held to a window, where titles, labels, legends, and notes wrap to fit, with `sharex = ax` for panels on one axis, lined up |
 | **Axes** | `set_xscale` takes `linear`, `log`, `sqrt`, or any pair of functions; `set_polar` bends x around a circle; `set_ylim(0, None)` fixes one end and leaves the other to the data and to any brackets; a category or a date stands for its place wherever a position goes, such as `ax.annotate('peak', ('Colon', 4))`; `fmt` on `set_xticks` and `set_yticks` writes the ticks, as `'{:.0%}'` or a function; `tick_params` sets each axis's tick length, pad, label size, and labels, puts x labels on top, or keeps labels exactly as set; `emphasis` sets chosen tick labels bold in a color; `set_spines` shows or hides each axis line |
 | **Layout** | Numbers and dates that crowd an axis take a coarser step and names turn, thin, or wrap, labels move to the side with room, legends wrap, long names shrink, and the page grows for anything that needs it; `vc.subplots(sharex = True, sharey = 'row')` shares limits, scales, and ticks across all panels, rows, or columns, as in matplotlib |
 | **Output** | `fig.save` writes PNG, PDF, SVG, EPS, TIFF, or PowerPoint from the same geometry, EPS with its text as text and TIFF in LZW for every journal's upload, with marks, gradients, and text as real vectors in PDF and SVG, native shapes and editable text in PowerPoint, and with `press` a CMYK PDF/X-4 for print or a soft proof; `interactive = True` gives an SVG hover text and highlighting linked across panels; `vc.deck` makes a talk whose slides Morph into each other; `scatter(rasterized = True)` makes tens of thousands of points one image there, as 100,000 points take 1.7 MB of SVG in place of 17.6 MB, with axes and text still vector; `fig.to_rgba` gives the pixels and `fig.display_list` the drawing operations, for showing a figure in a window; `viscose.qt`, with `pip install "viscose[qt]"`, is that window: PySide6 widgets that paint a figure about ten times as fast as the rasterizer, with pan, zoom, and mouse targets, a right-click Save and Edit in every format, a figure editor that any app can open on its plots, and a figure builder that makes an app's plots the panels of one figure |
@@ -318,6 +318,7 @@ fig.save('proof.png', press = True)
 | **Names** | `names` on `scatter`, `boxplot`, `stripplot`, `violinplot`, `barplot`, `pointplot`, and `lineplot` labels each point, on `stem` and `vlines` each peak (None for one without a name), and on `heatmap` each row and column, which draws nothing but lets slate show what is under the mouse, `highlight` find them, and an interactive SVG light up the same sample in every panel; `name` on `annotate` and `plot` ties a label or its leader line to the mark it belongs to, so that they light up together |
 | **Palettes** | `fig.in_palette('aura')` gives the same figure in another palette, exactly as if it had been drawn in that one, shades taken from `fig.pal` included |
 | **Source** | Every file `fig.save` writes carries the figure's own calls and data, a few kB of JSON, and `vc.open('fig3.pdf')` brings the figure back from that file alone: `vc.open('fig3.pdf', 'couture')` in another palette, `vc.open('fig3.pdf', 'aura-dark')` dark, `vc.open('fig3.pdf', size = (89, 70), unit = 'mm')` at a journal's column width, exactly as if drawn that way, and the numbers are there for anyone to read, as the PDF's attachment `figure-source.json`, and `fig.to_code()` turns it into a script; `source = False` leaves it out |
+| **For the journal** | `fig.source_data('data.xlsx')` writes the numbers behind every panel and returns them as `{sheet: {table: {column: values}}}`, which `pandas.DataFrame` takes table by table, `vc.source_data` does so for a whole paper, and `fig.legend_text()` drafts what the legend has to define, from `test`, `n`, `errorbar`, and the cutoffs in `stars` where the figure does not hold them |
 | **State** | None hidden: a figure is an object, with no current figure and nothing to close |
 
 ## Panels for the paper
@@ -339,6 +340,64 @@ fig.save('figure2.pdf')
 ```
 
 <p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/composed.png" alt="glycowork's volcano plot, clustered heatmap of glycan motifs, and PCA of colorectal O-glycomes, each saved by glycowork, composed into one two-column journal figure with panels a, b, and c" width="70%"></p>
+
+### Headings, one key, and names clear of the marks
+
+A page drawn in one go gets what a composed one has. `fig.panel` makes any plots of the grid one panel, with its letter,
+its heading, and a subtitle that breaks where the panel ends, and `fig.legend` names every series once, for the page or
+for a panel:
+
+```python
+fig, axes = vc.subplots(2, 3, palette = 'poster')
+...
+fig.panel(axes[0], 'Influenza strips sialic acid and raises mannose', 'Lectins on A549 lung cells')
+fig.panel(axes[1], 'All 104 lectins and antibodies')
+fig.legend('above', of = axes[0], entries = ['Uninfected', 'Influenza'])
+axes[1, 0].scatter(change, p, names = lectins, annotate = top)
+```
+
+<p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/headed.png" alt="A figure of three lettered panels on lectins bound to lung cells with influenza: three plots of sialic acid, mannose, and LacNAc under one heading and one key, a volcano plot, and the changes with an inhibitor against those without, where each of the largest changes is named right beside its point, clear of the other points and of the diagonal, in Poster" width="85%"></p>
+
+* **One key, where you want it**: above, below, or right of the plots it stands for, or at any place on the page, such as
+  `fig.legend((120, 8))` in millimeters. `entries` picks and orders the series or names what you colored by hand, as in
+  `{'Exact': 'b3', 'Missed': ('muted', 'o')}`, `columns` and `width` set its rows, and `emphasis` the names in bold.
+* **Names sit right beside their points**, on the first side with room, off every other point, line, and name, and
+  nearer their own point than any other. Where a crowd leaves no such place, a name steps out with a hairline.
+* **Text keeps to a width.** `ax.text`, `ax.annotate`, and `fig.text` take `width` and break into lines of about one
+  length, anew for every palette and medium.
+* **Brackets clear what is written** over their groups, such as the means on the bars.
+* Headings and keys go wherever the figure goes: into the file, the editor, another palette, a journal's width, new data,
+  and the drafted legend.
+
+### The workflow in Figure 1a
+
+`vc.schematic` draws a workflow from its steps and finds the places, sizes, and arrows itself. A list among the steps
+branches, a dict gives a group its own ground, and a step can hold glycans, an icon, or a plot of your data:
+
+```python
+fig, ax = vc.schematic(
+    [['Tumor', 'Healthy'], {'Wet lab': ['Lysis', 'Beta-elimination', 'PGC-LC-MS/MS']},
+     {'CandyCrunch and glycowork': ['Structures', 'Abundances', 'Changes']}], figsize = (183, 92), unit = 'mm',
+    links = [('CandyCrunch and glycowork', 'Wet lab', 'Next cohort')], notes = {'Tumor': '12 patients'},
+    glyphs = {'Structures': top_glycans}, plots = ['Abundances', 'Changes'],
+    colors = {'CandyCrunch and glycowork': 'b1'})
+ax.inset(at = 'Abundances').bar(range(1, 9), shares, color = 'b1')
+ax.inset(at = 'Changes').scatter(fold_change, log_p, color = shades)
+```
+
+<p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/workflow.png" alt="A workflow for colorectal O-glycomics: tumor and healthy tissue of 12 patients lead into a group of three laboratory steps and on into a group of three analysis steps, which hold the SNFG drawings of three O-glycans, a bar chart of abundances, and a volcano plot, with a dashed arrow back to the laboratory for the next cohort, in Lumen" width="100%"></p>
+
+* **It fits the page you have.** A workflow runs across a wide page and down a narrow column, breaks into rows, and grows
+  as tall as its type needs, at any journal's smallest size. Leave the height out, as in `figsize = (183, None)`, and it
+  takes the height that suits it. `direction` decides where you want to.
+* **Arrows find their way** around every step. `links` adds the ones out of order, each with its label, and an arrow that
+  leads back is dashed.
+* **Glycans keep their linkages**, in SNFG from their IUPAC names, and any SVG works as an icon.
+* **Plots are real plots**, in smaller type, with everything an axes takes.
+* **One step in focus**: `highlight = 'Changes'` fades the others, plots included, and a list of them makes a build-up
+  for a talk.
+* It is a figure like every other: a panel for `vc.compose`, native shapes on a slide, code, all six palettes, light and
+  dark, and the editor, where a click renames or recolors a step and its arrows and plots come along.
 
 ### Blots, micrographs, and schematics
 
@@ -364,9 +423,40 @@ fig = vc.compose([[blot, cells], ['scheme.svg', plot]], medium = 'nature-2')
   `pixel_size = 0.108`, and the bar keeps its length on the sample through every crop, inset, and column width.
 * **Positions are the picture's own pixels**, as ImageJ shows them, so a label stays on its cell however you crop, and
   text takes the shade that reads there, light on a dark field and dark on a bright cell.
-* **Schematics stay vectors**, with text in the palette's font, and turn into die-cut stickers on a dark page.
+* **Schematics from other programs stay vectors**, with text in the palette's font, and turn into die-cut stickers on a dark page.
 * `fig.check('nature-1')` names each picture with fewer pixels than the journal asks for, and the width they suffice for.
 * TIFFs, PNGs, and SVGs need nothing installed, and Pillow, where you have it, reads JPEGs and every other format.
+
+### Source data and the legend
+
+The figure is finished, and the journal wants two more things: the numbers behind every panel, and a legend that says
+what every box, whisker, and star means. The figure knows both:
+
+```python
+fig = vc.open('figure_2.pdf')
+fig.source_data('source_data.xlsx', name = 'Fig. 2')
+fig.legend_text('legend.docx', name = 'Fig. 2', test = "Two-sided Welch's t-test", n = 'mice')
+```
+
+The workbook has a sheet per panel, `Fig. 2a`, `Fig. 2b`, and so on, headed by what the panel shows and what its marks
+mean. Below stand every value with its group and sample, what the plot makes of them (the quartiles, or the mean with
+its interval), and who each bracket compares, in columns called as your table and your axes call them. The legend comes
+as text and as a Word file, for a page laid out for Nature in Nature's own terms:
+
+> **Fig. 2.** **a,** Sialylation by group. Box plots: center line, median; box, first and third quartiles; whiskers,
+> farthest values within 1.5 times the interquartile range; points, every value; *n* = 12 mice per group. Two-sided
+> Welch's t-test. **b,** Size by group. Bars: mean; error bars, s.e.m.; points, every value; *n* = 12 mice per group.
+> P-values as in a.
+
+* **Every chart has its numbers**: a fit gives its points and its line, a heatmap its matrix in the order drawn, a Venn
+  diagram its members, a network its nodes and edges, and a blot the file, crop, and gray levels it shows.
+* **Gene names stay gene names.** SEPT2 and MARCH1 arrive in Excel as text, and days as dates.
+* **The whole paper in one file**: `vc.source_data({'Fig. 1': 'figure_1.pdf', 'Fig. 2': fig}, 'source_data.xlsx')` takes
+  figures and saved files alike, and a path ending in `.zip` gives CSV files in place of a workbook.
+* **Exact *n*, group by group**, each term defined once, in the panel where it first appears. What only you know, such as
+  the test, comes in by name, for all panels or as `test = {'c': 'log-rank test'}`, and a warning lists what is missing.
+* Bars and error bars that a script drew by hand are recognized from the points over them, as the mean or the median
+  with its SD or SEM.
 
 ## Made for where it is seen
 
@@ -483,7 +573,7 @@ matplotlib and seaborn, and its files can be far smaller. At 300 dpi, in Poster:
 
 | | matplotlib and seaborn | viscose |
 |---|---|---|
-| Dependencies | Nine extra packages, 42.5 MB | numpy and glycorender, with 0.9 MB of its own code |
+| Dependencies | Nine extra packages, 42.5 MB | numpy and glycorender, with 1.5 MB of its own code |
 | Clustermap, 300 x 100, PDF | 1.57 s, 587 kB | **0.02 s, 79 kB** |
 | Clustermap, 300 x 100, SVG | 1.40 s, 5,943 kB | **0.02 s, 178 kB** |
 | Clustermap, 26 x 16, PDF | 0.11 s, 22 kB | **0.02 s**, 26 kB |

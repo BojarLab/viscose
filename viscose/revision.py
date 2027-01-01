@@ -50,7 +50,8 @@ DRAWN = ('plot', 'step', 'scatter', 'bar', 'barh', 'stacked_bar', 'hist', 'fill_
 # What an edit calls the text that it writes
 WORDED = ('text', 'label', 'title', 'subtitle')
 # What an edit or a note calls a thing
-NAMED = {'note': 'an annotation', 'marks': 'marks', 'text': "the page's text", 'axes': 'a plot', 'figure': 'the page'}
+NAMED = {'note': 'an annotation', 'marks': 'marks', 'step': 'a step', 'text': "the page's text",
+         'axes': 'a plot', 'figure': 'the page'}
 CALLED = {'text': 'the text', 'annotate': 'the annotation', 'arrow': 'the arrow'}
 MAKERS = {'facet': facet, 'upset': upset, 'network': network}
 
@@ -109,6 +110,9 @@ def _names(fig, e_kind, axes, call):
         return list(fig._shaded(call))
     if e_kind in ('legend', 'label'):
         return [item[0] for item in ax.legend_items]
+    if e_kind == 'step':
+        return [p.name for a in ax.artists if a['kind'] == 'steps' and a.get('call') == call for p in (
+            *a['flow']['steps'], *a['flow']['groups'])]
     axis = e_kind[0]
     fig.layout()
     return [*(getattr(ax, f'_{axis}tl') or ()), *ax._cats[axis], *ax._full[axis][1]]
@@ -291,17 +295,38 @@ def _known(ax):
     return found
 
 
+def _reseated(texts, old, new, seats):
+    """The page's own texts of figure `old` for `new`, where `seats` gives the place of each of its axes, without the
+    headings of panels none of whose axes are there."""
+    at = {id(ax): i for i, ax in enumerate(old.axes)}
+    out = [{**t, **({'panel': [new.axes[seats[i]] for a in t['panel'] if (i := at[id(a)]) in seats]} if 'panel' in t
+                    else {})} for t in texts]
+    return [t for t in out if t.get('panel', True)]
+
+
+def _onto(call, seats):
+    """A plot call on the axes that `seats` holds by the id of its own, with those a legend stands for among them, or
+    None where none is left of them."""
+    ax, name, args, kwargs = call
+    of = [seats[id(v)] for v in kwargs.get('of') or () if id(v) in seats]
+    host = seats.get(id(ax), of[0] if of else None)
+    return host and (host, name, args, {**kwargs, **({'of': of} if of else {})})
+
+
 def _letters(fig):
-    """The axes of each panel of a figure, by its letter: as drawn on a composed figure, else in reading order."""
+    """The axes of each panel of a figure, by its letter: as drawn on the page, else in reading order."""
     at = {id(ax): i for i, ax in enumerate(fig.axes)}
+    found = {t['s']: [at[id(a)] for a in t['panel']] for t in fig._texts if t.get('lead') and t['s']}
     if fig._made and fig._made[0] == 'compose':
-        found = {t['s']: [at[id(a)] for a in t['panel']] for t in fig._texts if t.get('lead') and t['s']}
         if found:
             return found
         ends = list(itertools.accumulate([0] + [p['axes'] for p in fig._made[3]]))
         return {chr(ord('a') + k): list(range(*v)) for k, v in enumerate(zip(ends, ends[1:]))}
     if fig._made or fig._maker or len(fig.axes) == 1:
         return {}
+    if found:
+        return {k: own + [i for i, ax in enumerate(fig.axes) if ax._inset and at[id(ax._inset[0])] in own]
+                for k, own in found.items()}
     grid = sorted((i for i, ax in enumerate(fig.axes) if not ax._inset), key = lambda i: (
         fig.axes[i]._fixed is not None, fig.axes[i]._cell or (0, 0)))
     return {chr(ord('a') + k) if k < 26 else str(k + 1): [i, *(j for j, ax in enumerate(fig.axes) if ax._inset and
@@ -689,13 +714,16 @@ def _revised(fig, data, texts, panels, notes):
         if data:
             counted(data, tables)
         ends = list(itertools.accumulate([0] + [p['calls'] for p in made[3]]))
-        mosaic = [[None] * made[4][1] for _ in range(made[4][0])]
+        mosaic, seats, start = [[None] * made[4][1] for _ in range(made[4][0])], {}, 0
+        # A legend that stands for several axes of the page or lies somewhere on it is the page's own
+        paged = [call for call in fig._calls[made[2]:] if call[1] == 'legend' and (
+            _given(call).get('of') is not None or not isinstance(_given(call).get('loc', ''), str))]
         for k, (p, stub) in enumerate(zip(made[3], fig._panel_figures())):
             own = {id(a): ax for a, ax in zip(fig.axes[at:at + p['axes']], stub.axes)}
             said = {i - ends[k]: v for i, v in texts.items() if ends[k] <= i < ends[k + 1]}
             # What was added to the panel on the page goes with it
             for i, (ax, name, args, kwargs) in enumerate(fig._calls[made[2]:], made[2]):
-                if id(ax) in own:
+                if id(ax) in own and not any(fig._calls[i] is call for call in paged):
                     said.update({len(stub._calls): texts[i]} if i in texts else {})
                     stub._calls.append((own[id(ax)], name, args, kwargs))
             # A panel that is composed itself goes by its own letters
@@ -730,7 +758,8 @@ def _revised(fig, data, texts, panels, notes):
             (r0, c0), (rs, cs) = p['cell'], p['span']
             for r in range(r0, r0 + rs):
                 mosaic[r][c0:c0 + cs] = [panel] * cs
-            at += p['axes']
+            seats.update({at + i: start + i for i in range(min(p['axes'], len(panel.axes)))})
+            at, start = at + p['axes'], start + len(panel.axes)
         with _light():
             new = compose(mosaic, **made[1], palette = pal)
         new._rescale(fig._base[0] / new._base[0], fig._base[1] / new._base[1])
@@ -739,7 +768,10 @@ def _revised(fig, data, texts, panels, notes):
         new._title, new._subtitle, new._alt = fig._title, fig._subtitle, fig._alt
         # Those of the plots came with the panels
         new._edits += [v for v in fig._edits if v['axes'] is None]
-        new._texts += [dict(t) for t in fig._texts[made[6]:]]
+        new._texts += _reseated(fig._texts[made[6]:], fig, new, seats)
+        places = {id(ax): new.axes[seats[i]] for i, ax in enumerate(fig.axes) if i in seats}
+        for host, _, args, kwargs in filter(None, (_onto(call, places) for call in paged)):
+            host.legend(*args, **kwargs)
         notes += [f'{v!r} was written by hand for the old data' for v in (
             fig._title, fig._subtitle, *(t['s'] for t in fig._texts[made[6]:])) if v and NUMBER.search(v)]
         if fig._alt:
@@ -826,7 +858,7 @@ def _revised(fig, data, texts, panels, notes):
         # A page of a size given by hand has it among the edits, and one that the data chose is chosen again
         new = _edited(new, fig, seats, notes, True)
         new._title, new._subtitle, new._alt, new.legible = fig._title, fig._subtitle, fig._alt, fig.legible
-        new._texts = [dict(t) for t in fig._texts]
+        new._texts = _reseated(fig._texts, fig, new, across)
         new._edits = [v for v in fig._edits if v['axes'] is None] + seated(fig._edits, seats)
         if fig._medium:
             new = new.for_medium(fig._medium)
@@ -903,10 +935,10 @@ def _revised(fig, data, texts, panels, notes):
     # What was placed by hand, each where it belongs now, or left out
     placed, twins, marked = {}, {id(a): new.axes[across[i]] for i, a in enumerate(fig.axes) if i in across}, {}
     for i in follow:
-        ax, method, args, kwargs = fig._calls[i]
-        if id(ax) not in twins:
+        ax, method, given, call = *fig._calls[i][:2], _given(fig._calls[i]), [_onto(fig._calls[i], twins)]
+        if call[0] is None:
             continue
-        twin, call, given = twins[id(ax)], [(twins[id(ax)], method, args, kwargs)], _given(fig._calls[i])
+        twin = call[0][0]
         where = _where(fig, fig.axes.index(ax))
         here, there = ({axis: _places(v, axis) for axis in 'xy'} for v in (ax, twin))
         said, moved = repr(str(given.get('s') or given.get('text') or '')), {}
@@ -1011,8 +1043,8 @@ def _revised(fig, data, texts, panels, notes):
             _rebind(call, 0, **moved)
         placed[i] = call[0]
     if made and not again:
-        out += [placed[i] if i in placed else (twins[id(fig._calls[i][0])], *fig._calls[i][1:]) for i in follow if
-                i in placed or fig._calls[i][1] not in PLACED and id(fig._calls[i][0]) in twins]
+        out += filter(None, (placed[i] if i in placed else _onto(fig._calls[i], twins) for i in follow if
+                             i in placed or fig._calls[i][1] not in PLACED))
     elif not again:
         out = [placed[i] if i in placed else out[pairs[i]] for i in range(len(fig._calls)) if i in placed or i in pairs]
     else:
@@ -1140,6 +1172,35 @@ def _moved(was, now, along, named):
         return told + [f'{said}: {_told(b)}, was {_told(a)}' for said, a, b in (
             (k.replace('_', ' '), *(getattr(v, k) for v in shown)) for k in ('crop', 'levels', 'pixel_size', 'page'))
                        if not _alike(a, b)]
+    flows = [next((a['flow'] for a in v if a['kind'] == 'steps'), None) for v in drawn]
+    if None not in flows:
+        given, notes = [_given(v.figure._calls[k]) for v, k in (was, now)], [v['notes'] for v in flows]
+        colors = [{str(k): v if isinstance(v, str) else _css(v) for k, v in (u.get('colors') or {}).items()} for u in
+                  given]
+        names = [[*v['text'], *(p.name for p in v['groups'])] for v in flows]
+        arrows = [{f'{v[0]} to {v[1]}': str(v[2]) if len(v) > 2 and v[2] else '' for v in u.get('links') or ()} for u in
+                  given]
+        for what, sides in (('step', names), ('arrow', [[*v] for v in arrows])):
+            for said, a, b in (('gone', *sides), ('new', *sides[::-1])):
+                left = [k for k in a if k not in b]
+                told += [f'{_many(len(left), what, said)}: {_few(left)}'] if left else []
+        if sorted(names[0]) == sorted(names[1]) and given[0]['steps'] != given[1]['steps']:
+            told.append('its steps stand in another order or in other groups')
+        told += [f'{k!r} says {b.get(k) or "nothing"!r}, and said {a.get(k) or "nothing"!r}' for (a, b), both in (
+            (notes, names), (arrows, arrows)) for k in both[1] if k in both[0] and (a.get(k) or '') != (b.get(k) or '')]
+        plots = [{k: 'a plot' + ('' if v is None else f' of {v[0]:g} by {v[1]:g}') for k, v in f['rooms'].items()} for
+                 f in flows]
+        told += [f'{k!r} holds {b.get(k, "no plot")}, and held {a.get(k, "no plot")}' for a, b in (plots, ) for k in
+                 names[1] if k in names[0] and a.get(k) != b.get(k)]
+        # Glycans by their names, and any other drawing by what it is
+        drawings = [{k: ' and '.join(u if kind == 'glycan' else 'a drawing' for kind, u in v) for k, v in
+                     f['glyphs'].items()} for f in flows]
+        told += [f'{k!r} shows another drawing' if a.get(k) == b.get(k) else f'{k!r} shows {b.get(k, "no drawing")}, '
+                 f'and showed {a.get(k, "no drawing")}' for a, b in (drawings, ) for k in names[1] if k in names[0] and
+                 flows[0]['glyphs'].get(k) != flows[1]['glyphs'].get(k)]
+        a, b = colors
+        return told + [f'color of {k!r}: {b.get(k, "none")}, was {a.get(k, "none")}' for k in names[1] if k in names[0]
+                       and a.get(k) != b.get(k)]
     groups, twins = _summed(ax, i), _summed(twin, j)
     def words(v, before = ('', )):
         # The kind of number once, where both are the same
@@ -1205,8 +1266,9 @@ def _looks(old, i, new, j):
                 v is None or isinstance(v, (str, numbers.Number, np.bool_)))
     found, takes = [], inspect.signature(getattr(Axes, old._calls[i][1])).parameters
     given = [_given(f._calls[k]) for f, k in ((old, i), (new, j))]
-    # A dendrogram's n counts its leaves
-    hidden = PLACING + ('n', ) * (old._calls[i][1] == 'dendrogram')
+    # A dendrogram's n counts its leaves, and of a schematic _moved tells these
+    hidden = PLACING + {'dendrogram': ('n', ), 'schematic': (
+        'steps', 'links', 'notes', 'colors', 'plots', 'glyphs')}.get(old._calls[i][1], ())
     for what in dict.fromkeys(k for v in given for k in v if k not in hidden):
         a, b = (v.get(what, takes[what].default if what in takes else None) for v in given)
         # Values of the points, one each, are data too, while columns are told by name
@@ -1319,7 +1381,7 @@ def compare(old, new):
                         v, n in ((ax, k), (twin, spot))]
                 differ(where, f'the bracket over {now["x0"]!r} and {now["x1"]!r}', *said)
                 continue
-            if method in DRAWN:
+            if method in DRAWN or method == 'schematic':
                 told = _moved((ax, k), (twin, spot), twin.xlabel or 'x', bool(points and before))
                 found += [f'{lead[:-2]} {v}' if v.startswith('shows') else f'{lead}{v}' for v in told]
             elif method in ('annotate', 'text'):

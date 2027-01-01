@@ -938,8 +938,8 @@ class FigureEditor(QWidget):
         if not np.array_equal(self.figure.properties(element or Element('figure')).get(prop), value):
             value = self.own.get(value, value) if prop == 'palette' else value
             self.apply(lambda f: f.edit(element, **{prop: value}))
-            # A tick label renamed is found again by its new name
-            if element is not None and element.kind in ('xtick', 'ytick') and prop == 'text':
+            # A tick label or a step renamed is found again by its new name
+            if element is not None and element.kind in ('xtick', 'ytick', 'step') and prop == 'text':
                 self.select(next((e for e in self.figure.elements() if e[:2] == element[:2] and e.key == value), None))
 
     def inspect(self):
@@ -964,7 +964,7 @@ class FigureEditor(QWidget):
         ax = None if element.axes is None else self.figure.axes[element.axes]
         for prop, value in found.items():
             caption = CAPTIONS.get(prop, prop.capitalize())
-            if prop in ('text', 'title', 'subtitle', 'label'):
+            if prop in ('text', 'title', 'subtitle', 'label', 'note'):
                 field = QLineEdit(str(value or '').replace('\n', '\\n'))
                 # A field left as it was changes nothing
                 field.editingFinished.connect(lambda p = prop, w = field, was = field.text(): w.text() == was or
@@ -1066,10 +1066,13 @@ class FigureEditor(QWidget):
                                                                        for n in (name, name + '-dark'))])),
                            'medium': list(media)}[prop]
                 choices = ([value] if value not in choices else []) + list(choices)
+                # A key placed on the page says where
+                unit = '{:g}, {:g} mm' if prop == 'place' and ax._legend_asked.get('unit') == 'mm' else '{:g}, {:g}'
                 for choice in choices:
-                    field.addItem('as drawn' if choice is None else str(choice), choice)
+                    field.addItem('as drawn' if choice is None else unit.format(*choice) if isinstance(choice, tuple)
+                                  else str(choice))
                 field.setCurrentIndex(choices.index(value))
-                field.activated.connect(lambda i, p = prop, w = field: self.change(p, w.itemData(i)))
+                field.activated.connect(lambda i, p = prop, given = choices: self.change(p, given[i]))
             self.form.addRow(caption, field)
 
     def any_color(self):

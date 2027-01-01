@@ -714,7 +714,7 @@ def _glycan(label, vertical):
 
 # What can stand in for a label, by name: a function of (label, vertical) that returns a drawing as SVG, or an object
 # with as_svg(), such as a GlycoDraw drawing, or None for a label it cannot draw, which then stays text
-GLYPHS = {'glycan': _glycan}
+GLYPHS = {'glycan': _glycan, 'svg': lambda label, vertical: label}
 
 
 def register_glyphs(name, maker):
@@ -762,6 +762,11 @@ class Glyph:
         """(left, bottom, right, top) around the anchor at `scale` points per symbol, with the cut's reach if drawn."""
         grow = GLYPH_CUT if cut else 0.0
         return tuple((v + grow * s) * scale for v, s in zip(self.box, (-1, -1, 1, 1)))
+
+
+def smallest(g):
+    """The size of a drawing's smallest text, per point of its symbols' size."""
+    return min((op['size'] * _det(op['ctm']) for op in g.ops if op['kind'] == 'text'), default = math.inf)
 
 
 @functools.lru_cache(4096)

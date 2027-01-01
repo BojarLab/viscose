@@ -210,7 +210,8 @@ class Palette:
     one scale across the plot, so that a taller bar reaches a darker tip), or fire (as sear, with the pieces of a stack
     flat). `ridge` is flat, deep, tint, or sear. `bar_round` is the radius, in points, of the corners at a bar's value,
     while its base stays square. `lip` is how far, in points, every mark stands off the page, on a slab of its darker
-    shade that shows below it and to its right.
+    shade that shows below it and to its right. `corner` is how round the corners of a schematic's blocks are, in sizes
+    of its type.
     `crust` is the width, in line widths, of a darker line under every line, 0 for none. `shadow` is the strength of a
     soft shadow that every mark casts in its own color. `caps` sets axis names in small spaced capitals. `paper` is the
     page's color, for a dark page with a light `ink`, where shades run from the strongest against the page to the
@@ -273,6 +274,7 @@ class Palette:
     crust: float = 0.0
     bar_round: float = 0.0
     lip: float = 0.0
+    corner: float = 0.35
 
     def __post_init__(self):
         # A misspelled effect would otherwise quietly draw the flat one
@@ -397,10 +399,16 @@ class Palette:
         return [self.color(s) for s in free[:2]]
 
     def on(self, c):
-        """Whichever of white or a dark text color reads better over a color, by its luminance: the palette's ink, or
-        black where a dark page makes its ink light."""
+        """White for a line or a dot over a dark color, and for one over a light color the palette's ink, or black where
+        a dark page makes its ink light. Text takes what reads better (see text_on)."""
         light = lambda v: np.dot(self.color(v), (0.2126, 0.7152, 0.0722)) >= 0.5
         return 'white' if not light(c) else 'black' if light('ink') else 'ink'
+
+    def text_on(self, c):
+        """Whichever of white and a dark text color, the palette's ink, or black where a dark page makes its ink light,
+        reads better over a color, by APCA's contrast, which on middle shades is often the other one than luminance
+        says."""
+        return max((self.on('white'), 'white'), key = lambda v: apca(self.color(v), self.color(c)))
 
     @property
     def is_dark(self):
@@ -528,7 +536,7 @@ LUMEN = Palette('lumen', ['#063B4C', '#0B7A8C', '#2CC4C9', '#A8EDE8'], ['#B34700
                 point = 'sphere', point_scale = 1.0, line_width = 2.6, glow = True, bar = 'deep', ridge = 'deep',
                 ridge_crest = 1.6, heat_gap = 1.3, shadow = 0.31, spines = (), tick_length = 0.0, tick_size = 10.5,
                 tick_color = '#0B7A8C',
-                label_size = 11.5, label_color = '#0B7A8C', grid = True, title_color = '#063B4C',
+                label_size = 11.5, label_color = '#0B7A8C', grid = True, title_color = '#063B4C', corner = 0.45,
                 subtitle_color = '#0B7A8C')
 COUTURE = Palette('couture', ['#2A1036', '#6E2A72', '#B65FA0', '#EBC6DC'], ['#8A5A12', '#C9962E', '#E6C46A', '#F6E8B8'],
                   '#2A1036', '#7B6A82', '#EFE8EE',
@@ -539,7 +547,7 @@ COUTURE = Palette('couture', ['#2A1036', '#6E2A72', '#B65FA0', '#EBC6DC'], ['#8A
                   spine_color = '#2A1036',
                   tick_length = 7.0, tick_size = 8.6, tick_color = '#7B6A82', label_size = 7.8, label_color = '#8A5A12',
                   caps = True, title_size = 31.0, title_bold = False, title_color = '#2A1036', subtitle_size = 7.6,
-                  subtitle_color = '#8A5A12', extra = {'subtitle_caps': True})
+                  subtitle_color = '#8A5A12', corner = 0.0, extra = {'subtitle_caps': True})
 POSTER = Palette('poster', ['#0B3D2E', '#14704F', '#38A878', '#B6E5CC'], ['#A92B12', '#E8502A', '#F78A5E', '#FCD3BF'],
                  '#0B3D2E', '#3F6A5A', '#E2EFE8',
                  'Forest and vermilion: heavy rounded axes, big bold type, thick solid marks with white gaps.',
@@ -548,21 +556,22 @@ POSTER = Palette('poster', ['#0B3D2E', '#14704F', '#38A878', '#B6E5CC'], ['#A92B
                  tick_length = 0.0,
                  tick_size = 13.0, tick_bold = True, tick_color = '#0B3D2E', label_size = 13.0, label_bold = True,
                  label_color = '#0B3D2E', title_size = 31.0, title_color = '#0B3D2E', subtitle_size = 12.5,
-                 subtitle_bold = True, subtitle_color = '#E8502A', text_bold = True)
+                 subtitle_bold = True, subtitle_color = '#E8502A', text_bold = True, corner = 0.75)
 AURA = Palette('aura', ['#5A0F2E', '#A3214E', '#DB4F7A', '#F6BFD0'], ['#0C4A4F', '#128C8C', '#4CC9BE', '#C1EFE8'],
                '#3D0A20', '#7F5A68', '#F4E6EB',
                'Burgundy and teal: marks float on soft shadows in their own color, with rounded forms and no axis '
                'lines.',
                point = 'flat', point_scale = 1.25, line_width = 3.6, bar = 'soft', ridge = 'flat', ridge_crest = 1.1,
                heat_gap = 2.0, heat_round = 0.2, shadow = 0.62, spines = (), tick_length = 0.0, tick_size = 10.0,
-               tick_color = '#7F5A68', label_color = '#7F5A68', title_color = '#A3214E', subtitle_color = '#7F5A68')
+               tick_color = '#7F5A68', label_color = '#7F5A68', title_color = '#A3214E', subtitle_color = '#7F5A68',
+               corner = 0.9)
 RELIEF = Palette('relief', ['#14171F', '#454B5A', '#8E95A5', '#D6DAE2'], ['#7A5200', '#F2B705', '#F9D45C', '#FDF0BF'],
                  '#14171F', '#636978', '#E9EBEF', 'Slate and sunflower: every mark cut out and lifted off the page.',
                  point = 'flat', point_scale = 1.35, line_width = 3.2, bar = 'flat', bar_width = 0.72, ridge = 'flat',
                  ridge_crest = 1.6, heat_gap = 1.6, spine_width = 1.6, spine_color = '#14171F', tick_length = 5.0,
                  tick_size = 10.5, tick_color = '#14171F', label_size = 11.5, label_bold = True,
                  label_color = '#14171F', title_size = 26.0, title_color = '#14171F', subtitle_color = '#7A5200',
-                 lip = 2.2)
+                 lip = 2.2, corner = 0.25)
 EMBER = Palette('ember', ['#5C0A2A', '#D62839', '#F8811F', '#FFC83D'], ['#0B2B66', '#1668D6', '#2FB7E8', '#A9E8F2'],
                 '#3D071C', '#86656D', '#F5E9E6',
                 'Fire and ice: marks heat from yellow to crimson the higher they reach, lines glow, and large light '
@@ -572,7 +581,7 @@ EMBER = Palette('ember', ['#5C0A2A', '#D62839', '#F8811F', '#FFC83D'], ['#0B2B66
                 spines = ('bottom', ), spine_width = 0.6, spine_offset = 7.0, spine_color = '#3D071C',
                 tick_length = 5.0, tick_size = 9.4, tick_color = '#86656D', label_size = 10.0, label_color = '#86656D',
                 title_size = 36.0, title_bold = False, title_color = '#5C0A2A', subtitle_size = 8.0,
-                subtitle_bold = True, subtitle_color = '#D62839', extra = {'subtitle_caps': True})
+                subtitle_bold = True, subtitle_color = '#D62839', corner = 0.5, extra = {'subtitle_caps': True})
 palettes = {p.name: p for p in (LUMEN, COUTURE, POSTER, AURA, RELIEF, EMBER)}
 _default = ['lumen', False]
 _library = ['lumen']

@@ -198,10 +198,11 @@ def field(pal, rgb, outlines):
     return [(tuple(float(v) for v in shade), loops) for shade, loops in zip(shades, outlines)]
 
 
-def block(c, pal, x, y, w, h, rgb, r):
+def block(c, pal, x, y, w, h, rgb, r, reach = 1.0):
     """A block with rounded corners in the palette's manner of bars, its shades running up its height, such as a
-    protein's domain, whose width is data and whose height is not."""
-    dark, base, light = pal.shades(rgb)
+    protein's domain, whose width is data and whose height is not. They go `reach` of the way to the next shades, less
+    than all of it under text."""
+    dark, base, light = (v if reach == 1.0 else mix(v, reach, pal.color(rgb)) for v in pal.shades(rgb))
     shades = {'deep': (dark, base, light), 'soft': (light, base), 'sear': (light, base), 'fire': (light, base)}.get(
         pal.bar)
     if pal.lip:
@@ -863,7 +864,7 @@ def traced(steps, n = 16):
     return np.concatenate(out)
 
 
-def route(c, steps, rgb, lw, alpha = 1.0):
+def route(c, steps, rgb, lw, alpha = 1.0, dash = None):
     """A line along steps, the first a point and each further one a point to run straight to or, as six numbers,
     a curve's two control points and its end."""
     p = c.beginPath()
@@ -871,7 +872,7 @@ def route(c, steps, rgb, lw, alpha = 1.0):
     for step in steps[1:]:
         (p.curveTo if len(step) == 6 else p.lineTo)(*step)
     c.saveState()
-    _style(c, stroke = rgb, lw = lw, stroke_alpha = alpha, cap = 0, join = 1)
+    _style(c, stroke = rgb, lw = lw, stroke_alpha = alpha, cap = 0, join = 1, dash = dash)
     c.drawPath(p, fill = 0, stroke = 1)
     c.restoreState()
 

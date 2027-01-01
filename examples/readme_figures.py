@@ -343,6 +343,45 @@ def panels(palette = 'aura', figsize = (13, 6)):
     return fig
 
 
+def headed(palette = 'poster', figsize = (13, 10.2)):
+    """Lectins on lung cells with influenza, with and without an IRE1 inhibitor, as a page of three panels: three
+    plots under one heading and one key, and every lectin with the largest changes named beside their points."""
+    from glycowork.glycan_data.loader import lectin_array_data_loader
+    from scipy.stats import ttest_ind
+    table = lectin_array_data_loader.A549_influenza_PMID33046650
+    groups = {'Vech.': 'Uninfected', 'PR8': 'Influenza', 'PR8+inhib64': 'Influenza and IRE1 inhibitor'}
+    group = table['Group'].str.replace(r'_\d$', '', regex = True).map(groups)
+    lectins = table.drop(columns = 'Group').astype(float)
+    # Changes against the mean of the uninfected cells
+    change = lectins - lectins[group == 'Uninfected'].mean()
+    fig, axes = vc.subplot_mosaic('aabbcc;dddeee', figsize = figsize, palette = palette, height_ratios = [1, 1.3])
+    for ax, (sugar, names) in zip(axes.values(), {
+            'Sialic acid': ['SNA', 'SNA-S', 'TJA-I'], 'Mannose': ['GNA', 'GNL', 'ASA'],
+            'LacNAc': ['DSA_1', 'LEA_1', 'RCA120']}.items()):
+        rows = change[names].assign(group = group).dropna().melt('group', var_name = 'lectin', value_name = 'change')
+        rows['lectin'] = rows['lectin'].str.replace(r'_\d$', '', regex = True)
+        ax.pointplot(rows, x = 'lectin', y = 'change', hue = 'group', hue_order = [*groups.values()], errorbar = None)
+        ax.set(title = sugar)
+    axes['a'].set_ylabel('log_{2} fold change')
+    fig.panel([axes[k] for k in 'abc'], 'Influenza strips sialic acid and raises mannose',
+              'Lectins on A549 lung cells, each against its mean on uninfected cells')
+    fig.legend('above', of = [axes[k] for k in 'abc'], entries = [*groups.values()])
+    flu, both, bare = (lectins[group == g] for g in ('Influenza', 'Influenza and IRE1 inhibitor', 'Uninfected'))
+    x, y = flu.mean() - bare.mean(), both.mean() - bare.mean()
+    p = -np.log10(ttest_ind(flu, bare, equal_var = False).pvalue)
+    shown = lectins.columns.str.replace(r'_\d$', '', regex = True)
+    named = np.maximum(x.abs(), y.abs()).to_numpy() > 1.2
+    for ax, up in ((axes['d'], p), (axes['e'], y)):
+        ax.scatter(x[~named], up[~named], color = 'muted')
+        ax.scatter(x[named], up[named], color = 'b1', names = shown[named], annotate = shown[named])
+    axes['d'].set(xlabel = 'Influenza (log_{2} fold change)', ylabel = '−log_{10}(p)')
+    axes['e'].axline((0, 0), slope = 1)
+    axes['e'].set(xlabel = 'Influenza (log_{2} fold change)', ylabel = 'With IRE1 inhibitor (log_{2} fold change)')
+    fig.panel(axes['d'], 'All 104 lectins and antibodies', 'The largest changes by name')
+    fig.panel(axes['e'], 'The inhibitor holds mannose back', 'Changes with influenza, alone and with the inhibitor')
+    return fig
+
+
 def torsions(palette = 'ember'):
     """The torsion angles of glycosidic bonds in the glycan structures that glycontact ships: two galactose linkages as
     densities with their marginals, and three bonds around the circle by how flexible the sugar behind each is."""
@@ -470,6 +509,37 @@ def photographs(palette = 'aura'):
     bars.barplot(data, x = 'cells', y = 'signal', hue = 'cells').set_ylabel('Lectin signal per cell')
     bars.bracket('WT', 'KO', '***')
     return vc.compose([[gel, photo, plot]], width_ratios = [1.25, 1.35, 0.8])
+
+
+def workflow(palette = 'lumen', figsize = (183, 92)):
+    """A paper's first figure: a workflow for colorectal O-glycomics, whose glycans, abundances, and changes in tumors
+    stand in its steps."""
+    from glycowork.glycan_data.loader import glycomics_data_loader
+    from glycowork.motif.analysis import get_differential_expression
+    table = glycomics_data_loader.human_colorectal_O_PMC9254241.groupby('glycan', sort = False).sum().reset_index()
+    healthy, tumor = ([c for c in table.columns if c[0] == k and c != 'glycan'] for k in 'CT')
+    # The glycans that most samples have, as one that a whole group lacks has no fold change
+    table = table[(table[healthy + tumor] > 0).mean(axis = 1) > 0.5]
+    shares = table.set_index('glycan')[healthy + tumor]
+    shares = (shares / shares.sum() * 100).mean(axis = 1).sort_values(ascending = False)
+    found = get_differential_expression(table, healthy, tumor, paired = True)
+    fig, ax = vc.schematic(
+        [['Tumor', 'Healthy'], {'Wet lab': ['Lysis', 'Beta-elimination', 'PGC-LC-MS/MS']},
+         {'CandyCrunch and glycowork': ['Structures', 'Abundances', 'Changes']}],
+        figsize, palette, 'mm', links = [('CandyCrunch and glycowork', 'Wet lab', 'Next cohort')],
+        notes = {'Tumor': '12 patients', 'Healthy': 'the same 12', 'Structures': 'from every spectrum',
+                 'Abundances': 'of all O-glycans', 'Changes': 'in tumors'},
+        glyphs = {'Structures': list(shares.index[:3])}, plots = {'Abundances': (11, 7), 'Changes': (11, 7)},
+        colors = {'CandyCrunch and glycowork': 'b1'})
+    bars = ax.inset(at = 'Abundances')
+    bars.bar(range(1, 9), shares[:8], color = 'b1')
+    bars.set_ylabel('%')
+    dots = ax.inset(at = 'Changes')
+    x, y = found['Log2FC'].astype(float), -np.log10(found['corr p-val'].astype(float))
+    dots.scatter(x, y, color = ['b1' if u else 'b3' for u in found['significant']], s = 34)
+    dots.set_xlabel('log_{2} fold change')
+    dots.set_ylabel('-log_{10} p')
+    return fig
 
 
 def talk():
@@ -1121,11 +1191,13 @@ if __name__ == '__main__':
             'subgroups.png')
     arrange([[fit(Image.open(BytesIO(estimates().to_png(200))).convert('RGB'), 2000, 860)]], 'estimates.png')
     arrange([[fit(Image.open(BytesIO(panels().to_png(200))).convert('RGB'), 2000, 940)]], 'panels.png')
+    arrange([[fit(Image.open(BytesIO(headed().to_png(200))).convert('RGB'), 1800, 1420)]], 'headed.png')
     arrange([[fit(Image.open(BytesIO(torsions().to_png(200))).convert('RGB'), 2000, 1200)]], 'torsions.png')
     arrange([[fit(Image.open(BytesIO(overlaps().to_png(200))).convert('RGB'), 2200, 760)]], 'overlaps.png')
     arrange([[fit(Image.open(BytesIO(pathway().to_png(200))).convert('RGB'), 1400, 1210)]], 'pathway.png')
     arrange([[fit(Image.open(BytesIO(track().to_png(200))).convert('RGB'), 2000, 940)]], 'track.png')
     arrange([[fit(Image.open(BytesIO(photographs().to_png(200))).convert('RGB'), 2400, 720)]], 'photographs.png')
+    arrange([[fit(Image.open(BytesIO(workflow().to_png(300))).convert('RGB'), 2000, 1000)]], 'workflow.png')
     arrange([[fit(Image.open(BytesIO(labels('lumen').to_png(200))).convert('RGB'), 2400, 740)]], 'labels.png')
     # One file that follows the reader's light or dark mode, as GitHub and PyPI show it
     labels('poster').save(OUT / 'themes.svg', themes = True)

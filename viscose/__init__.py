@@ -1,7 +1,7 @@
 """viscose: scientific plots that are pieces of art. Palettes bring their own special effects."""
 from . import marks, text
 from .figure import (Figure, Medium, clustermap, compose, facet, jointplot, linkage, media, network, picture,
-                     register_medium, show_png, subplot_mosaic, subplots, upset)
+                     register_medium, schematic, show_png, subplot_mosaic, subplots, upset)
 # vc.open, which stays out of __all__, so that `from viscose import *` never hides Python's own open
 from .figure import open
 # pandas' plotting backend, which pandas finds here by the entry point pandas_plotting_backends, out of __all__ too
@@ -30,12 +30,16 @@ def __getattr__(name):
         from .revision import compare
         globals().update(compare = compare)
         return compare
+    if name == 'source_data':
+        from .journal import source_data
+        globals().update(source_data = source_data)
+        return source_data
     if name == 'Picture':
         from .pictures import Picture
         globals().update(Picture = Picture)
         return Picture
     # Qt loads only once vc.qt is asked for, and only where it is installed
-    if name in ('drawingml', 'motion', 'qt', 'revision'):
+    if name in ('drawingml', 'journal', 'motion', 'qt', 'revision'):
         from importlib import import_module
         return import_module('.' + name, __name__)
     raise AttributeError(f"module 'viscose' has no attribute {name!r}")
@@ -47,5 +51,5 @@ def __dir__():
 
 __all__ = ['Axes', 'Figure', 'Medium', 'Palette', 'Picture', 'Press', 'animate', 'clustermap', 'compare', 'compose',
            'dark_mode', 'deck', 'default_palette', 'facet', 'get_palette', 'jointplot', 'linkage', 'media', 'network',
-           'palette', 'palettes', 'picture', 'register_glyphs', 'register_medium', 'register_palette', 'set_palette',
-           'show_png', 'stars', 'subplot_mosaic', 'subplots', 'upset']
+           'palette', 'palettes', 'picture', 'register_glyphs', 'register_medium', 'register_palette', 'schematic',
+           'set_palette', 'show_png', 'source_data', 'stars', 'subplot_mosaic', 'subplots', 'upset']

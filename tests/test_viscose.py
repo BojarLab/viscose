@@ -8,16 +8,18 @@ import struct
 import sys
 import time
 import warnings
+import zipfile
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
+from xml.etree import ElementTree
 import numpy as np
 import pytest
 import viscose as vc
 from viscose import marks, pictures
 from viscose.axes import TICK_MIN, fmt, nice_ticks, tick_labels
 from viscose.figure import SHADOW_DPI
-from viscose.palettes import _oklch, get_palette, ramp
+from viscose.palettes import _oklch, apca, get_palette, ramp
 from viscose.text import CAP_HEIGHT, fonts, runs, width
 from glycorender import pdfwrite, raster
 from glycorender.pdfwrite import pdfmetrics
@@ -395,8 +397,8 @@ def test_importing_viscose_does_not_load_qt():
     subprocess.run([sys.executable, '-c', code], check = True)
     # decks and animations, with the xml and urllib modules behind them, load when first asked for
     code = ("import sys, viscose; assert not {'viscose.drawingml', 'viscose.motion', 'viscose.revision', "
-            "'viscose.pictures', 'xml.sax'} & set(sys.modules); "
-            "assert {'deck', 'animate', 'compare', 'Picture'} <= set(dir(viscose)); "
+            "'viscose.pictures', 'viscose.journal', 'xml.sax'} & set(sys.modules); "
+            "assert {'deck', 'animate', 'compare', 'Picture', 'source_data'} <= set(dir(viscose)); "
             "assert callable(viscose.deck) and callable(viscose.animate) and 'viscose.motion' in sys.modules; "
             "assert isinstance(viscose.__version__, str)")
     subprocess.run([sys.executable, '-c', code], check = True)
@@ -6047,7 +6049,7 @@ def test_every_edit_reaches_what_to_code_writes_and_saving_keeps(tmp_path):
     assert kept(composed.edit(text, text = 'changed')) and kept(composed.drag(text, 10, -5))
     letter = vc.figure.Element('text', None, None, next(i for i, t in enumerate(composed._texts) if t.get('lead')))
     assert composed.properties(letter) == {} and not composed.moves(letter)
-    with pytest.raises(ValueError, match = 'compose set'):
+    with pytest.raises(ValueError, match = 'compose or panel set'):
         composed.drag(letter, 5, 5)
     # Dragging a label keeps the legend of what has no label where the scatter put it
     fig, ax = vc.subplots()
@@ -7450,7 +7452,7 @@ def test_one_legend_stands_for_the_page():
     axes[2].legend('direct')
     fig.layout()
     assert not axes[2]._items() and not any(ax._merged for ax in fig.axes)
-    with pytest.raises(ValueError, match = "'right' or 'below'"):
+    with pytest.raises(ValueError, match = "'right', 'below', 'above', or to"):
         fig.legend('direct')
     with pytest.raises(ValueError, match = 'axes'):
         vc.Figure().legend()
@@ -9948,3 +9950,1041 @@ def test_a_hue_that_is_the_category_colors_each_group_in_place(method):
     getattr(ax, method)(table, x = 'cells', y = 'signal', hue = 'cells')
     getattr(other, method)(table, x = 'cells', y = 'signal')
     assert not ax.legend_items and not ax._dodged and fig.to_png(50) == bare.to_png(50)
+
+
+def _sheets(path):
+    """What an Excel workbook holds, as {sheet: {cell: value}}, read by its XML alone, with a cell's look beside it."""
+    main = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
+    with zipfile.ZipFile(path) as z:
+        names = [v.get('name') for v in ElementTree.fromstring(z.read('xl/workbook.xml')).iter(main + 'sheet')]
+        out = {}
+        for i, name in enumerate(names, 1):
+            cells = ElementTree.fromstring(z.read(f'xl/worksheets/sheet{i}.xml')).iter(main + 'c')
+            out[name] = {v.get('r'): (v.find(f'.//{main}t').text if v.get('t') == 'inlineStr' else
+                                      float(v.find(main + 'v').text), v.get('t'), v.get('s')) for v in cells}
+    return out
+
+
+def _drafted(fig, *args, **kwargs):
+    """A figure's drafted legend, and what it warns of as missing."""
+    with warnings.catch_warnings(record = True) as told:
+        warnings.simplefilter('always')
+        said = fig.legend_text(*args, **kwargs)
+    return said, ' '.join(str(v.message) for v in told)
+
+
+def test_source_data_hold_every_value_and_what_the_plot_makes_of_them(tmp_path):
+    data = _cohort()
+    data.loc[4, 'y'] = np.nan
+    fig, (a, b) = vc.subplots(1, 2, figsize = (8, 3))
+    a.barplot(data, 'group', 'y', hue = 'sex', errorbar = 'sem', names = 'gene')
+    a.bracket(('WT', 'm'), ('KO', 'f'), 0.004)
+    a.set_ylabel('Sialylation (%)')
+    b.boxplot(data, 'group', 'x', whis = 1.0)
+    found = fig.source_data(name = 'Fig. 2')
+    assert list(found) == ['Fig. 2a', 'Fig. 2b']
+    values, means, tests = (found['Fig. 2a'][k] for k in ('Values', 'Mean and SEM', 'Comparisons'))
+    known = data.dropna()
+    assert list(values) == ['group', 'sex', 'gene', 'Sialylation (%)']
+    assert {*zip(*values.values())} == {*zip(known.group, known.sex, known.gene, known.y)}
+    for g, s, n, mean, sem in zip(*means.values()):
+        own = known[(known.group == g) & (known.sex == s)].y
+        assert n == len(own) and (mean, sem) == pytest.approx((own.mean(), own.sem()), rel = 1e-12)
+    assert tests == {'Group 1': ['WT, m'], 'Group 2': ['KO, f'], 'p': [0.004]}
+    boxes = found['Fig. 2b']['Quartiles']
+    assert boxes['Median'] == pytest.approx(data.groupby('group', sort = False).x.median().tolist())
+    for g, low, high in zip(boxes['group'], boxes['Lower whisker'], boxes['Upper whisker']):
+        own = data[data.group == g].x
+        q1, q3 = own.quantile([0.25, 0.75])
+        held = own[(own >= q1 - (q3 - q1)) & (own <= q3 + (q3 - q1))]
+        assert (low, high) == (held.min(), held.max())
+    # A file keeps all of it, and drawing changes none
+    fig.save(tmp_path / 'figure.pdf')
+    assert vc.open(tmp_path / 'figure.pdf').source_data(name = 'Fig. 2') == found
+    assert vc.source_data({'Fig. 2': tmp_path / 'figure.pdf', 'Fig. 3': fig}).keys() == {
+        'Fig. 2a', 'Fig. 2b', 'Fig. 3a', 'Fig. 3b'}
+
+
+def test_bars_alone_still_give_the_values_they_are_of():
+    data = _cohort()
+    for method in ('barplot', 'pointplot'):
+        fig, ax = vc.subplots()
+        getattr(ax, method)(data, 'group', 'y', points = False)
+        found = fig.source_data()['Figure']
+        assert sorted(found['Values']['Value' if 'Value' in found['Values'] else 'y']) == sorted(data.y)
+        assert found['Mean and 95% CI']['n'] == [12, 12, 12]
+        assert 'points' not in _drafted(fig)[0]
+
+
+def test_a_workbook_keeps_text_as_text_and_dates_as_dates_and_is_the_same_twice(tmp_path):
+    fig, ax = vc.subplots()
+    ax.scatter([1.1, 2.2, 3.3], [0.1, 0.2, 1 / 3], names = ['SEPT2', '=1+1', ' <a> & "b"'])
+    ax.set(xlabel = 'x [a/b]', ylabel = 'y')
+    days, other = vc.subplots()
+    other.plot(np.array(['2024-01-01', '2024-03-01'], 'datetime64[D]'), [1, 2])
+    path = tmp_path / 'data.xlsx'
+    found = vc.source_data({"Fig. 1: what's [new]?": fig, 'Extended Data Fig. 10, a name that is long': days}, path)
+    sheets = _sheets(path)
+    assert list(sheets) == ["Fig. 1  what's  new", 'Extended Data Fig. 10, a name t'] and list(found) == list(sheets)
+    cells = sheets["Fig. 1  what's  new"]
+    assert [cells[k][:2] for k in ('A6', 'A7', 'A8')] == [(v, 'inlineStr') for v in ('SEPT2', '=1+1', ' <a> & "b"')]
+    assert [cells[k][0] for k in ('B5', 'C4', 'C8') if k in cells] == ['x [a/b]', 1 / 3] and cells['A5'][2] == '1'
+    assert cells['A1'][0] == "Fig. 1  what's  new | Y against x [a/b]"
+    # A day of Excel's, which counts from the end of 1899
+    assert sheets['Extended Data Fig. 10, a name t']['A6'] == (45292.0, None, '2')
+    before = path.read_bytes()
+    found.save(path)
+    assert path.read_bytes() == before
+    found.save(tmp_path / 'data.zip')
+    with zipfile.ZipFile(tmp_path / 'data.zip') as z:
+        assert len(z.namelist()) == 2
+        rows = z.read(z.namelist()[0]).decode('utf-8-sig').splitlines()
+    assert rows[0].split(',')[1:] == ['x [a/b]', 'y'] and rows[1] == 'SEPT2,1.1,0.1'
+
+
+def test_what_source_data_and_a_legend_cannot_take_says_why(tmp_path):
+    fig, ax = vc.subplots()
+    with pytest.raises(ValueError, match = 'draws nothing that has numbers'):
+        fig.source_data(tmp_path / 'data.xlsx')
+    ax.scatter([1, 2], [1, 2])
+    for path in ('data.csv', 'data.pdf', 'data'):
+        with pytest.raises(ValueError, match = '.xlsx or as a .zip'):
+            fig.source_data(tmp_path / path)
+    with pytest.raises(ValueError, match = 'written as .docx'):
+        fig.legend_text(tmp_path / 'legend.txt')
+    with pytest.raises(ValueError, match = "names panel 'c'"):
+        fig.legend_text(n = {'c': 'mice'})
+    for figures in ({}, [fig], fig):
+        with pytest.raises(ValueError, match = 'figures by their names'):
+            vc.source_data(figures)
+    assert not list(tmp_path.iterdir())
+
+
+def test_every_plot_that_draws_data_has_its_numbers_in_the_source_data():
+    from viscose import journal
+    # What frames, labels, or points at data holds no numbers of its own
+    others = {'axvspan', 'axhspan', 'image', 'scale_bar', 'lanes', 'ladder', 'bands', 'arrow', 'axline', 'rectangle',
+              'axhline', 'axvline', 'colorbar', 'dendrogram', 'text', 'annotate', 'bracket', 'tick_params', 'margins',
+              'grid', 'legend', 'highlight', 'off', 'invert_xaxis', 'invert_yaxis', 'set'}
+    plots = {k for k, v in vars(vc.Axes).items() if hasattr(v, '__wrapped__') and not k.startswith(('_', 'set_'))}
+    assert plots - others == {*journal.DRAWN} and {*journal.MEANT} <= {*journal.DRAWN}
+
+
+def test_lines_bars_and_curves_give_their_numbers_by_series():
+    t = np.arange(5.0)
+    fig, axes = vc.subplots(2, 3, figsize = (10, 6))
+    a, b, c, d, e, f = axes.ravel()
+    a.plot(t, t ** 2, label = 'Fed', marker = True)
+    a.plot(t, t, label = 'Fasted', marker = True)
+    b.fill_between(t, t - 1, t + 1)
+    b.errorbar(t, t, yerr = [t / 10, t / 5])
+    c.stacked_bar(['Liver', 'Lung'], [[1.0, 3.0], [2.0, 4.0]], labels = ['N', 'O'])
+    d.hist(np.array([0.5, 1.5, 1.6, 2.5]), bins = [0, 1, 2, 3])
+    e.regplot(x = t, y = 2 * t + 1)
+    f.step(t, t, color = 'a1')
+    f.vlines([1, 2], 0, [3, 4])
+    found = fig.source_data()
+    assert found['a'] == {'Lines': {'Series': ['Fed'] * 5 + ['Fasted'] * 5, 'x': [*t, *t], 'y': [*t ** 2, *t]}}
+    assert found['b']['Bands'] == {'x': [*t], 'Lower': [*t - 1], 'Upper': [*t + 1]}
+    assert found['b']['Error bars']['Lower'] == pytest.approx(t * 0.9)
+    assert found['b']['Error bars']['Upper'] == pytest.approx(t * 1.2)
+    assert list(zip(*found['c']['Bars'].values())) == [('N', 'Liver', 1.0), ('N', 'Lung', 2.0), ('O', 'Liver', 3.0),
+                                                       ('O', 'Lung', 4.0)]
+    assert list(zip(*found['d']['Bins'].values())) == [(0, 1, 1), (1, 2, 2), (2, 3, 1)]
+    assert found['e']['Points']['y'] == [*2 * t + 1] and len(found['e']['Fit']) == 4
+    assert found['e']['Fit']['y'] == pytest.approx(2 * np.array(found['e']['Fit']['x']) + 1)
+    assert found['f']['Steps'] == {'x': [*t], 'y': [*t]} and found['f']['Sticks'] == {'x': [1, 2], 'y': [3, 4]}
+
+
+def test_a_grid_of_panels_one_call_made_gives_one_table():
+    import pandas as pd
+    data = _cohort()
+    fig, _ = vc.facet(data, 'boxplot', col = 'sex', x = 'group', y = 'y')
+    values = fig.source_data()['Figure']['Values']
+    assert {*zip(values['sex'], values['group'], [*values.values()][-1])} == {*zip(data.sex, data.group, data.y)}
+    assert 'n = 6 per group' in _drafted(fig)[0] and 'for each sex' in _drafted(fig)[0]
+    wide = pd.DataFrame(np.random.default_rng(0).normal(size = (5, 3)), index = list('abcde'), columns = list('xyz'))
+    fig, _ = vc.clustermap(wide, method = 'complete', colorbar_label = 'z-score')
+    table = fig.source_data()['Figure']['z-score']
+    assert {k: dict(zip(table['Row'], table[k])) for k in 'xyz'} == wide.to_dict()
+    assert 'color, z-score; rows and columns in the order of hierarchical clustering (complete linkage' in (
+        fig.legend_text())
+    fig, _ = vc.upset({'N': {1, 2, 3}, 'O': {3, 4}})
+    tables = fig.source_data()['Figure']
+    assert dict(zip(*tables['Combinations'].values())) == {'N': 2, 'O': 1, 'N and O': 1}
+    assert dict(zip(*tables['Sets'].values())) == {'N': 3, 'O': 2}
+
+
+def test_diagrams_and_pictures_give_what_they_show(tmp_path):
+    fig, (a, b, c) = vc.subplots(1, 3, figsize = (12, 4))
+    a.venn({'N': {'p', 'q'}, 'O': {'q', 'r', 's'}})
+    b.network([('A', 'B', {'flux': 2.0}), ('B', 'C', {'flux': 1.0})], edge_width = 'flux')
+    c.protein('MNASKNPTAANIT', domains = [(1, 5, 'Ig')], sites = [2, 11], hue = {2: 'high', 11: 'low'},
+              motifs = {'Sequon': 'N[^P][ST]'})
+    found = fig.source_data()
+    assert list(zip(*found['a']['Regions'].values())) == [(True, False, 1), (False, True, 2), (True, True, 1)]
+    assert dict(zip(found['a']['Members']['Member'], found['a']['Members']['O'])) == {
+        'p': False, 'q': True, 'r': True, 's': True}
+    assert found['b']['Edges'] == {'From': ['A', 'B'], 'To': ['B', 'C'], 'flux': [2.0, 1.0]}
+    assert found['c']['Domains'] == {'Domain': ['Ig'], 'First': [1], 'Last': [5]}
+    assert found['c']['Sites'] == {'Residue': [2, 11], 'Site': ['N2', 'N11'], 'Group': ['high', 'low']}
+    assert found['c']['Motifs']['Residue'] == [2, 11]
+    fig = _pictured()
+    shown = fig.source_data()['b']['Picture']
+    assert shown['Width (pixels)'] == [300] and shown['Pixel size (µm)'] == [0.5]
+    assert 'Scale bar, 20 µm' in _drafted(fig)[0]
+
+
+def test_bars_drawn_by_hand_are_known_by_their_points_and_by_nothing_else():
+    rng = np.random.default_rng(4)
+    groups = rng.normal(3, 1, (3, 7))
+    def drawn(heights, errors):
+        fig, ax = vc.subplots()
+        ax.bar([0, 1, 2], heights, yerr = errors)
+        for i, v in enumerate(groups):
+            ax.scatter(i + rng.uniform(-0.2, 0.2, 7), v)
+        ax.set_xticks([0, 1, 2], ['WT', 'KO', 'Rescue'])
+        return fig
+    sd = groups.std(axis = 1, ddof = 1)
+    for heights, errors, said in ((groups.mean(axis = 1), sd, 'Bars: mean; error bars, SD; points, every value'),
+                                  (np.median(groups, axis = 1), sd / 7 ** 0.5,
+                                   'Bars: median; error bars, SEM; points, every value')):
+        legend, missing = _drafted(drawn(heights, errors), n = 'mice')
+        assert f'{said}; n = 7 mice per group.' in legend and not missing
+    for heights, errors in ((groups.mean(axis = 1) * 1.01, sd), (groups.mean(axis = 1), sd * 1.01)):
+        legend, missing = _drafted(drawn(heights, errors))
+        assert 'SD' not in legend and "What the error bars are: errorbar = 'sem'" in missing
+    assert 'mean' not in _drafted(drawn(groups.max(axis = 1), sd))[0]
+    points = drawn(groups.mean(axis = 1), sd).source_data()['Figure']['Points']
+    assert [*points] == ['Group', 'y'] and points['Group'] == ['WT'] * 7 + ['KO'] * 7 + ['Rescue'] * 7
+    fig, ax = vc.subplots()
+    ax.boxplot(list(groups), points = False, fliers = False)
+    ax.scatter(np.repeat([1.0, 2, 3], 7) + 0.1, groups.ravel())
+    assert 'points, every value; n = 7 per group' in _drafted(fig)[0] and 'n = 21' not in _drafted(fig)[0]
+
+
+def test_samples_joined_by_hand_keep_their_pairs():
+    before, after = np.array([1.0, 2, 3]), np.array([2.0, 4, 3.5])
+    fig, ax = vc.subplots()
+    for u, v in zip(before, after):
+        ax.plot([0, 1], [u, v], color = 'muted')
+    ax.scatter([0] * 3, before, color = 'a1')
+    ax.scatter([1] * 3, after, color = 'b1')
+    ax.set_xticks([0, 1], ['Before', 'After'])
+    found = fig.source_data()['Figure']
+    assert list(found) == ['Points'] and found['Points']['Group'] == ['Before'] * 3 + ['After'] * 3
+    assert found['Points']['Joined by line'] == [1, 2, 3] * 2
+
+
+def test_letters_headings_and_keys_written_by_hand_name_panels_and_colors():
+    fig, (a, b) = vc.subplots(1, 2, figsize = (6, 3))
+    a.bar([0, 1], [1, 2], color = ['a1', 'b1'])
+    b.bar([0, 1], [3, 4], color = ['b1', 'a1'])
+    for x, letter, heading in ((0.01, 'c', 'Fewer calls'), (0.51, 'd', 'More glycans ***')):
+        fig.text(x, 0.99, letter)
+        fig.text(x + 0.03, 0.985, heading)
+    for x, color, name in ((0.2, 'a1', 'Old'), (0.6, 'b1', 'New')):
+        fig.text(x, 0.02, '●', color = color)
+        fig.text(x + 0.02, 0.02, name)
+    found = fig.source_data(name = 'Fig. 1')
+    assert list(found) == ['Fig. 1c', 'Fig. 1d'] and found.about['Fig. 1d'][0] == 'More glycans ***'
+    assert found['Fig. 1c']['Bars']['Series'] == ['Old', 'New'] and found['Fig. 1d']['Bars']['Series'] == ['New', 'Old']
+    assert _drafted(fig, name = 'Fig. 1')[0] == 'Fig. 1. c, Fewer calls. d, More glycans. ***p < 0.001.'
+
+
+def test_a_drafted_legend_defines_each_mark_once_and_says_what_it_still_needs():
+    data = _cohort()
+    data.loc[4, 'y'] = np.nan
+    fig, (a, b, c) = vc.subplots(1, 3, figsize = (12, 3))
+    for ax in (a, b):
+        ax.boxplot(data, 'group', 'y' if ax is a else 'x')
+        ax.bracket('WT', 'KO', '**')
+    c.barplot(data, 'group', 'y', errorbar = 'sd')
+    c.bracket('WT', 'KO', 'ns')
+    fig.suptitle('Three readouts')
+    box = ('Box plots: center line, median; box, first and third quartiles; whiskers, farthest values within 1.5 times '
+           'the interquartile range; points, every value')
+    said, missing = _drafted(fig, name = 'Fig. 4')
+    assert said == (f'Fig. 4 | Three readouts. a, Y by group. {box}; n = 11 (WT), 12 (KO), and 12 (Rescue). b, X by '
+                    'group. Box plots as in a; n = 12 per group. c, Y by group. Bars: mean; error bars, SD; points, '
+                    'every value; n = 11 (WT), 12 (KO), and 12 (Rescue). **p < 0.01, ns, not significant.')
+    assert "What n counts in panels a, b, and c: n = 'mice'" in missing
+    assert 'The test behind the p-values in panels a, b, and c: test = ' in missing
+    said, missing = _drafted(fig, test = "two-sided Welch's t-test", n = {None: 'mice', 'c': 'wells'},
+                             stars = (0.01, 0.001))
+    assert not missing and "Two-sided Welch's t-test. b," in said and 'P-values as in a. c,' in said
+    assert '12 (Rescue) mice. ' in said and '12 (Rescue) wells. ' in said and '**p < 0.001' in said
+    # Points can be of anything, so only their own panel's word is theirs
+    fig, ax = vc.subplots()
+    ax.scatter([1, 2, 3], [1, 2, 3])
+    assert _drafted(fig, n = 'mice') == ('n = 3 points.', '')
+    fig, axes = vc.subplots(1, 2)
+    axes[0].scatter([1, 2, 3], [1, 2, 3])
+    assert 'n = 3 glycans.' in _drafted(fig, n = {'a': 'glycans'})[0]
+    # Bars of given heights hold no n, which comes in whole
+    fig, ax = vc.subplots()
+    ax.bar(['WT', 'KO'], [1, 2], yerr = [0.1, 0.2])
+    assert "What n the error bars stand for: n = '5 mice per group'" in _drafted(fig, n = 'mice')[1]
+    assert _drafted(fig, errorbar = 'sd', n = '5 mice per group') == ('Error bars, SD; n = 5 mice per group.', '')
+
+
+def test_a_legend_follows_its_journal_and_its_word_file_has_the_look(tmp_path):
+    def bars():
+        fig, ax = vc.subplots()
+        ax.barplot(_cohort(), 'group', 'y', errorbar = 'sem')
+        ax.bracket('WT', 'KO', '*')
+        ax.set_ylabel('log_{2} signal')
+        return fig
+    given = dict(name = 'Fig. 1', test = "Welch's t-test", n = 'mice')
+    for medium, error, p, title in (('nature-2', 's.e.m.', 'P', 'Fig. 1 | Blood. '), ('cell-2', 'SEM', 'p',
+                                                                                     'Fig. 1. Blood. ')):
+        fig = vc.compose([[bars(), bars()]], title = 'Blood', medium = medium)
+        said = fig.legend_text(**given)
+        assert f'error bars, {error};' in said and f'*{p} < 0.05.' in said and said.startswith(title + 'a, ')
+    path = tmp_path / 'legend.docx'
+    assert fig.legend_text(path, **given) == said
+    with zipfile.ZipFile(path) as z:
+        page = z.read('word/document.xml').decode()
+        assert 'Aptos' in z.read('word/styles.xml').decode()
+    assert '<w:b/></w:rPr><w:t xml:space="preserve">a, </w:t>' in page
+    assert '<w:i/></w:rPr><w:t xml:space="preserve">n</w:t>' in page
+    assert '<w:vertAlign w:val="subscript"/></w:rPr><w:t xml:space="preserve">2</w:t>' in page
+    assert ' '.join(''.join(re.findall(r'<w:t [^>]*>([^<]*)', page)).replace('&lt;', '<').split()) == said
+
+
+def test_groups_of_one_name_stand_apart_and_stay_apart_in_the_source_data():
+    groups = [[1.0, 2, 3], [2.0, 3, 4], [1.0, 2, 2.5, 3], [4.0, 5, 6]]
+    for method in ('boxplot', 'violinplot', 'stripplot', 'barplot', 'pointplot'):
+        fig, ax = vc.subplots()
+        getattr(ax, method)(groups, labels = ['Ordinary', 'Modified'] * 2)
+        other, by_hand = vc.subplots()
+        getattr(by_hand, method)(groups)
+        by_hand.set_xticks([0, 1, 2, 3], ['Ordinary', 'Modified'] * 2)
+        assert ax._xtl == ['Ordinary', 'Modified'] * 2 and fig.to_svg() == other.to_svg()
+        for one in (ax, by_hand):
+            one.bracket('Ordinary', 3, 0.01)
+            found = one.figure.source_data()['Figure']
+            assert list(dict.fromkeys(found['Values']['Group'])) == ['Ordinary (1)', 'Modified (1)', 'Ordinary (2)',
+                                                                     'Modified (2)']
+            assert (found['Comparisons']['Group 1'], found['Comparisons']['Group 2']) == (['Ordinary (1)'],
+                                                                                          ['Modified (2)'])
+            assert ('n = 3 [Ordinary (1)], 3 [Modified (1)], 4 [Ordinary (2)], and 3 [Modified (2)]' in
+                    _drafted(one.figure)[0])
+
+
+def test_what_a_network_was_given_by_node_and_edge_is_in_its_source_data():
+    edges = [('A', 'B'), ('B', 'C'), ('B', 'A')]
+    fig, (a, b) = vc.subplots(1, 2, figsize = (8, 4))
+    a.network(edges[:2], size = [1, 2, 3], hue = {'A': 'x', 'B': 'y'}, edge_width = {('B', 'A'): 2, ('B', 'C'): 3})
+    b.network(edges, directed = True, edge_labels = {('A', 'B'): 'adds Gal'})
+    found = fig.source_data()
+    assert found['a']['Nodes'] == {'Node': ['A', 'B', 'C'], 'Size': [1, 2, 3], 'Group': ['x', 'y', None]}
+    assert found['a']['Edges'] == {'From': ['A', 'B'], 'To': ['B', 'C'], 'Width': [2, 3]}
+    assert found['b']['Edges']['Label'] == ['adds Gal', None, None]
+
+
+def _texts_on(fig):
+    """The page's texts as drawn, each with its left end and baseline in points."""
+    return [(op['text'], op['ctm'][4] + op['x'], op['ctm'][5] + op['y']) for op in fig._canvas().ops if
+            op['kind'] == 'text']
+
+
+def _comes_back(fig, tmp_path):
+    """The same drawing from its file, from its script, and from another palette and back."""
+    svg, space = fig.to_svg(), {}
+    fig.save(tmp_path / 'back.svg')
+    exec(fig.to_code(), space)
+    return (fig.to_svg() == svg and vc.open(tmp_path / 'back.svg').to_svg() == svg and space['fig'].to_svg() == svg and
+            fig.in_palette('poster').in_palette(fig.pal.name).to_svg() == svg)
+
+
+def _series_page(rows = 1, cols = 2, **given):
+    fig, axes = vc.subplots(rows, cols, figsize = (180, 70 * rows), unit = 'mm', palette = 'lumen', **given)
+    for k, ax in enumerate(np.ravel(axes)):
+        for name, color, marker in (('one', 'b1', 'o'), ('two', 'a1', 's'), ('three', 'a3', 'D')):
+            ax.scatter(np.arange(5), np.arange(5) * (k + 1) + len(name), color = color, marker = marker, label = name)
+        ax.set_title(f'Plot {k + 1}')
+    return fig, axes
+
+
+def test_a_key_goes_above_its_plots_and_several_share_a_page(tmp_path):
+    fig, axes = _series_page(2, 2)
+    fig.layout()
+    bare = [ax.rect for ax in axes.ravel()]
+    fig.legend('above', of = axes[0])
+    fig.legend('above', of = axes[1, 1], columns = 2)
+    fig.layout()
+    found = _texts_on(fig)
+    first, second = ([v for v in found if v[0] == s] for s in ('one', 'three'))
+    assert len(first) == len(second) == 2
+    # Over the titles of the plots it stands for, inside the page, with the plots lower than before
+    for (_, x, y), ax, was in zip(sorted(first, key = lambda v: -v[2]), (axes[0, 0], axes[1, 1]), (bare[0], bare[3])):
+        left, bottom, wide, high = ax.rect
+        title = next(v[2] for v in found if v[0] == ax._title_raw)
+        assert title < y < fig.height and left <= x < left + wide
+        assert high < was[3]
+    # Two columns, so the third name starts a row under the first
+    (_, x1, y1), (_, x3, y3) = min(first, key = lambda v: v[2]), min(second, key = lambda v: v[2])
+    assert abs(x1 - x3) < 0.5 and y3 < y1 - 8
+    assert _comes_back(fig, tmp_path)
+    # A plot served by another key leaves it
+    fig.legend('above', of = axes[0, 1])
+    fig.layout()
+    assert [v is axes[0, 0] for v in axes[0, 0]._served] == [True]
+    for call in (lambda: fig.legend('above', columns = 0), lambda: fig.legend('above', size = -1),
+                 lambda: fig.legend('above', width = 0), lambda: fig.legend('top'), lambda: fig.legend((1, 2, 3)),
+                 lambda: fig.legend('above', of = [3]), lambda: axes[0, 0].legend(entries = ['one']),
+                 lambda: fig.legend('above', entries = {'a': 'no color'})):
+        with pytest.raises(ValueError):
+            call()
+
+
+def test_a_key_lies_where_it_is_put_on_the_page(tmp_path):
+    fig = vc.Figure(160, 80, unit = 'mm', palette = 'lumen')
+    for k in range(2):
+        ax = fig.add_axes((15 + 75 * k, 15, 60, 40), unit = 'mm')
+        ax.plot([1, 2, 3], [1, 3, 2], label = 'rise', color = 'b1')
+        ax.plot([1, 2, 3], [3, 2, 1], label = 'fall', color = 'a1')
+    mm = 72 / 25.4
+    for place, ha, at in (((20, 8), None, 'rise'), ((80, 8), 'center', None), ((155, 8), 'right', 'fall')):
+        fig.legend(place, ha = ha)
+        found = {s: (x, y) for s, x, y in _texts_on(fig) if s in ('rise', 'fall')}
+        assert len(found) == 2 and found['rise'][1] == found['fall'][1]
+        # The names' tops lie at the height asked for
+        assert abs(fig.height - 8 * mm - found['rise'][1] - 0.7 * (fig.pal.tick_size - 0.5)) < 1.5
+        left, right = min(x for x, _ in found.values()), max(x for x, _ in found.values())
+        if at == 'rise':
+            assert 0 < left - 20 * mm < 24
+        elif at == 'fall':
+            assert 0 < 155 * mm - right < 40
+        else:
+            assert left < 80 * mm < right + 20
+    # As a fraction of the page from its lower left, and dragged from there
+    fig.legend((0.1, 0.9), unit = 'fraction')
+    assert _comes_back(fig, tmp_path)
+    key = next(e for e in fig.elements() if e.kind == 'legend')
+    moved = fig.drag(key, 30, -20)
+    after = next(e for e in moved.elements() if e.kind == 'legend')
+    assert np.allclose(np.subtract(after.box, key.box)[:2], (30, -20), atol = 0.5) and _comes_back(moved, tmp_path)
+
+
+def test_a_key_takes_entries_in_any_order_with_their_marks_and_emphasis(tmp_path):
+    fig, axes = _series_page()
+    fig.legend('above', of = axes, entries = ['three', 'one', 'absent'], emphasis = 'one', size = 7)
+    drawn = [v for v in _texts_on(fig) if v[0] in ('one', 'two', 'three', 'absent')]
+    assert [s for s, *_ in sorted(drawn, key = lambda v: v[1])] == ['three', 'one']
+    inks = {op['text']: (op['font'], op['fill_rgb']) for op in fig._canvas().ops if op['kind'] == 'text' and
+            op['text'] in ('one', 'three')}
+    assert inks['one'][0] != inks['three'][0] and inks['one'][1] != inks['three'][1]
+    assert _comes_back(fig, tmp_path)
+    # Names of its own, with a color, a marker, or a dash, which another palette draws in its own shades
+    fig.legend('above', of = axes, entries = {'Found': 'b1', 'Kept': ('a1', 'D'), 'Goal': ('a2', '--'), 'two': None})
+    fig.layout()
+    found = {item[0]: item for item in axes[0]._items()}
+    assert list(found) == ['Found', 'Kept', 'Goal', 'two']
+    assert found['Found'][1] == fig.pal.color('b1') and found['Kept'][3] == 'D' and found['Goal'][2] == 'line'
+    other = fig.in_palette('couture')
+    other.layout()
+    assert other.axes[0]._items()[0][1] == other.pal.color('b1')
+    assert _comes_back(fig, tmp_path)
+    # A series renamed on the page is renamed in its key
+    e = next(e for e in fig.elements() if e.kind == 'legend' and e.key == 'two')
+    assert 'second' in [s for s, *_ in _texts_on(fig.edit(e, text = 'second'))]
+
+
+def test_lines_that_markers_tell_apart_show_them_in_their_key():
+    def drawn(markers):
+        # What a key adds to the drawing
+        counts = []
+        for place in ('above', False):
+            fig, ax = vc.subplots(palette = 'lumen')
+            for k, m in enumerate(markers):
+                ax.plot([1, 2, 3], [k, k + 1, k], marker = m, label = f'line {k}', color = ('a1', 'b1')[k])
+            if place:
+                ax.legend(place)
+            counts.append(len([op for op in fig._canvas().ops if op['kind'] != 'text']))
+        return counts[0] - counts[1]
+    # A marker more for each entry than where both lines carry the same
+    assert drawn('os') >= drawn('oo') + 2
+
+
+def test_panels_take_letters_headings_and_subtitles_over_their_plots(tmp_path):
+    fig, axes = _series_page(2, 3)
+    fig.panel(axes[0, :2], 'Two plots', 'What they share, told in a sentence of its own that is long enough to break')
+    fig.panel(axes[0, 2], 'A third with a heading too long for the width of its plot')
+    fig.panel(axes[1], 'The row below', letter = 'x')
+    fig.legend('above', of = axes[0, :2])
+    fig.layout()
+    found = _texts_on(fig)
+    at = {s: (x, y) for s, x, y in found}
+    assert {'a', 'b', 'x', 'Two plots', 'The row below'} <= {*at}
+    # Headings start under each other, on their letters' baselines, and the key under the subtitle with them
+    near = lambda u, v: abs(u - v) < 1.5
+    assert near(at['Two plots'][0], at['The row below'][0]) and at['Two plots'][1] == at['a'][1]
+    told = [v for v in found if v[0].startswith('What they') or 'long enough' in v[0]]
+    key = min((v for v in found if v[0] == 'one'), key = lambda v: -v[2])
+    assert all(near(v[1], at['Two plots'][0]) for v in told) and key[2] < min(v[2] for v in told)
+    assert 0 < key[1] - at['Two plots'][0] < 24
+    # Everything lies over the titles of the plots, whose tops line up along the row
+    assert all(v[2] > at['Plot 1'][1] for v in (*told, key)) and len({round(ax.rect[1] + ax.rect[3], 3) for ax in
+                                                                     axes[0]}) == 1
+    # No line of a heading runs past its panel
+    assert sum(v[0].startswith('A third') or 'width of' in v[0] for v in found) == 2
+    assert _comes_back(fig, tmp_path)
+    assert 'Panel a, Two plots, What they share' in fig.alt_text and 'Panel x, The row below' in fig.alt_text
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        assert fig.legend_text().startswith('a, Two plots. What they share, told in a sentence')
+    # The same plots again take the new heading and keep their letter, and the next panel takes one that none has
+    fig.panel(axes[1], 'Another', 'With a word under it')
+    texts = [s for s, *_ in _texts_on(fig)]
+    assert 'Another' in texts and 'The row below' not in texts and 'x' in texts
+    fig.panel(axes[1, 2], 'Within it')
+    assert [t['s'] for t in fig._texts] == ['a', 'b', 'x', 'c']
+    e = next(e for e in fig.elements() if e.kind == 'text' and fig.properties(e)['title'] == 'Another')
+    assert not fig.moves(e)
+    edited = fig.edit(e, title = 'By hand', subtitle = '')
+    texts = [s for s, *_ in _texts_on(edited)]
+    assert 'By hand' in texts and 'With a word under it' not in texts and _comes_back(edited, tmp_path)
+    free = vc.Figure(60, 40, unit = 'mm')
+    with pytest.raises(ValueError, match = 'letter sets one'):
+        free.panel(free.add_axes((10, 10, 40, 20), unit = 'mm'), 'No grid')
+
+
+def test_text_breaks_at_the_width_it_is_given():
+    fig, ax = vc.subplots(figsize = (120, 80), unit = 'mm', palette = 'lumen')
+    ax.plot([0, 1], [0, 1])
+    said = 'A note of several words that takes more than one line of this page'
+    ax.annotate(said, (0.5, 0.5), width = 80)
+    ax.text(0.1, 0.9, said, width = 100)
+    fig.text(5, 75, said, size = 8, unit = 'mm', width = 50)
+    fig.letter(5, 3, 'a', 'Found', subtitle = said, width = 60)
+    lines = [s for s, *_ in _texts_on(fig) if s in said and len(s) > 1]
+    assert ' '.join(lines) == ' '.join([said] * 4)
+    with vc.text.family(fig.pal.font, *fig._type_range()):
+        starts = [i for i, s in enumerate(lines) if s.startswith('A note')] + [len(lines)]
+        on_page = lines[starts[2]:starts[3]]
+        # No wider than asked, and about as long as each other, as no last line holds a word alone
+        assert len(on_page) > 1 and max(width(s, 8) for s in on_page) <= 50 * 72 / 25.4
+        assert min(width(s, 8) for s in on_page) > 0.5 * max(width(s, 8) for s in on_page)
+    for call in (lambda: fig.text(1, 1, 'a', width = 0), lambda: ax.annotate('a', (0, 0), width = -2)):
+        with pytest.raises(ValueError, match = 'width has to be a number over zero'):
+            call()
+
+
+def test_brackets_clear_what_is_written_over_their_groups():
+    def line(said):
+        fig, ax = vc.subplots()
+        ax.bar(['WT', 'KO', 'KD'], [3, 5, 2])
+        if said:
+            ax.annotate('5.0', ('KO', 5), offset = (0, 14), ha = 'center', va = 'bottom')
+        ax.bracket('WT', 'KO', '**')
+        fig.layout()
+        with vc.text.family(fig.pal.font, *fig._type_range()):
+            _, _, low, _ = next(iter(ax._bracket_plan().values()))
+        top = next((ax.page(a['x'], a['y'])[1] + 14 + CAP_HEIGHT * a['size'] for a in ax.artists if
+                    a['kind'] == 'text'), 0.0)
+        return low, top, ax.page(1, 5)[1]
+    low, top, bar = line(True)
+    assert low > top > bar
+    low, _, bar = line(False)
+    assert low - bar < 14
+
+
+def test_pages_with_keys_and_headings_are_composed_take_a_medium_and_new_data(tmp_path):
+    pd = pytest.importorskip('pandas')
+    def table(seed):
+        rng = np.random.default_rng(seed)
+        return pd.DataFrame({'x': rng.normal(size = 60), 'y': rng.normal(size = 60), 'g': rng.choice(['p', 'q'], 60)})
+    first, second = table(0), table(1)
+    fig, axes = vc.subplots(1, 3, figsize = (150, 60), unit = 'mm', palette = 'lumen')
+    for ax in axes:
+        ax.scatter('x', 'y', data = first, hue = 'g')
+    fig.panel(axes[:2], 'Two plots', 'One key over both')
+    fig.panel(axes[2], 'A third')
+    fig.legend('above', of = axes[:2], entries = ['q', 'p'])
+    fig.legend((110, 50), of = axes[2])
+    new = fig.with_data(second)
+    assert [t['title'] for t in new._texts] == ['Two plots', 'A third'] and new._texts[0]['panel'] == list(new.axes[:2])
+    assert _comes_back(new, tmp_path) and [i[0] for i in new.axes[0]._items()] == ['q', 'p']
+    # By the letters of its headings
+    part = fig.with_data(b = second)
+    assert np.allclose(part.axes[2].artists[0]['x'], new.axes[2].artists[0]['x'])
+    assert np.allclose(part.axes[0].artists[0]['x'], fig.axes[0].artists[0]['x'])
+    # Composed with another, a page keeps its keys, and a key of the page stands for all
+    page = vc.compose([[fig, _series_page(1, 1)[0]]])
+    page.legend('below')
+    assert _comes_back(page, tmp_path) and _comes_back(page.with_data(second), tmp_path)
+    assert _comes_back(fig.for_medium('nature-2'), tmp_path)
+    for ext in ('pdf', 'pptx', 'png'):
+        page.save(tmp_path / f'page.{ext}')
+
+
+def test_free_labels_stand_right_beside_their_points_and_read_as_theirs():
+    fig, ax = vc.subplots(figsize = (80, 60), unit = 'mm', palette = 'lumen')
+    x, y = np.array([1.0, 2, 3, 4, 5]), np.array([1.0, 3, 2.6, 4.4, 4])
+    ax.plot(x, y, marker = True, color = 'b1')
+    ax.plot(x, y + 1.6, marker = True, color = 'a1')
+    for n, px, py in zip((3, 6, 12, 25, 50), x, y):
+        ax.annotate(str(n), (px, py), spread = 'free', size = 6)
+    fig.layout()
+    with vc.text.family(fig.pal.font, *fig._type_range()):
+        spots = ax._place_names()
+        points = np.array([ax.page(u, v) for shift in (0, 1.6) for u, v in zip(x, y + shift)])
+        curves = [np.column_stack([np.interp(np.linspace(0, 4, 400), range(5), c) for c in zip(*run)]) for run in
+                  (points[:5], points[5:])]
+        for a in (a for a in ax.artists if a['kind'] == 'text'):
+            left, middle, leader, _ = spots[id(a)]
+            right = left + ax._note_size(a)[0]
+            low, high = middle - 0.5 * CAP_HEIGHT * 6, middle + 0.5 * CAP_HEIGHT * 6
+            gaps = lambda p: np.hypot(np.maximum(np.maximum(left - p[:, 0], p[:, 0] - right), 0),
+                                      np.maximum(np.maximum(low - p[:, 1], p[:, 1] - high), 0))
+            own = np.hypot(*(points - ax.page(a['x'], a['y'])).T).argmin()
+            away = gaps(points)
+            # Nearer its own point than any other, off every line, and with no hairline, as none stands apart
+            assert leader is None and away.argmin() == own and away[own] < 9
+            assert min(gaps(c).min() for c in curves) > 0.3
+
+
+def test_the_editor_says_where_a_key_on_the_page_lies(qt):
+    from PySide6.QtWidgets import QComboBox, QFormLayout
+    fig, _ = _series_page()
+    fig.legend((12, 5))
+    editor = qt.FigureEditor(fig)
+    editor.select(next(e for e in editor.figure.elements() if e.kind == 'legend'))
+    fields = [editor.form.itemAt(i, QFormLayout.FieldRole) for i in range(editor.form.rowCount())]
+    boxes = [v.widget() for v in fields if v and isinstance(v.widget(), QComboBox)]
+    place = next(w for w in boxes if w.findText('above') >= 0)
+    assert place.currentText() == '12, 5 mm'
+    place.activated.emit(place.findText('above'))
+    assert editor.figure.axes[0]._legend_opts == 'above'
+
+
+def test_names_keep_clear_of_a_slanted_line_and_of_reading_as_one():
+    fig, ax = vc.subplots(figsize = (5, 4), palette = 'couture')
+    at = np.array([1.0, 2.0, 3.0, 4.0])
+    ax.scatter(at, at, names = list(map('Sample {}'.format, 'abcd')), annotate = list(map('Sample {}'.format, 'abcd')))
+    ax.axline((0, 0), slope = 1)
+    fig.layout()
+    line = np.array([ax.page(v, v) for v in np.linspace(0, 5, 400)])
+    with vc.text.family(fig.pal.font):
+        spots = [(ax._place_names()[id(a)], ax._note_size(a)[0], a['size']) for a in ax.artists if a.get('free')]
+    assert len(spots) == 4
+    for (x, y, leader, _), wide, size in spots:
+        inside = (line[:, 0] > x) & (line[:, 0] < x + wide) & (abs(line[:, 1] - y) < size / 2)
+        assert leader is None and not inside.any()
+    # Two points a name's width apart take names that do not run on into each other
+    fig, ax = vc.subplots(figsize = (4, 3), palette = 'lumen')
+    ax.scatter([1, 1.33, 3], [1, 1, 2], names = ['GNA', 'ASA', 'far'], annotate = ['GNA', 'ASA'])
+    fig.layout()
+    with vc.text.family(fig.pal.font):
+        (a, b) = [(*ax._place_names()[id(v)][:2], ax._note_size(v)[0], v['size']) for v in ax.artists if v.get('free')]
+    assert abs(a[1] - b[1]) > a[3] or max(a[0], b[0]) - min(a[0] + a[2], b[0] + b[2]) > 0.9 * a[3]
+    # A line whose point lies far outside the axes crosses them all the same
+    fig, ax = vc.subplots(figsize = (4, 3), palette = 'lumen')
+    ax.scatter([100, 102], [100, 102])
+    ax.axline((0, 0), slope = 1)
+    fig.layout()
+    assert len(ax.boxes()) > 100 and ax.boxes()[:, 2].max() > ax.rect[0] + 0.9 * ax.rect[2]
+
+
+def test_a_key_placed_by_hand_stays_on_a_page_whose_type_grows():
+    fig, ax = vc.subplots(figsize = (4, 4), palette = 'lumen')
+    for k in range(6):
+        ax.plot([1, 2], [k, k + 1], label = f'Series {k}')
+    fig.legend((50, 80), columns = 1)
+    for page in (fig, fig.for_medium('slide')):
+        names = [op for op in page._canvas().ops if op['kind'] == 'text' and op['text'].startswith('Series')]
+        assert len(names) == 6 and min(op['ctm'][5] + op['y'] for op in names) > 0
+
+
+def test_a_subtitle_is_never_larger_than_its_heading():
+    for name in ('lumen', 'couture', 'poster', 'aura', 'relief', 'ember'):
+        fig, ax = vc.subplots(palette = name)
+        ax.plot([1, 2], [1, 2])
+        fig.panel(ax, 'A heading', 'And a word under it')
+        sizes = {op['text'].lower(): op['size'] for op in fig._canvas().ops if op['kind'] == 'text'}
+        assert sizes['and a word under it'] < sizes['a heading'], name
+
+
+def test_a_page_key_names_a_group_once_and_outlives_the_plot_that_held_it(tmp_path):
+    pd = pytest.importorskip('pandas')
+    rng = np.random.default_rng(1)
+    table = pd.DataFrame({'x': rng.normal(size = 90), 'y': rng.normal(size = 90), 'g': ['p', 'q'] * 45,
+                          'c': ['u', 'v', 'w'] * 30})
+    named = lambda fig: [s for s, *_ in _texts_on(fig)].count('p')
+    # Filled curves beside the plot and points in it are one group
+    fig = vc.jointplot(table, x = 'x', y = 'y', hue = 'g', palette = 'lumen')[0]
+    fig.legend('above')
+    assert named(fig) == 1
+    # A build-up shows the entry with the first marks of its group, and it steps back once they do on every plot
+    assert [named(step) for step in fig.build('series')] == [0, 1, 1]
+    def entry():
+        # The swatch's colors, which the entry's name follows
+        ops = fig._canvas().ops
+        at = next(i for i, op in enumerate(ops) if op['kind'] == 'text' and op['text'] == 'q')
+        return [(op['fill_rgb'], op['stroke_rgb'], op['fill_alpha']) for op in ops[at - 1:at + 1]]
+    lit = entry()
+    fig.axes[0].highlight('p')
+    assert entry() == lit
+    for ax in fig.axes[1:]:
+        ax.highlight('p')
+    assert entry() != lit
+    for place in ('above', 'right'):
+        fig = vc.facet(table, 'scatter', x = 'x', y = 'y', hue = 'g', col = 'c', palette = 'lumen')[0]
+        fig.legend(place)
+        fig.panel(fig.axes, 'Three plots')
+        for gone in 'uw':
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                new = fig.with_data(table[table.c != gone])
+            assert named(new) == 1 and len(new._texts[0]['panel']) == 2 and _comes_back(new, tmp_path)
+
+
+WORKFLOW = ['Serum', {'Wet lab': ['Denaturation', 'PNGase F', 'Clean-up']},
+            ['N-glycans', ['O-glycans', 'Permethylation']], 'LC-MS/MS', 'Data']
+
+
+def _laid(ax):
+    """The boxes (x, y, width, height) of a schematic's steps and of its groups' grounds by name, the (from, to,
+    points, whether dashed, label) of its arrows, and the size of its type, on the page as laid out."""
+    flow = next(a['flow'] for a in ax.artists if a['kind'] == 'steps')
+    plan = ax._flow_plan(flow)
+    steps = {p.name: v['box'] for p, v in zip(flow['steps'], plan['steps'])}
+    grounds = {p.name: v['box'] for p, v in zip(flow['groups'], plan['grounds'])}
+    arrows = [(*(p.name for p in link['of']), [v[-2:] for v in way['steps']], way['back'], way['label'])
+              for link, way in zip(flow['links'], plan['ways'])]
+    return steps, grounds, arrows, plan['em']
+
+
+def _inside(box, outer, slack = 0.01):
+    return (box[0] >= outer[0] - slack and box[1] >= outer[1] - slack and
+            box[0] + box[2] <= outer[0] + outer[2] + slack and box[1] + box[3] <= outer[1] + outer[3] + slack)
+
+
+@pytest.mark.parametrize('size', [(7, None), (7, 2), (3, 6), (2.5, None)])
+@pytest.mark.parametrize('name', NAMES)
+def test_a_schematic_finds_room_for_every_step_and_arrow(name, size):
+    fig, ax = vc.schematic(WORKFLOW, size, name, links = [('Data', 'Wet lab', 'Repeat')])
+    fig.layout()
+    steps, grounds, arrows, em = _laid(ax)
+    boxes = list(steps.values())
+    assert all(_inside(b, (0, 0, fig.width, fig.height)) for b in [*boxes, *grounds.values()])
+    for i, (x, y, w, h) in enumerate(boxes):
+        for u, v, p, q in boxes[i + 1:]:
+            assert x + w <= u + 0.01 or u + p <= x + 0.01 or y + h <= v + 0.01 or v + q <= y + 0.01
+    for s, box in steps.items():
+        assert _inside(box, grounds['Wet lab']) == (s in ('Denaturation', 'PNGase F', 'Clean-up'))
+    # No arrow crosses a step, and each starts and ends at what it joins
+    def far(p, box):
+        return math.hypot(max(box[0] - p[0], 0, p[0] - box[0] - box[2]), max(box[1] - p[1], 0, p[1] - box[1] - box[3]))
+    for a, b, points, _, _ in arrows:
+        both = {**grounds, **steps}
+        assert far(points[0], both[a]) < em and far(points[-1], both[b]) < em
+        for (x0, y0), (x1, y1) in zip(points, points[1:]):
+            for t in np.linspace(0, 1, 40):
+                at = x0 + t * (x1 - x0), y0 + t * (y1 - y0)
+                assert not any(x + 0.5 < at[0] < x + w - 0.5 and y + 0.5 < at[1] < y + h - 0.5 for x, y, w, h in
+                               boxes), (a, b)
+
+
+def test_a_list_branches_a_dict_groups_and_arrows_follow_the_order():
+    ax = vc.schematic(WORKFLOW, (9, 3))[1]
+    ax.figure.layout()
+    joined = {(a, b) for a, b, *_ in _laid(ax)[2]}
+    # An arrow reaches a group at its ground, and each branch runs through its own steps
+    assert joined == {('Serum', 'Wet lab'), ('Denaturation', 'PNGase F'), ('PNGase F', 'Clean-up'),
+                      ('Wet lab', 'N-glycans'), ('Wet lab', 'O-glycans'), ('O-glycans', 'Permethylation'),
+                      ('N-glycans', 'LC-MS/MS'), ('Permethylation', 'LC-MS/MS'), ('LC-MS/MS', 'Data')}
+    bare = vc.schematic(WORKFLOW, arrows = False, links = [('Serum', 'Data')])[1]
+    bare.figure.layout()
+    assert [v[:2] for v in _laid(bare)[2]] == [('Serum', 'Data')]
+
+
+def test_an_arrow_back_is_dashed_and_its_label_stays_clear():
+    fig, ax = vc.schematic(['A step', 'Another', 'A third'], (6, None), links = [
+        ('A third', 'A step', 'until it fits'), ('A step', 'Another', 'always')])
+    fig.layout()
+    steps, _, arrows, _ = _laid(ax)
+    by = {v[:2]: v[2:] for v in arrows}
+    # A label for neighbors goes on the arrow that is there already
+    assert len(arrows) == 3 and by['A step', 'Another'][2][0] == 'always' and not by['A step', 'Another'][1]
+    points, back, label = by['A third', 'A step']
+    assert back and label[0] == 'until it fits' and not by['Another', 'A third'][1]
+    # It goes around the steps, and the label is clear of them
+    assert min(y for _, y in points) < min(b[1] for b in steps.values())
+    assert label[2] < min(b[1] for b in steps.values())
+
+
+def test_a_schematic_runs_as_it_is_told_and_else_as_it_fits():
+    ups = {}
+    for how in ('right', 'down'):
+        ax = vc.schematic(['A', 'B', 'C'], (5, 5), direction = how)[1]
+        ax.figure.layout()
+        ups[how] = np.array(list(_laid(ax)[0].values()))
+    assert np.ptp(ups['right'][:, 1]) < 0.01 < np.ptp(ups['right'][:, 0])
+    assert np.ptp(ups['down'][:, 0]) < 0.01 < np.ptp(ups['down'][:, 1])
+    for size, side in (((8, 2), 0), ((2, 8), 1)):
+        ax = vc.schematic(['Sample', 'Release', 'Measure', 'Annotate'], size)[1]
+        ax.figure.layout()
+        spots = np.array(list(_laid(ax)[0].values()))
+        assert np.ptp(spots[:, side]) > 10 * np.ptp(spots[:, 1 - side])
+    # A group runs as it is told within a whole that runs otherwise
+    ax = vc.schematic(['A', {'G': ['B', 'C']}, 'D'], (8, 4), direction = {'': 'right', 'G': 'down'})[1]
+    ax.figure.layout()
+    at = _laid(ax)[0]
+    assert at['B'][0] == pytest.approx(at['C'][0]) and at['A'][0] < at['B'][0] < at['D'][0]
+
+
+def test_a_schematic_takes_the_page_it_needs():
+    low = vc.schematic(['A', 'B', 'C'], (180, None), unit = 'mm')[0]
+    tall = vc.schematic(['Alpha', 'Beta', 'Gamma'], (25, None), unit = 'mm')[0]
+    for fig in (low, tall):
+        fig.layout()
+    assert low.height < low.width and tall.height > tall.width and tall.width <= 25 / 25.4 * 72 + 0.01
+    one = vc.schematic(['Alone'])[0]
+    assert one.width < 200 and one.height < 200
+    with pytest.raises(ValueError, match = 'width and a height above zero'):
+        vc.schematic(['A'], (-3, 2))
+
+
+def test_steps_take_notes_numbers_and_colors_and_say_them(tmp_path):
+    fig, ax = vc.schematic(['Serum', {'Lab': ['PNGase F', 'PGC']}], (7, 2), 'aura', notes = {'Serum': 'n = 12'},
+                           colors = {'Lab': 'b1', 'PGC': 'a2'}, number = True)
+    fig.layout()
+    said = [op['text'] for op in fig.display_list() if op['kind'] == 'text']
+    assert {'n = 12', '1', '2', '3'} <= set(said)
+    shades = dict(zip(['Serum', 'PNGase F', 'PGC'], next(a for a in ax.artists if a['kind'] == 'steps')['rgb']))
+    assert [shades[k] for k in shades] == [fig.pal.color(v) for v in ('a1', 'b1', 'a2')]
+    assert fig.alt_text == 'A schematic of 3 steps: Serum, PNGase F, and PGC.'
+    fig.save(tmp_path / 'flow.png')
+    assert vc.open(tmp_path / 'flow.png').to_svg() == fig.to_svg()
+
+
+def test_text_on_a_color_shows_against_it_in_every_palette():
+    for pal in (made for name in NAMES for made in (get_palette(name), get_palette(name).dark())):
+        for shade in ('a0', 'a1', 'a2', 'a3', 'b0', 'b1', 'b2', 'b3'):
+            assert apca(pal.color(pal.text_on(shade)), pal.color(shade)) > 50, (pal.name, shade)
+
+
+@pytest.mark.parametrize('kwargs, said', [
+    (dict(steps = []), 'holds no step'), (dict(steps = ['A', {'G': []}]), "'G' of a schematic holds no step"),
+    (dict(steps = ['A', None]), 'goes by its name'), (dict(steps = ['A', '']), 'goes by its name'),
+    (dict(links = [('A', 'Q')]), "'Q', which is no step or group"), (dict(links = [('A', )]), 'A link is'),
+    (dict(links = [('G', 'B')]), 'holds the other'), (dict(links = [('A', 'A')]), 'holds the other'),
+    (dict(steps = ['A', 'B', 'A'], links = [('B', 'A')]), 'several steps are called'),
+    (dict(steps = ['A', 'B', 'A'], plots = ['A']), 'several steps are called'),
+    (dict(notes = {'Q': 'x'}), "'Q', which is no step or group"), (dict(plots = ['G']), "'G', which is no step of"),
+    (dict(plots = {'A': (0, 2)}), 'width, height'), (dict(colors = {'A': 'zz'}), "Unknown color 'zz'"),
+    (dict(direction = 'up'), "'right' or 'down'"), (dict(direction = {'A': 'down'}), "'A', which is no step"),
+    (dict(plots = ['A'], glyphs = {'A': _beads('ab')}), 'a drawing already')])
+def test_a_schematic_says_what_it_cannot_take(kwargs, said):
+    with pytest.raises(ValueError, match = re.escape(said)):
+        vc.schematic(**{'steps': ['A', {'G': ['B', 'C']}], **kwargs})
+
+
+def _with_plots(palette = 'lumen', size = (183, 60), **more):
+    glycan = re.sub('<text.*?</text>', '', _beads('abc|d'))
+    fig, ax = vc.schematic(['Run', 'Glycan', 'Abundances'], size, palette, 'mm', plots = {'Run': None,
+                           'Abundances': (9, 7)}, glyphs = {'Glycan': glycan}, notes = {'Run': 'negative mode'}, **more)
+    ax.inset(at = 'Run').plot([0, 1, 2, 3], [0, 4, 1, 3]).off()
+    ax.inset(at = 'Abundances').bar(['A', 'B', 'C'], [3, 5, 2]).set_ylabel('%')
+    return fig, ax
+
+
+def test_steps_hold_drawings_and_plots_in_their_own_room():
+    fig, ax = _with_plots()
+    fig.layout()
+    steps, _, arrows, _ = _laid(ax)
+    for plot, name in zip(fig.axes[1:], ('Run', 'Abundances')):
+        assert _inside(plot.rect, steps[name])
+        # Its type is smaller than the page's, and its marks with it
+        assert plot.pal.tick_size < ax.pal.tick_size and plot.pal.line_width < ax.pal.line_width
+    beads = _symbols(fig.display_list())
+    x, y, w, h = steps['Glycan']
+    assert len(beads) == 4 and all(x <= u <= x + w and y <= v <= y + h for u, v, _ in beads)
+    assert len(arrows) == 2
+    with pytest.raises(ValueError, match = "No step 'Glycan' of a schematic on these axes holds a plot"):
+        ax.inset(at = 'Glycan')
+
+
+def test_a_schematic_with_all_it_holds_comes_back_from_files_and_code(tmp_path):
+    fig, ax = _with_plots('aura', highlight = ['Run'])
+    svg = fig.to_svg()
+    assert fig.to_svg() == svg and fig.in_palette('aura').to_svg() == svg
+    assert fig.in_palette('poster').to_svg() == _with_plots('poster', highlight = ['Run'])[0].to_svg()
+    for kind in ('svg', 'png', 'pdf'):
+        fig.save(tmp_path / f'flow.{kind}')
+        assert vc.open(tmp_path / f'flow.{kind}').to_svg() == svg
+    made = {}
+    exec(fig.to_code(), made)
+    assert made['fig'].to_svg() == svg
+
+
+def test_a_schematic_reads_an_svg_file_once_and_keeps_its_text(tmp_path):
+    (tmp_path / 'icon.svg').write_text(_beads('ab'), encoding = 'utf-8')
+    fig = vc.schematic(['Tube', 'Data'], glyphs = {'Tube': str(tmp_path / 'icon.svg')})[0]
+    svg = fig.to_svg()
+    (tmp_path / 'icon.svg').unlink()
+    assert fig.in_palette('lumen').to_svg() == svg and len(_symbols(fig.display_list())) == 2
+
+
+@pytest.mark.parametrize('medium', ['nature-1', 'nature-2', 'slide'])
+def test_a_schematic_grows_as_tall_as_its_type_needs_in_a_medium(medium):
+    for fig in (vc.schematic(WORKFLOW, (183, 40), unit = 'mm')[0], _with_plots()[0]):
+        assert fig.for_medium(medium).check() == []
+
+
+@pytest.mark.parametrize('before, after', [(['N', 'O'], 'Data'), ('Protein', ['N', 'O']), (['N', 'O'], ['PGC', 'CE'])])
+def test_arrows_of_branches_at_a_break_run_beside_them(before, after):
+    links = [('N', 'Data', 'by PGC')] if after == 'Data' else []
+    fig, ax = vc.schematic(['Serum', before, after, 'End'], (2.6, 3), direction = 'right', links = links)
+    fig.layout()
+    steps, _, arrows, em = _laid(ax)
+    assert len({round(y + h / 2) for s, (_, y, _, h) in steps.items() if s in ('Serum', 'End')}) == 2
+    for a, b, points, _, label in arrows:
+        for (x0, y0), (x1, y1) in zip(points, points[1:]):
+            for x, y, w, h in steps.values():
+                assert not (min(x0, x1) < x + w - 0.5 and max(x0, x1) > x + 0.5 and min(y0, y1) < y + h - 0.5 and
+                            max(y0, y1) > y + 0.5), (a, b)
+        if label:
+            # Over the run beside its own branch, and on the page
+            x, y, w, h = steps['N']
+            half = width(label[0], label[3], fig.pal.text_bold) / 2
+            assert x + w < label[1] - half and label[1] + half < fig.width and y < label[2] < y + h + em
+
+
+def test_a_schematic_is_a_panel_as_any_plot_is():
+    chart = vc.subplots(figsize = (3, 3))[0]
+    chart.axes[0].bar(['A', 'B'], [1, 2])
+    page = vc.compose('aa;bc', dict(a = _with_plots(size = (183, 45))[0], b = chart, c = chart), (183, 140),
+                      unit = 'mm', medium = 'nature-2')
+    assert page.check() == []
+    made = {}
+    exec(page.to_code(), made)
+    assert made['fig'].to_svg() == page.to_svg()
+
+
+def test_a_highlight_fades_the_other_steps_with_their_plots_and_no_ground_hides_them():
+    fig, ax = vc.schematic(['Run', {'Model': ['One', 'Two']}], (7, 2), 'aura', plots = ['Run'], highlight = ['Two'])
+    ax.inset(at = 'Run').plot([0, 1], [0, 1]).off()
+    whole = fig.in_palette('aura')
+    whole.axes[0].highlight(None)
+    fig.layout()
+    ops = fig._shapes()
+    # Both steps are drawn over their ground
+    at = {name: next(i for i, op in enumerate(ops) if op.get('part') == name) for name in ('Model', 'One', 'Two')}
+    assert at['Model'] < at['One'] < at['Two']
+    lines = [[op['stroke_rgb'] for op in f._shapes() if op.get('scope') == ('a1', 'marks') and op['kind'] == 'path' and
+              op['stroke']] for f in (fig, vc.schematic(['Run'], (7, 2), 'aura')[0])]
+    own = fig.pal.color('a1')
+    assert lines[0] and all(np.linalg.norm(np.subtract(v, own)) > 0.2 for v in lines[0])
+
+
+def test_blocks_cast_their_shadow_on_their_ground():
+    fig, ax = vc.schematic([{'Wet lab': ['Lysis', 'Digestion']}], (5, 2), 'lumen')
+    dpi, (x, y, w, h) = 144, (fig.layout(), _laid(ax)[0]['Lysis'])[1]
+    flat = vc.schematic([{'Wet lab': ['Lysis', 'Digestion']}], (5, 2), dataclasses.replace(vc.get_palette('lumen'),
+                                                                                         shadow = 0.0))[0]
+    at = (int((fig.height - y + 2.0) * dpi / 72), int((x + w / 2) * dpi / 72))
+    shaded, plain = (f.to_rgba(dpi)[at][:3].astype(int) for f in (fig, flat))
+    assert (plain - shaded).max() > 4
+    # Threads drawing it at once agree with one alone
+    alone = fig.to_rgba(dpi)
+    assert all((fig.to_rgba(dpi) == alone).all() for _ in range(3))
+
+
+def test_steps_are_edited_by_name_and_the_edits_carry_over():
+    fig, ax = _with_plots(links = [('Abundances', 'Run', 'again')], colors = {'Run': 'b1'})
+    step = lambda f, name: next(e for e in f.elements() if e.kind == 'step' and e.key == name)
+    e = step(fig, 'Run')
+    assert fig.properties(e) == {'text': 'Run', 'note': 'negative mode', 'color': 'b1', 'highlit': False}
+    assert fig.find((e.box[0] + e.box[2]) / 2, e.box[3] - 2)[:4] == ('step', 0, 0, 'Run')
+    new = fig.edit(e, text = 'LC-MS/MS', note = 'PGC', color = 'a2')
+    flow = new.axes[0].artists[-1]['flow']
+    assert flow['text'] == ['LC-MS/MS', 'Glycan', 'Abundances'] and flow['notes'] == {'LC-MS/MS': 'PGC'}
+    # All that named the step goes with it: its color, its plot, and the arrow back to it
+    assert new.properties(step(new, 'LC-MS/MS'))['color'] == 'a2' and len(new.axes) == 3
+    assert ('Abundances', 'LC-MS/MS') in {v[:2] for v in _laid(new.axes[0])[2]}
+    lit = new.edit(step(new, 'Glycan'), highlit = True)
+    assert lit.properties(step(lit, 'Glycan'))['highlit'] and lit.axes[0]._focus == {'Glycan'}
+    assert lit.edit(step(lit, 'Glycan'), highlit = False).to_svg() == new.to_svg()
+    assert fig.edit(e, note = '').axes[0].artists[-1]['flow']['notes'] == {}
+    with pytest.raises(ValueError, match = 'goes by its name'):
+        fig.edit(e, text = '')
+    # A longer name makes the whole smaller, its plots too, at any medium, and a figure drawn again takes the name
+    for f in (fig, fig.for_medium('nature-1')):
+        long = f.edit(step(f, 'Run'), text = 'Liquid chromatography and mass spectrometry')
+        assert [ax._inset[2] for ax in long.axes[1:]] == ['Liquid chromatography and mass spectrometry', 'Abundances']
+        assert {ax._inset[3] for ax in long.axes[1:]} == {long.axes[0]._flow_scaled()}
+        exec(long.to_code(), ns := {})
+        assert ns['fig'].to_svg() == long.to_svg()
+        assert long.edit(step(long, long.axes[1]._inset[2]), text = 'Run').to_svg() == f.to_svg()
+    again = new.with_data(_with_plots(links = [('Abundances', 'Run', 'again')], colors = {'Run': 'b1'})[0])
+    assert again.to_svg() == new.to_svg()
+
+
+def test_the_editor_renames_a_step_and_keeps_it_selected(qt):
+    fig, _ = vc.schematic(['Serum', 'PGC'], (5, 2))
+    editor = qt.FigureEditor(fig)
+    editor.select(next(e for e in fig.elements() if e.kind == 'step' and e.key == 'PGC'))
+    editor.change('text', 'RPLC')
+    assert editor.selection.key == 'RPLC' and editor.figure.axes[0].artists[-1]['flow']['text'] == ['Serum', 'RPLC']
+
+
+def test_an_interactive_schematic_tells_its_steps_and_arrows():
+    fig, _ = vc.schematic(['Serum', {'Lab': ['PNGase F', 'PGC']}], (7, 2), links = [('Lab', 'Serum', 'again')])
+    svg = fig.to_svg(interactive = True)
+    assert ElementTree.fromstring(svg) is not None
+    for said in ('PNGase F', 'Lab → Serum', 'Serum → Lab', 'PNGase F → PGC'):
+        assert said in svg
+    assert 'PNGase F → PGC' not in fig.to_svg()
+
+
+def test_what_changed_in_a_schematic_is_told_by_its_steps():
+    old = vc.schematic(['Serum', 'PNGase F', 'PGC'], notes = {'Serum': 'n = 12'})[0]
+    def told(*args, **kwargs):
+        return ' '.join(vc.compare(old, vc.schematic(*args, **kwargs)[0]))
+    assert vc.compare(old, old.in_palette('lumen')) == []
+    assert "'Serum' says 'n = 20', and said 'n = 12'" in told(['Serum', 'PNGase F', 'PGC'], notes = {'Serum': 'n = 20'})
+    # What a step holds is told by its name too, and a new name alone is no other plot
+    assert "'PGC' holds a plot of 9 by 7, and held no plot" in told(['Serum', 'PNGase F', 'PGC'],
+                                                                    plots = {'PGC': (9, 7)})
+    fig = _with_plots()[0]
+    e = next(e for e in fig.elements() if e.kind == 'step' and e.key == 'Run')
+    assert vc.compare(fig, fig.edit(e, text = 'Scan')) == ["Panel a: schematic, 1 step is gone: 'Run'",
+                                                           "Panel a: schematic, 1 step is new: 'Scan'"]
+    green, red = (vc.schematic(['Run', 'Glycan'], glyphs = {'Glycan': v})[0] for v in (
+        _beads('ab'), _beads('ab').replace('#058F60', '#C23537')))
+    assert vc.compare(green, red) == ["Schematic, 'Glycan' shows another drawing"]
+    fresh = told(['Serum', 'PNGase F', 'RPLC', 'Data'], notes = {'Serum': 'n = 12'})
+    assert "1 step is gone: 'PGC'" in fresh and "2 steps are new: 'RPLC' and 'Data'" in fresh
+    assert 'another order' in told(['PNGase F', 'Serum', 'PGC'], notes = {'Serum': 'n = 12'})
+    more = told(['Serum', 'PNGase F', 'PGC'], notes = {'Serum': 'n = 12'}, links = [('PGC', 'Serum')],
+                colors = {'PGC': 'b1'})
+    assert "1 arrow is new: 'PGC to Serum'" in more and "color of 'PGC': b1, was none" in more
+
+
+def test_the_source_data_and_legend_of_a_schematic_are_those_of_its_plots():
+    fig, _ = _with_plots(number = True, links = [('Abundances', 'Run')])
+    (_, sheets), = fig.source_data().items()
+    assert list(sheets) == ['Run, lines', 'Abundances, bars']
+    said = fig.legend_text()
+    assert 'numbers, the order of the steps' in said and 'dashed arrow, return to an earlier step' in said
+    assert 'Abundances: A bar chart of 3 bars.' in fig.alt_text
+
+
+def test_a_schematic_builds_up_by_highlights_with_its_plots_following():
+    fig, ax = _with_plots()
+    first, last = fig.build([['Run'], None])
+    assert first.axes[0]._focus == {'Run'} and all(a._focus is None for a in first.axes[1:])
+    assert last.to_svg() == fig.to_svg()
+
+
+def test_steps_and_arrows_are_named_shapes_in_powerpoint(tmp_path):
+    pptx = pytest.importorskip('pptx')
+    vc.schematic(['Serum', {'Lab': ['PNGase F', 'PGC']}], (7, 2))[0].save(tmp_path / 'flow.pptx')
+    shapes = list(pptx.Presentation(str(tmp_path / 'flow.pptx')).slides[0].shapes)
+    names, said = [s.name for s in shapes], [s.text_frame.text for s in shapes if s.has_text_frame]
+    assert any(n.endswith('steps 0 PNGase F') for n in names) and any('PNGase F → PGC' in n for n in names)
+    assert {'Serum', 'Lab', 'PNGase F', 'PGC'} <= set(said)
