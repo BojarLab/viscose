@@ -1,7 +1,7 @@
 """viscose: scientific plots that are pieces of art. Palettes bring their own special effects."""
 from . import marks, text
-from .figure import (Figure, Medium, clustermap, compose, facet, jointplot, linkage, media, network, register_medium,
-                     show_png, subplot_mosaic, subplots, upset)
+from .figure import (Figure, Medium, clustermap, compose, facet, jointplot, linkage, media, network, picture,
+                     register_medium, show_png, subplot_mosaic, subplots, upset)
 # vc.open, which stays out of __all__, so that `from viscose import *` never hides Python's own open
 from .figure import open
 # pandas' plotting backend, which pandas finds here by the entry point pandas_plotting_backends, out of __all__ too
@@ -14,7 +14,7 @@ from .text import register_glyphs
 
 def __getattr__(name):
     # Loaded when first asked for: importlib.metadata, and drawingml and motion with the xml and urllib modules they
-    # pull in, cost more than half of importing viscose
+    # pull in, cost more than half of importing viscose, and revision is for figures that are finished
     if name == '__version__':
         from importlib.metadata import version, PackageNotFoundError
         try:
@@ -26,8 +26,16 @@ def __getattr__(name):
         from .motion import animate
         globals().update(deck = deck, animate = animate)
         return globals()[name]
+    if name == 'compare':
+        from .revision import compare
+        globals().update(compare = compare)
+        return compare
+    if name == 'Picture':
+        from .pictures import Picture
+        globals().update(Picture = Picture)
+        return Picture
     # Qt loads only once vc.qt is asked for, and only where it is installed
-    if name in ('drawingml', 'motion', 'qt'):
+    if name in ('drawingml', 'motion', 'qt', 'revision'):
         from importlib import import_module
         return import_module('.' + name, __name__)
     raise AttributeError(f"module 'viscose' has no attribute {name!r}")
@@ -37,7 +45,7 @@ def __dir__():
     return sorted({*globals(), *__all__})
 
 
-__all__ = ['Axes', 'Figure', 'Medium', 'Palette', 'Press', 'animate', 'clustermap', 'compose', 'dark_mode', 'deck',
-           'default_palette', 'facet', 'get_palette', 'jointplot', 'linkage', 'media', 'network', 'palette', 'palettes',
-           'register_glyphs', 'register_medium', 'register_palette', 'set_palette', 'show_png', 'stars',
-           'subplot_mosaic', 'subplots', 'upset']
+__all__ = ['Axes', 'Figure', 'Medium', 'Palette', 'Picture', 'Press', 'animate', 'clustermap', 'compare', 'compose',
+           'dark_mode', 'deck', 'default_palette', 'facet', 'get_palette', 'jointplot', 'linkage', 'media', 'network',
+           'palette', 'palettes', 'picture', 'register_glyphs', 'register_medium', 'register_palette', 'set_palette',
+           'show_png', 'stars', 'subplot_mosaic', 'subplots', 'upset']

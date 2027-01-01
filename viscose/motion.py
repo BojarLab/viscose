@@ -14,7 +14,7 @@ import numpy as np
 from glycorender import raster
 from . import marks
 from .drawingml import name_ops
-from .figure import SHADOW_DPI, THEME_PREFIX, _css, _shadow_layer
+from .figure import SHADOW_DPI, SVG_PIXELATED, THEME_PREFIX, _css, _shadow_layer, _smoothed
 
 # What a transition's time does on its way, as SMIL's spline and as the same curve for frames drawn here
 EASE = '0.42 0 0.58 1'
@@ -208,7 +208,7 @@ class _Film:
                                for k in range(4)]).astype(np.float32)
             planes[:3] *= planes[3]
             under = (0, 0, planes)
-        return raster.render(ops, self.width, self.height, sc, sc, paper, under = under)
+        return raster.render(_smoothed(ops, dpi), self.width, self.height, sc, sc, paper, under = under)
 
     def frames(self, hold, transition, fps, dpi, loop):
         """Every frame and its time on screen: each figure held, then the transition to the next, a frame per 1 / fps
@@ -441,15 +441,17 @@ def _gradient(gid, ops, animate):
 
 
 def _image(op, moving):
-    """An image op as glycorender's SVG writer places it, pixelated, with its opacity's animation."""
+    """An image op as glycorender's SVG writer places it, pixelated unless it is a picture, with its opacity's
+    animation."""
     import base64
     px = np.frombuffer(op['rgb'], np.uint8).reshape(op['h'], op['w'], 3)
     if op.get('alpha') is not None:
         px = np.dstack([px, np.frombuffer(op['alpha'], np.uint8).reshape(op['h'], op['w'], 1)])
     data = base64.b64encode(raster.encode_png(px)).decode()
     return ('<image width="1" height="1" preserveAspectRatio="none" opacity="%s" transform="matrix(%s) '
-            'matrix(1 0 0 -1 0 1)" style="image-rendering:pixelated" href="data:image/png;base64,%s">%s</image>'
-            % (_num(op.get('fill_alpha', 1.0)), ' '.join('%.6g' % v for v in op['ctm']), data, moving))
+            'matrix(1 0 0 -1 0 1)"%s href="data:image/png;base64,%s">%s</image>'
+            % (_num(op.get('fill_alpha', 1.0)), ' '.join('%.6g' % v for v in op['ctm']),
+               '' if op.get('picture') else SVG_PIXELATED, data, moving))
 
 
 def _mp4(frames, path, fps):

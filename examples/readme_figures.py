@@ -414,6 +414,64 @@ def track(palette = 'couture', figsize = (12, 5.6)):
     return fig
 
 
+def blot(rows, height, rng):
+    """A simulated blot of six lanes, each row of `rows` a band's height and its strength per lane."""
+    y, x = np.mgrid[:height, :600].astype(float)
+    dark = 9.0 + 5.0 * np.sin(x / 170.0 + 1.0) + rng.normal(0.0, 1.6, x.shape)
+    for at, strengths in rows:
+        for lane, strength in enumerate(strengths):
+            across = np.abs(x - 50.0 - 100.0 * lane) / 40.0
+            # A band sags at its middle and smears a little upward
+            down = y - at - 5.0 * across ** 2
+            dark += 215.0 * strength * np.exp(-across ** 6) * np.exp(-(down / np.where(down < 0, 9.0, 6.0)) ** 2)
+    return (255.0 - dark).clip(0, 255).astype(np.uint8)
+
+
+def cells(pal, rng, n = 46):
+    """A simulated micrograph of cells, their nuclei in the palette's second hue and a lectin's stain in its first."""
+    y, x = np.mgrid[:480, :720].astype(float)
+    nuclei, stain, spots = np.zeros(x.shape), np.zeros(x.shape), []
+    while len(spots) < n:
+        cx, cy = rng.uniform(0, 720), rng.uniform(0, 480)
+        if all(np.hypot(cx - a, cy - b) > 66 for a, b in spots):
+            spots.append((cx, cy))
+            turn, wide, long = rng.uniform(0, np.pi), rng.uniform(16, 20), rng.uniform(20, 27)
+            u, v = (x - cx) * np.cos(turn) + (y - cy) * np.sin(turn), (y - cy) * np.cos(turn) - (x - cx) * np.sin(turn)
+            far = np.hypot(u / long, v / wide)
+            # Chromatin, coarse and uneven
+            grain = sum(np.sin(x * np.cos(t) / w + y * np.sin(t) / w + f) for t, w, f in zip(
+                rng.uniform(0, np.pi, 6), rng.uniform(2.0, 5.0, 6), rng.uniform(0, 6.3, 6))) / 6
+            nuclei += rng.uniform(0.55, 1.0) * np.exp(-far ** 8) * (0.82 + 0.4 * grain)
+            angle = np.arctan2(v, u)
+            stain += rng.uniform(0.25, 1.0) * np.exp(-((far - 1.62 - 0.09 * np.sin(5 * angle + cx)) / 0.16) ** 2)
+        n -= len(spots) < n and rng.random() < 0.004
+    shown = sum(np.clip(v, 0, 1)[:, :, None] * np.array(pal.color(hue)) for v, hue in ((nuclei, 'b2'), (stain, 'a2')))
+    return ((shown + rng.normal(0.02, 0.012, shown.shape)).clip(0, 1) * 255).astype(np.uint8)
+
+
+def photographs(palette = 'aura'):
+    """A simulated blot and its loading control, a simulated micrograph with a part of it enlarged, and a plot."""
+    rng = np.random.default_rng(4)
+    gel, (top, control) = vc.subplots(2, 1, figsize = (5, 4.4), palette = palette, height_ratios = [4.2, 1])
+    gel.suptitle('N-glycans hold the protein back')
+    top.picture(blot([(92, (1, 0, 0.9, 0, 0, 0)), (186, (0.05, 1, 0.05, 0.95, 0, 0))], 300, rng))
+    top.lanes({'PNGase F': '-+-+-+', 'Cells': ['WT', 'WT', 'Rescue', 'Rescue', 'KO', 'KO']})
+    top.ladder({100: 45, 75: 108, 50: 196, 37: 262}).bands({'Glycosylated': 96, 'Free': 190})
+    control.picture(blot([(34, (0.9, 0.95, 0.9, 1, 0.95, 0.9))], 70, rng)).bands({'GAPDH': 38})
+    photo, ax = vc.picture(cells(vc.get_palette(palette), rng), width = 5, pixel_size = 0.25, palette = palette,
+                           title = 'A lectin finds it on the membrane')
+    ax.scale_bar(20, loc = 'lower left')
+    part = ax.inset((300, 420), (300, 220), (0.60, 0.53, 0.38, 0.44))
+    part.scale_bar(5)
+    plot, bars = vc.subplots(figsize = (4, 4), palette = palette)
+    plot.suptitle('And counts it')
+    data = {'cells': np.repeat(['WT', 'Rescue', 'KO'], 8), 'signal': np.concatenate([
+        rng.normal(m, 0.1, 8) for m in (1.0, 0.92, 0.12)]).clip(0.02)}
+    bars.barplot(data, x = 'cells', y = 'signal', hue = 'cells').set_ylabel('Lectin signal per cell')
+    bars.bracket('WT', 'KO', '***')
+    return vc.compose([[gel, photo, plot]], width_ratios = [1.25, 1.35, 0.8])
+
+
 def talk():
     """Real data as slides: human milk oligosaccharides on days 1, 4, and 14 of lactation, then the most abundant
     colorectal N-glycans as a heatmap in sample order and clustered."""
@@ -1067,6 +1125,7 @@ if __name__ == '__main__':
     arrange([[fit(Image.open(BytesIO(overlaps().to_png(200))).convert('RGB'), 2200, 760)]], 'overlaps.png')
     arrange([[fit(Image.open(BytesIO(pathway().to_png(200))).convert('RGB'), 1400, 1210)]], 'pathway.png')
     arrange([[fit(Image.open(BytesIO(track().to_png(200))).convert('RGB'), 2000, 940)]], 'track.png')
+    arrange([[fit(Image.open(BytesIO(photographs().to_png(200))).convert('RGB'), 2400, 720)]], 'photographs.png')
     arrange([[fit(Image.open(BytesIO(labels('lumen').to_png(200))).convert('RGB'), 2400, 740)]], 'labels.png')
     # One file that follows the reader's light or dark mode, as GitHub and PyPI show it
     labels('poster').save(OUT / 'themes.svg', themes = True)

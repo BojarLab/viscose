@@ -14,11 +14,11 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 import viscose as vc
-from viscose import marks
+from viscose import marks, pictures
 from viscose.axes import TICK_MIN, fmt, nice_ticks, tick_labels
 from viscose.figure import SHADOW_DPI
 from viscose.palettes import _oklch, get_palette, ramp
-from viscose.text import CAP_HEIGHT, runs, width
+from viscose.text import CAP_HEIGHT, fonts, runs, width
 from glycorender import pdfwrite, raster
 from glycorender.pdfwrite import pdfmetrics
 
@@ -394,8 +394,9 @@ def test_importing_viscose_does_not_load_qt():
             "assert 'viscose.qt' not in sys.modules")
     subprocess.run([sys.executable, '-c', code], check = True)
     # decks and animations, with the xml and urllib modules behind them, load when first asked for
-    code = ("import sys, viscose; assert not {'viscose.drawingml', 'viscose.motion', 'xml.sax'} & set(sys.modules); "
-            "assert {'deck', 'animate'} <= set(dir(viscose)); "
+    code = ("import sys, viscose; assert not {'viscose.drawingml', 'viscose.motion', 'viscose.revision', "
+            "'viscose.pictures', 'xml.sax'} & set(sys.modules); "
+            "assert {'deck', 'animate', 'compare', 'Picture'} <= set(dir(viscose)); "
             "assert callable(viscose.deck) and callable(viscose.animate) and 'viscose.motion' in sys.modules; "
             "assert isinstance(viscose.__version__, str)")
     subprocess.run([sys.executable, '-c', code], check = True)
@@ -9277,3 +9278,673 @@ def test_loops_of_one_node_list_their_labels():
     assert len({round(x) for _, x, _, _ in notes}) == 1
     heights = sorted(y for _, _, y, _ in notes)
     assert min(np.diff(heights)) > CAP_HEIGHT * notes[0][3]
+
+
+def _cohort(seed = 0, groups = ('WT', 'KO', 'Rescue'), n = 12, shift = 0.0):
+    """A table of `n` samples in each of some groups, as one version of an experiment's data, with its random state."""
+    import pandas as pd
+    rng = np.random.default_rng(seed)
+    group = np.repeat(groups, n)
+    x, y = rng.normal(size = (2, len(group)))
+    return pd.DataFrame({'group': group, 'sex': np.tile(['m', 'f'], len(group) // 2), 'x': x,
+                         'y': y + 3 + shift * (group == 'KO'),
+                         'gene': [f'GENE{i}' for i in range(len(group))]})
+
+
+def _quiet(call):
+    """What a call gives, and what it warned of."""
+    with warnings.catch_warnings(record = True) as said:
+        warnings.simplefilter('always')
+        out = call()
+    return out, '\n'.join(str(w.message) for w in said)
+
+
+@pytest.mark.parametrize('name', NAMES)
+def test_a_figure_drawn_again_from_the_same_data_is_the_same(name, tmp_path):
+    data = _cohort()
+    wide = data.pivot_table(index = 'group', columns = 'sex', values = 'y')
+    sets = {k: set(v.index[v.y > 2.5] % 12) for k, v in data.groupby('group')}
+    def box(ax):
+        ax.boxplot(data, 'group', 'y', hue = 'sex')
+        ax.bracket('WT', 'KO', 0.01)
+        ax.text('KO', 6, 'a')
+    def points(ax):
+        ax.scatter(data = data, x = 'x', y = 'y', hue = 'group', names = 'gene', annotate = ['GENE3'])
+        ax.annotate('GENE5', (data.x[5], data.y[5]), offset = (8, 4))
+        ax.set_xlim(-1, 1)
+    draws = [(box, data), (points, data), (lambda ax: ax.barplot(data, 'group', 'y'), data),
+             (lambda ax: ax.heatmap(wide, yticklabels = ['A', 'B', 'C']), wide), (lambda ax: ax.venn(sets), sets)]
+    figs = []
+    for draw, table in draws:
+        fig, ax = vc.subplots(palette = name, figsize = (4, 3))
+        draw(ax)
+        figs.append((fig, table))
+    figs.append((vc.facet(data, 'boxplot', col = 'sex', x = 'group', y = 'y', palette = name)[0], data))
+    figs.append((vc.upset(sets, palette = name)[0], sets))
+    figs.append((vc.clustermap(wide, palette = name, figsize = (4, 4))[0], wide))
+    for fig, table in figs:
+        drawn = fig.to_svg()
+        fig.save(tmp_path / 'f.svg')
+        for f in (fig, vc.open(tmp_path / 'f.svg')):
+            again, said = _quiet(lambda: f.with_data(table))
+            assert again.to_svg() == drawn and not said
+        assert vc.compare(fig, tmp_path / 'f.svg') == []
+    page = vc.compose([[figs[0][0], figs[5][0]], [figs[7][0], figs[1][0]]], palette = name)
+    assert page.with_data(data, data, wide).to_svg() == page.to_svg() == page.with_data(a = data, c = wide).to_svg()
+
+
+def test_groups_keep_their_order_and_colors_in_new_data():
+    old, new = _cohort(), _cohort(1, ('New', 'KO', 'WT'))
+    fig, axes = vc.subplots(1, 3, palette = 'lumen', figsize = (12, 4))
+    axes[0].boxplot(old, 'group', 'y')
+    axes[1].scatter(data = old, x = 'x', y = 'y', hue = 'group')
+    axes[2].boxplot(old, 'group', 'y', order = ['KO', 'WT'], colors = {'KO': 'b1', 'WT': 'a2'})
+    again = fig.with_data(new)
+    from viscose.revision import _shades
+    assert list(again.axes[0]._cats['x']) == ['WT', 'KO', 'New']
+    was, now = (_shades(f, 0) for f in (fig, again))
+    assert (now['WT'], now['KO']) == (was['WT'], was['KO']) and now['New'] not in (was['WT'], was['KO'])
+    # The same group has the same color everywhere, and an order that left a group out goes on choosing
+    assert _shades(again, 1) == now
+    assert list(again.axes[2]._cats['x']) == ['KO', 'WT']
+    assert _shades(again, 2) == _shades(fig, 2)
+    # A group that comes back has its color again
+    assert _shades(again.with_data(old), 0)['KO'] == was['KO']
+
+
+def test_labels_follow_their_points_and_texts_stay_above_their_groups():
+    old, new = _cohort(), _cohort(1, ('KO', 'WT'), shift = 3).iloc[::-1].reset_index(drop = True)
+    fig, (a, b) = vc.subplots(1, 2, palette = 'poster', figsize = (8, 4))
+    a.scatter(data = old, x = 'x', y = 'y', names = 'gene')
+    for i, said in ((5, 'GENE5'), (7, 'the seventh'), (30, 'GENE30')):
+        a.annotate(said, (old.x[i], old.y[i]))
+    b.boxplot(old, 'group', 'y')
+    for i, k in enumerate(('WT', 'KO', 'Rescue')):
+        b.text(i, old.y[old.group == k].max() + 0.2, k.lower())
+    again, said = _quiet(lambda: fig.with_data(new))
+    placed = {c[2][0]: c[2][1] for c in again._calls if c[1] == 'annotate'}
+    assert set(placed) == {'GENE5', 'the seventh'}
+    for name, gene in (('GENE5', 'GENE5'), ('the seventh', 'GENE7')):
+        row = new[new.gene == gene].iloc[0]
+        assert placed[name] == (row.x, row.y)
+    texts = {c[2][2]: c[2][:2] for c in again._calls if c[1] == 'text'}
+    for name, k in (('wt', 'WT'), ('ko', 'KO')):
+        top = new.y[new.group == k].max()
+        assert texts[name][0] == again.axes[1]._cats['x'][k] and top < texts[name][1] < top + 1
+    assert set(texts) == {'wt', 'ko'} and "'GENE30' was left out" in said and "'rescue' was left out" in said
+
+
+def test_brackets_leave_unless_the_new_data_give_theirs():
+    old, new = _cohort(), _cohort(1, shift = 2)
+    fig, ax = vc.subplots(palette = 'lumen')
+    ax.boxplot(old, 'group', 'y')
+    ax.bracket('WT', 'KO', 0.01)
+    ax.bracket(1, 2, '**')
+    def brackets(f):
+        return [a['s'] for ax in f.axes for a in ax.artists if a['kind'] == 'bracket']
+    again, said = _quiet(lambda: fig.with_data(new))
+    assert brackets(again) == [] and "brackets = {('WT', 'KO'): ...}" in said and "{('KO', 'Rescue'): ...}" in said
+    again, said = _quiet(lambda: fig.with_data(new, brackets = {('KO', 'WT'): 'ns', ('KO', 'Rescue'): 0.5}))
+    assert brackets(again) == ['ns', 'p = 0.5'] and not said
+    with pytest.raises(ValueError, match = 'No bracket joins'):
+        fig.with_data(new, brackets = {('WT', 'Other'): 1})
+    with pytest.raises(ValueError, match = 'brackets goes by'):
+        fig.with_data(new, brackets = {'WT': 1})
+    page = vc.compose([[fig, fig.in_palette('lumen')]])
+    again, said = _quiet(lambda: page.with_data(new, brackets = {('b', 'WT', 'KO'): 'ns'}))
+    assert brackets(again) == ['ns'] and "brackets = {('a', 'WT', 'KO'): ...}" in said
+    with pytest.raises(ValueError, match = 'Several panels'):
+        page.with_data(new, brackets = {('WT', 'KO'): 'ns'})
+    # A panel whose data stay keeps its brackets
+    assert len(brackets(_quiet(lambda: page.with_data(b = new))[0])) == 2
+
+
+def test_edits_by_hand_come_along_to_the_figure_drawn_again(tmp_path):
+    def draw(seed, n):
+        rng = np.random.default_rng(seed)
+        fig, ax = vc.subplots(palette = 'aura', figsize = (5, 4))
+        x, y = rng.normal(size = (2, n))
+        names = np.array([f'G{i}' for i in range(n)])
+        ax.scatter(x[y < 1], y[y < 1], color = 'a3', names = names[y < 1], label = 'rest')
+        ax.scatter(x[y >= 1], y[y >= 1], color = 'a1', names = names[y >= 1], label = f'up ({(y >= 1).sum()})')
+        ax.annotate('G1', (x[1], y[1]))
+        ax.annotate('G2', (x[2], y[2]))
+        ax.set(title = f'{n} points', xlabel = 'x')
+        ax.legend()
+        return fig
+    def part(fig, kind, name = ''):
+        return next(e for e in fig.elements() if e.kind == kind and name in e.name)
+    fig = draw(0, 60)
+    fig = fig.edit(part(fig, 'title'), text = 'Secret, then public')
+    fig = fig.edit(part(fig, 'marks', 'up'), color = 'b1').edit(part(fig, 'axes'), ylim = (-4, 9))
+    fig = fig.edit(palette = 'ember')
+    series = next(e for e in fig.elements() if e.kind in ('label', 'legend') and 'up' in e.name)
+    fig = fig.edit(series, text = 'Secret series')
+    fig = fig.edit(part(fig, 'title'), text = 'My title').edit(part(fig, 'xname'), text = 'Secret axis')
+    fig = fig.edit(next(e for e in fig.elements() if e.key == 'Secret series'), text = 'q < 0.01')
+    fig = fig.edit(part(fig, 'xname'), text = 'x')
+    fig = fig.drag(part(fig, 'note', 'G1'), 30, 20).edit(part(fig, 'note', 'G2'), shown = False)
+    fig = fig.edit(size = (4, 3))
+    fig.save(tmp_path / 'old.pdf')
+    draw(1, 80).save(tmp_path / 'new.pdf')
+    again, said = _quiet(lambda: vc.open(tmp_path / 'old.pdf').with_data(tmp_path / 'new.pdf'))
+    assert again.pal.name == 'ember' and again._base == (288.0, 216.0)
+    assert again.axes[0]._title_raw == 'My title' and again.axes[0]._ylim == (-4, 9)
+    calls = {c[1]: c for c in again._calls}
+    assert [c[3]['color'] for c in again._calls if c[1] == 'scatter'] == ['a3', 'b1']
+    assert sum(c[1] == 'annotate' for c in again._calls) == 1 and calls['annotate'][3]['pin']
+    assert calls['annotate'][3]['offset'] == next(c for c in fig._calls if c[1] == 'annotate')[3]['offset']
+    assert "'q < 0.01' was written by hand" in said and 'My title' not in said
+    assert sum(len(a['x']) for a in again.axes[0].artists if a['kind'] == 'points') == 80
+    # Edits are noted by marks of what they changed, so that no replaced text stays in the file
+    source = repr(vc.open(tmp_path / 'old.pdf')._edits)
+    assert 'Secret' not in source and '60 points' not in source and len(fig._edits) == 8
+    assert b'Secret' not in (tmp_path / 'old.pdf').read_bytes()
+    fig.save(tmp_path / 'old.svg')
+    assert 'Secret' not in (tmp_path / 'old.svg').read_text(encoding = 'utf8')
+    # The same figure drawn again takes every edit as it was
+    drawn, said = _quiet(lambda: fig.with_data(draw(0, 60)))
+    assert drawn.to_svg() == fig.to_svg() and not said
+    with pytest.raises(ValueError, match = 'drawn from bare values'):
+        fig.with_data(_cohort())
+
+
+def test_an_edit_gives_way_to_the_next_and_leaves_no_text_behind():
+    fig, ax = vc.subplots(palette = 'relief', figsize = (5, 4))
+    ax.scatter([1, 2, 3], [1, 2, 3], names = ['A', 'B', 'C'], label = 's')
+    ax.annotate('A', (1, 1))
+    ax.annotate('B', (2, 2))
+    ax.set(title = 'Before', xlabel = 'x', ylabel = 'y')
+    ax.legend()
+    fig.text(10, 10, 'foot')
+    def part(f, kind, name = ''):
+        return next(e for e in f.elements() if e.kind == kind and (name in e.name or name in str(e.key)))
+    series = {e.kind for e in fig.elements() if e.key == 's'}.pop()
+    for kind, hides in (('note', True), ('xtick', True), ('text', True), (series, False), ('title', False)):
+        # Its text, then something else, then the thing again by its new text, and then another text or none
+        f = fig.edit(part(fig, kind, 'A' if kind == 'note' else ''), text = 'Secret')
+        f = f.edit(part(f, 'yname'), text = 'q').edit(part(f, 'note', 'B'), shown = False)
+        named = part(f, kind, 'Secret' if kind != 'title' else '')
+        f = (f.drag(named, 9, 9) if kind in ('note', 'text') else f.edit(named, color = 'b1') if kind == 'xtick' else
+             f.edit(named, highlit = True) if kind == series else f)
+        named = part(f, kind, 'Secret' if kind != 'title' else '')
+        for last in [dict(text = 'Public')] + [dict(shown = False)] * hides:
+            done = f.edit(named, **last)
+            assert 'Secret' not in repr(done._edits) + repr(done._source()), (kind, last)
+            again, said = _quiet(lambda: done.with_data(fig))
+            assert again.to_svg() == done.to_svg() and not said, (kind, last)
+    # The name of a series is one thing, by its marks and by its label, and so is the page's title
+    f = fig.edit(part(fig, 'marks'), label = 'Secret', color = 'b1')
+    f = f.edit(part(f, 'yname'), text = 'q')
+    f = f.edit(part(f, series, 'Secret'), text = 'Public')
+    assert 'Secret' not in repr(f._edits) and f.with_data(fig).to_svg() == f.to_svg()
+    # The new name of a series is for that one alone
+    other, bx = vc.subplots(palette = 'relief', figsize = (5, 4))
+    bx.scatter([1, 2, 3], [1, 2, 3], label = 'another')
+    again, said = _quiet(lambda: f.with_data(other))
+    assert again._calls[0][3]['label'] == 'another' and "('Public') was left out" in said
+    f = fig.edit(title = 'Secret')
+    f = f.edit(part(f, 'yname'), text = 'q')
+    assert 'Secret' not in repr(f.edit(part(f, 'suptitle'), text = 'Public')._edits)
+    # A title by hand may be about the old data, which only other data make untrue
+    f = fig.edit(part(fig, 'title'), text = 'Trial, 7 patients')
+    other, bx = vc.subplots(palette = 'relief', figsize = (5, 4))
+    bx.scatter([1, 2, 4], [1, 2, 3], label = 's')
+    bx.set_title('Before')
+    assert not _quiet(lambda: f.with_data(fig))[1]
+    assert "'Trial, 7 patients' was written by hand" in _quiet(lambda: f.with_data(other))[1]
+
+
+def test_figures_made_in_one_call_are_made_again_with_what_came_after():
+    old, new = _cohort(), _cohort(1, ('WT', 'KO', 'New'))
+    fig, _ = vc.facet(old, 'scatter', col = 'group', x = 'x', y = 'y', hue = 'sex', palette = 'lumen')
+    fig.axes[1].axhline(3)
+    fig.axes[2].axhline(4)
+    again, said = _quiet(lambda: fig.with_data(new))
+    assert [ax._title_raw for ax in again.axes] == ['WT', 'KO', 'New'] and "no 'Rescue'" in said
+    assert [[a['v'] for a in ax.artists if a['kind'] == 'hline'] for ax in again.axes] == [[], [3], []]
+    # A panel is known by the title that the data gave it, whatever was written over that by hand or by a call
+    titles = [e for e in fig.elements() if e.kind == 'title']
+    renamed = fig.edit(titles[1], text = 'Knockout')
+    renamed.axes[0].set_title('Wild type')
+    renamed = renamed.edit(next(e for e in renamed.elements() if e.kind == 'title' and e.axes == 0), text = 'Wild')
+    again, said = _quiet(lambda: renamed.with_data(old))
+    assert again.to_svg() == renamed.to_svg() and not said
+    assert [ax._title_raw for ax in _quiet(lambda: renamed.with_data(new))[0].axes] == ['Wild', 'Knockout', 'New']
+    told = ["Panel 'Wild': title: 'Wild', was 'WT'",
+            "Panel 'Knockout': title: 'Knockout', was 'KO'"]
+    assert vc.compare(fig, renamed) == told
+    wide = old.pivot_table(index = 'group', columns = 'sex', values = 'y')
+    fig, axes = vc.clustermap(wide, palette = 'lumen', yticklabels = ['Knockout', 'Rescued', 'Wild type'])
+    again = fig.with_data(wide.iloc[[2, 0]] * 2)
+    heat = next(a for ax in again.axes for a in ax.artists if a['kind'] == 'heat')
+    assert sorted(heat['rows']) == ['Knockout', 'Wild type']
+    assert np.nanmax(heat['m']) == wide.iloc[[0, 2]].max().max() * 2
+    with pytest.raises(ValueError, match = 'row_linkage'):
+        linked = vc.linkage(wide.to_numpy())
+        vc.clustermap(wide, row_linkage = linked, palette = 'lumen')[0].with_data(wide)
+    sets = {'A': {1, 2, 3}, 'B': {2, 3, 4}}
+    again = vc.upset(sets, palette = 'lumen')[0].with_data({**sets, 'C': {3, 9}})
+    assert any('C' in ax._cats['y'] for ax in again.axes)
+
+
+def test_panels_of_a_page_take_new_data_by_their_letters(tmp_path):
+    old, new = _cohort(), _cohort(1, shift = 2)
+    def box(data):
+        fig, ax = vc.subplots(palette = 'poster', figsize = (4, 3))
+        ax.boxplot(data, 'group', 'y')
+        return fig
+    def bare(k):
+        fig, ax = vc.subplots(palette = 'poster', figsize = (4, 3))
+        ax.plot([1, 2, 3], [k, 2, 3])
+        ax.set_title('Line')
+        return fig
+    page = vc.compose([[box(old), bare(1)], [vc.facet(old, 'barplot', col = 'sex', x = 'group', y = 'y')[0], box(old)]],
+                      palette = 'couture', title = 'n = 36')
+    page = page.edit(next(e for e in page.elements() if e.kind == 'title' and e.axes == 1), text = 'My line')
+    page.save(tmp_path / 'page.svg')
+    def tops(f, kind = 'box'):
+        return [max(float(np.max(v)) for v in a['values']) for ax in f.axes for a in ax.artists if a['kind'] == kind]
+    for f in (page, vc.open(tmp_path / 'page.svg')):
+        again, said = _quiet(lambda: f.with_data(a = new, b = bare(9)))
+        assert again.pal.name == 'couture' and again._base == page._base and "'n = 36'" in said
+        assert tops(again)[0] == new.y.max() and tops(again)[-1] == old.y.max()
+        line = next(a for a in again.axes[1].artists if a['kind'] == 'line')
+        assert line['y'][0] == 9 and again.axes[1]._title_raw == 'My line'
+        # One table for the two plots that share one, and the facet's own
+        assert tops(_quiet(lambda: f.with_data(new, old))[0])[0::len(tops(page)) - 1] == [new.y.max()] * 2
+    with pytest.raises(ValueError, match = 'draws from 2 tables'):
+        page.with_data(new)
+    with pytest.raises(ValueError, match = "no panel 'z'"):
+        page.with_data(z = new)
+    with pytest.raises(ValueError, match = 'not both'):
+        page.with_data(new, a = new)
+
+
+def test_edits_stay_with_their_panels_however_often_the_data_change():
+    old, new = _cohort(), _cohort(1, ('KO', 'New'))
+    def part(f, kind, axes = None, said = ''):
+        return next(e for e in f.elements() if e.kind == kind and e.axes == axes and (
+            kind != 'text' or said == f._texts[e.key]['s']))
+    facets = vc.facet(old, 'scatter', col = 'group', x = 'x', y = 'y', palette = 'lumen')[0]
+    box, ax = vc.subplots(palette = 'lumen')
+    ax.boxplot(old, 'sex', 'y')
+    ax.set_title('Box')
+    box.text(8, 8, 'Secret note')
+    box = box.edit(part(box, 'title', 0), text = 'Secret title')
+    page = vc.compose([[facets], [box]], palette = 'aura')
+    page = page.edit(part(page, 'title', 1), text = 'Knockout').edit(part(page, 'yname', 0), text = 'Value')
+    page = page.edit(part(page, 'title', 3), text = 'Box').edit(part(page, 'text', said = 'Secret note'), text = 'Note')
+    # A text changed on the page was to go from its panel's own edits too
+    assert 'Secret' not in repr(page._edits) + repr(page._made) + repr(page._source())
+    again, said = _quiet(lambda: page.with_data(old, old))
+    assert again.to_svg() == page.to_svg() and not said
+    # The panel renamed is the first one now, and the axis name at the edge stays there
+    for data, titles in ((new, ['Knockout', 'New', 'Box']), (old, ['Knockout', 'WT', 'Rescue', 'Box'])):
+        again = _quiet(lambda: again.with_data(data, None))[0]
+        assert [ax._title_raw for ax in again.axes] == titles and again.axes[0].ylabel == 'Value'
+        assert [t['s'] for t in again._texts if not t.get('lead')] == ['Note']
+    # On a page within a page, a text changes at every level, also in its code
+    outer = vc.compose([[page], [vc.subplots(palette = 'lumen')[0]]], palette = 'ember')
+    edited = outer.edit(part(outer, 'text', said = 'Note'), text = 'Outer note')
+    edited = edited.drag(part(edited, 'text', said = 'Outer note'), 5, 5)
+    script = {}
+    exec(edited.to_code(), script)
+    assert script['fig'].to_svg() == edited.to_svg() == _quiet(lambda: edited.with_data(old, old))[0].to_svg()
+
+
+def test_new_data_warn_of_what_was_about_the_old_and_wrong_data_raise():
+    old, new = _cohort(), _cohort(1, shift = 4)
+    fig, ax = vc.subplots(palette = 'lumen')
+    ax.boxplot(old, 'group', 'y', highlight = ['Rescue'])
+    ax.axhline(float(old.y.mean()))
+    ax.text(0.1, 0.9, 'r = 0.3', axes_fraction = True)
+    ax.text(0, old.y.max() + 1, 'ab')
+    ax.set_ylim(0, 6)
+    ax.set_title('IL6 in 2 cohorts')
+    ax.plot([0, 1], [1, 1], label = 'limit')
+    fig.set_alt('Three groups') if hasattr(fig, 'set_alt') else None
+    _, said = _quiet(lambda: fig.with_data(new[new.group != 'Rescue']))
+    for part in ("'r = 0.3' was written", "'ab' was written", "'IL6 in 2 cohorts' was written", 'the mean of the old',
+                 'The y limits 0 to 6 cut off', "no longer names 'Rescue'", "plot 'limit' drew values of its own"):
+        assert part in said, part
+    with pytest.raises(ValueError, match = "column 'y'"):
+        fig.with_data(old.rename(columns = {'y': 'z'}))
+    with pytest.raises(ValueError, match = 'takes the new data'):
+        fig.with_data()
+    fig, ax = vc.subplots()
+    ax.scatter(data = old, x = 'x', y = 'y', c = np.arange(36.0))
+    with pytest.raises(ValueError, match = 'took c as values'):
+        fig.with_data(new)
+
+
+def test_compare_tells_what_changed():
+    old, new = _cohort(), _cohort(1, ('WT', 'KO', 'New'), shift = 2)
+    fig, (a, b) = vc.subplots(1, 2, palette = 'lumen', figsize = (8, 4))
+    a.boxplot(old, 'group', 'y')
+    a.bracket('WT', 'KO', '*')
+    b.scatter(data = old, x = 'x', y = 'y', hue = 'group', names = 'gene')
+    b.annotate('GENE1', (old.x[1], old.y[1]))
+    a.set_ylabel('y')
+    assert vc.compare(fig, fig.in_palette('lumen')) == []
+    again = fig.with_data(new, brackets = {('WT', 'KO'): 'ns'})
+    told = vc.compare(fig, again)
+    assert "Panel a: the bracket over 'WT' and 'KO': 'ns', was '*'" in told
+    assert "Panel a: boxplot, 'Rescue' is gone" in told
+    ko = [f'{np.median(t.y[t.group == "KO"]):.4g} (n = 12)' for t in (new, old)]
+    assert f"Panel a: boxplot, 'KO': median {ko[0]}, was {ko[1]}" in told
+    assert any(v.startswith("Panel b: 12 points went from 'Rescue' to 'New'") for v in told)
+    assert any(v.startswith('Panel b: 36 of 36 points moved') for v in told)
+    look = fig.edit(palette = 'poster', size = (6, 3)).edit(next(e for e in fig.elements() if e.kind == 'yname'),
+                                                             text = 'Signal')
+    assert vc.compare(fig, look) == ["Palette: 'poster', was 'lumen'", 'Page: 6 × 3 in, was 8 × 4 in',
+                                     "Panel a: the y axis's name: 'Signal', was 'y'"]
+    m = np.arange(12.0).reshape(3, 4)
+    (f, x), (g, y) = vc.subplots(), vc.subplots()
+    x.heatmap(m)
+    y.heatmap(m + (m == 6) * 5)
+    assert vc.compare(f, g)[0].startswith('Heatmap, 1 of 12 cells changed')
+    y.set_title('Before')
+    one, two = vc.compose([[f]]), vc.compose([[g, f]])
+    assert 'Panel a is new' in vc.compare(one, two)
+
+
+def _cells(deep = True):
+    """A micrograph of bright cells on a dark field, in 16 bits or in 8."""
+    yy, xx = np.mgrid[:200, :300]
+    v = sum(np.exp(-(((xx - x) ** 2 + (yy - y) ** 2) / r ** 2) ** 2) for x, y, r in ((70, 60, 30), (190, 120, 40)))
+    return (v * 50000 + 800).clip(0, 65535).astype(np.uint16) if deep else (v * 200 + 20).clip(0, 255).astype(np.uint8)
+
+
+def _tiff_of(px, order = '<', big = False, strip = None, extra = ()):
+    """A TIFF of one picture or, given a list, of a stack, uncompressed, its entries written by hand."""
+    pages = px if isinstance(px, list) else [px]
+    code, size = ('Q', 8) if big else ('I', 4)
+    mark = b'II' if order == '<' else b'MM'
+    out = bytearray(mark + (struct.pack(order + 'HHHQ', 43, 8, 0, 0) if big else struct.pack(order + 'HI', 42, 0)))
+    last = len(out) - size
+    for a in pages:
+        h, w = a.shape[:2]
+        rows, data = strip or h, a.astype(a.dtype.newbyteorder(order))
+        parts = [data[y:y + rows].tobytes() for y in range(0, h, rows)]
+        starts = []
+        for part in parts:
+            starts.append(len(out))
+            out += part
+        kind = {'u': 1, 'i': 2, 'f': 3}[a.dtype.kind]
+        tags = [(256, 'I', [w]), (257, 'I', [h]), (258, 'H', [8 * a.itemsize] * (a.size // (h * w))), (259, 'H', [1]),
+                (262, 'H', [2 if a.ndim == 3 else 1]), (273, code, starts), (277, 'H', [a.size // (h * w)]),
+                (278, 'I', [rows]), (279, code, [len(v) for v in parts]), (339, 'H', [kind] * (a.size // (h * w))),
+                *extra]
+        entries = b''
+        for tag, form, values in sorted(tags, key = lambda v: v[0]):
+            body = values if form == 's' else struct.pack(f'{order}{len(values)}{form[0]}', *values)
+            number, count = {'s': 2, 'H': 3, 'I': 4, 'II': 5, 'Q': 16}[form], len(values) // len(form)
+            if len(body) > size:
+                place, out = len(out), out + body
+                body = struct.pack(order + code, place)
+            entries += struct.pack(f'{order}HH{code}', tag, number, count) + body.ljust(size, b'\0')
+        struct.pack_into(order + code, out, last, len(out))
+        out += struct.pack(order + ('Q' if big else 'H'), len(tags)) + entries
+        last = len(out)
+        out += bytes(size)
+    return bytes(out)
+
+
+def _pictured(palette = 'lumen', **kw):
+    """A gel with all that stands beside it, and a micrograph with what lies on it."""
+    gel = 255 - _cells(False)
+    fig, (a, b) = vc.subplots(1, 2, figsize = (8, 3.4), palette = palette)
+    a.picture(gel, crop = (20, 10, 260, 180))
+    a.ladder({250: 40, 100: 90, 50: 150}).bands({'RBM12': 60, 'smear': (100, 140)})
+    a.lanes({'PNGase F': '-+-+', 'Cells': ['WT', 'WT', 'KO', 'KO']}, span = (30, 270)).set_title('Blot')
+    b.picture(_cells(), pixel_size = 0.5, **kw).scale_bar(20).annotate('mitotic', (70, 60))
+    b.arrow(120, 20, 90, 45)
+    return fig
+
+
+def test_picture_reads_what_a_tiff_holds(tmp_path):
+    deep, shallow = _cells(), _cells(False)
+    color = np.dstack([shallow, shallow[::-1], shallow[:, ::-1]])
+    for px, kw in ((deep, {}), (deep, dict(order = '>')), (deep, dict(big = True, strip = 7)),
+                   (shallow, dict(strip = 64)), (color, {}),
+                   ((deep / 7).astype(np.float32), dict(order = '>')), (deep.astype(np.int32) - 9000, {})):
+        pic = pictures.read(_tiff_of(px, **kw))
+        shown = px if px.dtype == np.uint8 else np.round((px - float(px.min())) / (float(px.max()) - px.min()) * 255)
+        assert pic.size == (300, 200) and np.abs(pic.pixels.astype(float) - shown).max() <= 1, (px.dtype, kw)
+        assert pic.levels == (None if px.dtype == np.uint8 else (float(px.min()), float(px.max())))
+    # What a pixel measures, by ImageJ, as pixels to the unit, and by OME
+    (tmp_path / 'cells.tif').write_bytes(_tiff_of(deep, extra = [(270, 's', b'ImageJ=1.53\nunit=\\u00B5m\n\0'), (
+        282, 'II', [4, 1]), (283, 'II', [4, 1])]))
+    pic = pictures.read(tmp_path / 'cells.tif')
+    assert pic.pixel_size == (0.25, 'µm') and pic.file == 'cells.tif' and len(pic.sha256) == 64
+    ome = b'<OME><Image><Pixels PhysicalSizeX="0.1" PhysicalSizeXUnit="nm"/></Image></OME>\0'
+    assert pictures.read(_tiff_of(deep, extra = [(270, 's', ome)])).pixel_size == (0.1, 'nm')
+    stack = _tiff_of([deep, deep // 2])
+    assert pictures.read(stack, page = 1).levels[1] == deep.max() // 2
+    with pytest.raises(ValueError, match = 'stack of 2 pictures'):
+        pictures.read(stack)
+    for crop in ((250, 0, 60, 20), (-1, 0, 9, 9)):
+        with pytest.raises(ValueError, match = 'reaches past the picture'):
+            pictures.read(deep, crop = crop)
+    with pytest.raises(ValueError, match = 'export it as an SVG'):
+        pictures.read(b'%PDF-1.4 drawn by something else')
+
+
+def test_picture_reads_pngs_and_jpegs_as_pillow_does(tmp_path):
+    Image = pytest.importorskip('PIL.Image')
+    gray = _cells(False)
+    color = np.dstack([gray, gray[::-1], gray[:, ::-1]])
+    clear = np.dstack([color, np.where(gray > 99, 255, 120).astype(np.uint8)])
+    # Large enough that Pillow reads it where it is installed, and then without it
+    large = np.tile(clear, (5, 6, 1))
+    for px in (gray, color, clear, _cells(), large):
+        Image.fromarray(px).save(tmp_path / 'a.png')
+        data = (tmp_path / 'a.png').read_bytes()
+        for installed in ({}, {'PIL': None}):
+            with patch.dict(sys.modules, installed):
+                assert np.array_equal(pictures._opened(data, 'a.png', None)[0], px)
+    Image.fromarray(color).quantize(16).save(tmp_path / 'few.png')
+    assert np.array_equal(pictures.read(tmp_path / 'few.png').pixels, np.asarray(Image.open(
+        tmp_path / 'few.png').convert('RGB')))
+    # A phone writes a photo on its side and says so
+    turned = Image.Exif()
+    turned[0x0112] = 6
+    Image.fromarray(color).save(tmp_path / 'phone.jpg', exif = turned, quality = 95)
+    pic = pictures.read(tmp_path / 'phone.jpg')
+    assert pic.size == (200, 300) and np.abs(pic.pixels.astype(int) - np.rot90(color, -1)).mean() < 4
+    with patch.dict(sys.modules, {'PIL': None}), pytest.raises(ImportError, match = 'pip install pillow'):
+        pictures.read(tmp_path / 'phone.jpg')
+
+
+def test_a_pictures_pixels_are_the_originals(tmp_path):
+    import zipfile
+    gray = np.random.default_rng(1).integers(0, 256, (90, 120), dtype = np.uint8)
+    want = np.repeat(gray[10:70, 20:100, None], 3, axis = 2).tobytes()
+    for palette in ('lumen', 'poster'):
+        fig, ax = vc.picture(gray, crop = (20, 10, 80, 60), palette = palette)
+        for suffix in ('pdf', 'svg'):
+            path = fig.save(tmp_path / f'a.{suffix}')
+            assert want in [rgb for rgb, _ in pictures.held(path.read_bytes()).values()], suffix
+            assert vc.open(path).to_png(100) == fig.to_png(100)
+        with zipfile.ZipFile(fig.save(tmp_path / 'a.pptx')) as deck:
+            media = [pictures._png(deck.read(v)) for v in deck.namelist() if v.startswith('ppt/media/')]
+        assert want in [np.ascontiguousarray(px[:, :, :3]).tobytes() for px in media if px.ndim == 3]
+    # In place, and at its own size pixel for pixel
+    point = 25.4 / 72
+    fig = vc.Figure(3, 2)
+    fig.add_axes((36 * point, 36 * point, 120 * point, 90 * point), unit = 'mm').picture(gray)
+    px = pictures._png(fig.to_png(72))
+    spots = [(y, x) for y in range(px.shape[0] - 89) for x in range(px.shape[1] - 119) if np.array_equal(
+        px[y:y + 90, x:x + 120, 0], gray)]
+    assert spots == [(36, 36)]
+    # Smaller than its pixels, each pixel of the page is the mean of all that it covers, so that fine bands stay gray
+    fine = np.zeros((400, 400), np.uint8)
+    fine[::2] = 255
+    fig = vc.Figure(2, 2)
+    fig.add_axes((12.7, 12.7, 25.4, 25.4), unit = 'mm').picture(fine)
+    px = pictures._png(fig.to_png(72 * 2))[74:212, 74:212, 0].astype(float)
+    assert 90 < px.min() and px.max() < 165 and abs(px.mean() - 127.5) < 1
+
+
+def test_what_stands_beside_a_picture(tmp_path):
+    fig = _pictured()
+    a, b = fig.axes
+    fig.layout()
+    # In the picture's own proportions, with room for what stands beside it
+    assert a.rect[2] / a.rect[3] == pytest.approx(260 / 180) and b.rect[2] / b.rect[3] == pytest.approx(1.5)
+    bar = next(v for v in b.artists if v['kind'] == 'scalebar')
+    assert b._bar(bar)[1] == pytest.approx(b.rect[2] * 20 / (300 * 0.5)) and b._bar(bar)[2] == '20 µm'
+    texts = [op['text'] for op in fig._canvas().ops if op['kind'] == 'text']
+    for said in ('250', 'kDa', 'RBM12', 'smear', 'PNGase F', 'WT', 'KO', 'Blot', '20 µm', 'mitotic'):
+        assert said in texts, said
+    # Neighbors of one word share it
+    assert texts.count('WT') == 1 and texts.count('+') == 2 and 'Scale bar: 20 µm' in fig.alt_text
+    for call, said in ((lambda ax: ax.scale_bar(900), 'longer than the picture is wide'),
+                       (lambda ax: ax.scale_bar(5, loc = 'middle'), 'loc is a corner'),
+                       (lambda ax: ax.lanes({'a': '+-', 'b': '+'}), 'one entry per lane'),
+                       (lambda ax: ax.lanes('ab', at = [3]), '2 lanes need as many places'),
+                       (lambda ax: ax.bands({'X': 900}), 'outside the picture'),
+                       (lambda ax: ax.ladder({10: 5}, side = 'top'), "side is 'left' or 'right'"),
+                       (lambda ax: ax.picture(_cells()), 'show a picture already')):
+        with pytest.raises(ValueError, match = said):
+            call(vc.picture(_cells(), pixel_size = 0.5)[1])
+    with pytest.raises(ValueError, match = 'what a pixel measures'):
+        vc.picture(_cells())[1].scale_bar(5)
+    with pytest.raises(ValueError, match = 'call picture first'):
+        vc.subplots()[1].scale_bar(5)
+
+
+def test_text_on_a_picture_shows_against_it():
+    fig, ax = vc.picture(_cells(), pixel_size = 0.5)
+    ax.annotate('field', (240, 20)).annotate('cell', (180, 120)).annotate('from one to the other', (190, 120))
+    fig.layout()
+    field, cell, both = (v for v in ax.artists if v['kind'] == 'text')
+    assert min(field['rgb']) > 0.9 and max(cell['rgb']) < 0.5
+    assert field['halo'] == cell['halo'] == 0 and both['halo'] > 0
+    assert abs(sum(both['rgb']) - sum(both['halo_rgb'])) > 1.5
+    # Laid out again, it is as it was
+    assert fig.to_png(80) == fig.to_png(80)
+
+
+def test_pictures_come_back_from_files_and_code(tmp_path):
+    fig = _pictured()
+    want = fig.to_png(90)
+    for name in ('a.pdf', 'a.svg', 'a.pptx'):
+        path = fig.save(tmp_path / name)
+        again = path.read_bytes()
+        fig.save(path)
+        assert path.read_bytes() == again, name
+        if name != 'a.pptx':
+            assert vc.open(path).to_png(90) == want, name
+    for given in ({}, dict(themes = True), dict(interactive = True), dict(responsive = ['phone'])):
+        assert fig.to_svg(**given).count('<image') >= 2
+    assert fig.in_palette('poster').to_png(90) == _pictured('poster').to_png(90)
+    assert fig.in_palette('poster').in_palette('lumen').to_png(90) == want
+    fig.to_code(tmp_path / 'fig.py')
+    code = (tmp_path / 'fig.py').read_text(encoding = 'utf-8')
+    space = {'__file__': str(tmp_path / 'fig.py')}
+    exec(compile(code, 'fig.py', 'exec'), space)
+    assert 'vc.Picture(' in code and space['fig'].to_png(90) == want
+    said = fig.for_medium('nature-1').check()
+    assert any(v.startswith('Pictures under 300 dpi: 300 x 200 pixels of') and 'enough for a width of 25 mm' in v
+               for v in said)
+    assert [v.size for v in fig.pictures] == [(300, 200)] * 2 and fig.pictures[1].levels[0] == _cells().min()
+
+
+def test_compose_takes_pictures_and_drawings(tmp_path):
+    (tmp_path / 'cells.tif').write_bytes(_tiff_of(_cells()))
+    (tmp_path / 'scheme.svg').write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 60" fill="none" stroke="#123456">'
+        '<defs><style>.x{fill:white}</style>'
+        '<clipPath id="c"><rect x="60" y="10" width="40" height="40"/></clipPath></defs>'
+        '<rect class="x" width="120" height="60" stroke="none"/><path d="M10 10h30v30h-30z"/>'
+        '<g transform="translate(10 5)"><rect x="55" y="0" width="50" height="60" fill="gray" clip-path="url(#c)"/></g>'
+        '<text x="60" y="34" font-family="Arial" font-size="12" fill="black">Golgi</text></svg>', encoding = 'utf-8')
+    plot, ax = vc.subplots(figsize = (3, 3))
+    ax.bar(['a', 'b'], [1, 2])
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        fig = vc.compose([[str(tmp_path / 'cells.tif'), tmp_path / 'scheme.svg'], [plot, plot]])
+    assert [v.file for v in fig.pictures] == ['cells.tif', 'scheme.svg']
+    fig.layout()
+    (x0, y0, w, h), (x1, y1, wide, high) = (ax.rect for ax in fig.axes[:2])
+    assert w / h == pytest.approx(1.5) and wide / high == pytest.approx(2.0) and y0 + h == pytest.approx(y1 + high)
+    # The outline takes its paint from the outermost element, which has no fill
+    ops = pictures.drawing((tmp_path / 'scheme.svg').read_text(encoding = 'utf-8'), *fonts()[:2])[0]
+    assert not next(op for op in ops if op['kind'] == 'path' and op['stroke'])['fill']
+    assert [op['text'] for op in ops if op['kind'] == 'text'] == ['Golgi']
+    assert fig.in_palette('poster').pictures[1].svg == fig.pictures[1].svg
+    assert fig.in_palette(fig.pal.dark()).to_png(60) != fig.to_png(60)
+    (tmp_path / 'other.pdf').write_bytes(b'%PDF-1.4 drawn by something else')
+    with pytest.raises(ValueError, match = 'no figure source|did not draw'):
+        vc.compose([tmp_path / 'other.pdf', plot])
+
+
+def test_a_drawings_images_keep_to_their_clip():
+    import base64
+    px = np.full((40, 80, 3), 30, np.uint8)
+    data = base64.b64encode(raster.encode_png(px)).decode()
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">'
+           '<clipPath id="c"><path d="m40 20l60 0l0 40l-60 0z"/></clipPath>'
+           '<g transform="translate(20 10)"><image x="0" y="0" width="160" height="80" '
+           f'clip-path="url(#c)" href="data:image/png;base64,{data}"/></g></svg>')
+    fig = vc.Figure(3, 2)
+    point = 25.4 / 72
+    fig.add_axes((18 * point, 18 * point, 200 * point, 100 * point), unit = 'mm').picture(svg.encode())
+    dark = np.argwhere(pictures._png(fig.to_png(72))[:, :, 0] < 100) - 18
+    assert dark.min(axis = 0).tolist() == [30, 60] and (dark.max(axis = 0) + 1).tolist() == [70, 120]
+
+
+def test_a_new_picture_takes_the_place_of_the_old():
+    gel = vc.picture(255 - _cells(False), crop = (20, 10, 260, 180))[0]
+    cells, ax = vc.picture(_cells(), levels = (500, 40000), pixel_size = 0.5)
+    ax.scale_bar(20).annotate('mitotic', (70, 60)).arrow(120, 20, 90, 45)
+    whole = vc.compose([gel, cells])
+    again, said = _quiet(lambda: whole.with_data(b = (_cells()[::-1] * 0.5).astype(np.uint16)))
+    old, pic = whole.pictures[1], again.pictures[1]
+    assert (pic.crop, pic.levels, pic.pixel_size) == (old.crop, old.levels, old.pixel_size)
+    assert not np.array_equal(pic.pixels, old.pixels) and again.pictures[0].key == whole.pictures[0].key
+    assert 'Panel b: the annotation and the arrow stand where they stood' in said
+    assert vc.compare(whole, again) == ['Panel b: picture shows another picture']
+    other = vc.picture(_cells(), crop = (0, 0, 150, 100), pixel_size = 0.5)[0]
+    assert 'Picture, crop: (0, 0, 150, 100), was (0, 0, 300, 200)' in vc.compare(cells, other)
+
+
+def test_a_part_of_a_picture_enlarged_stays_on_it():
+    gel = vc.picture(255 - _cells(False), width = 5)[0]
+    cells, ax = vc.picture(_cells(), pixel_size = 0.5, width = 5)
+    part = ax.inset((40, 100), (100, 30), (0.6, 0.5, 0.38, 0.48))
+    part.scale_bar(10)
+    for ratios in ([1, 1], [1, 4]):
+        fig = vc.compose([[gel, cells]], width_ratios = ratios, figsize = (9, 3))
+        fig.to_png(50)
+        (x, y, w, h), (left, bottom, wide, high) = (v.rect for v in fig.axes[1:])
+        assert w / h == pytest.approx(1.5)
+        assert ((left - x) / w, (bottom - y) / h, wide / w, high / h) == pytest.approx((0.6, 0.5, 0.38, 0.48))
+
+
+def test_the_editor_moves_and_changes_what_lies_on_a_picture():
+    fig = _pictured()
+    found = {e.name: e for e in fig.elements()}
+    bar, want = found['scale_bar'], fig.to_png(50)
+    assert 'shown' not in fig.properties(found['picture']) and not fig.moves(found['picture'])
+    for name, change in (('scale_bar', dict(label = 'ten cells')), ('scale_bar', dict(color = 'a1')),
+                         ('scale_bar', dict(shown = False)), ('ladder', dict(color = 'b2')),
+                         ('bands', dict(color = 'b1')), ('lanes', dict(shown = False)),
+                         ('annotate mitotic', dict(text = 'dividing'))):
+        assert fig.edit(found[name], **change).to_png(50) != want, (name, change)
+    moved = fig.drag(bar, -200, 150)
+    place = lambda f: [v['loc'] for v in f.axes[1].artists if v['kind'] == 'scalebar']
+    assert place(moved) == ['upper left'] and moved.drag(bar, 200, -150).to_png(50) == want
+    # What was changed by hand stays when a new picture takes the old one's place
+    assert place(_quiet(lambda: moved.with_data(b = _cells()[::-1]))[0]) == ['upper left']
+
+
+@pytest.mark.parametrize('method', ['boxplot', 'violinplot', 'stripplot', 'barplot', 'pointplot'])
+def test_a_hue_that_is_the_category_colors_each_group_in_place(method):
+    table = {'cells': ['WT', 'KO', 'Rescue'] * 5, 'signal': np.arange(15.0) ** 1.5}
+    (fig, ax), (bare, other) = vc.subplots(), vc.subplots()
+    getattr(ax, method)(table, x = 'cells', y = 'signal', hue = 'cells')
+    getattr(other, method)(table, x = 'cells', y = 'signal')
+    assert not ax.legend_items and not ax._dodged and fig.to_png(50) == bare.to_png(50)

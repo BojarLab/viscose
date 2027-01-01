@@ -33,14 +33,22 @@ DESCRIBED = {'points': ('a scatter plot of %d point', 'a scatter plot of %d poin
              'contour': ('contour lines', 'contour lines'), 'image': ('an image', '%d images'),
              'dendro': ('a dendrogram', 'dendrograms'), 'density': ('a density curve', '%d density curves'),
              'field': ('a density map', '%d density maps'), 'venn': ('a Venn diagram', '%d Venn diagrams'),
-             'nodes': ('a network', '%d networks'), 'track': ('a protein track', '%d protein tracks')}
+             'nodes': ('a network', '%d networks'), 'track': ('a protein track', '%d protein tracks'),
+             'picture': ('a picture', '%d pictures')}
 LISTED = 6
 # Those that lie on the page without data axes
-DIAGRAMS = ('venn', 'edges', 'nodes')
+DIAGRAMS = ('venn', 'edges', 'nodes', 'picture')
 # What bends around a circle, with the methods that draw it
 POLAR = {'points': 'scatter', 'line': 'plot', 'band': 'fill_between', 'bars': 'bar', 'density': 'kdeplot',
          'stems': 'stem', 'vsegs': 'vlines', 'hsegs': 'hlines', 'errors': 'errorbar', 'vline': 'axvline',
          'hline': 'axhline', 'vspan': 'axvspan', 'hspan': 'axhspan', 'arrow': 'arrow', 'text': 'annotate'}
+# What a unit of length measures
+METERS = {'pm': 1e-12, 'Å': 1e-10, 'nm': 1e-9, 'µm': 1e-6, 'mm': 1e-3, 'cm': 1e-2, 'm': 1.0}
+# How far from a picture its bands' ticks start and end, where a tick bends to a label that moved, and where the labels
+# start, in points
+RUNG = (1.5, 6.0, 11.0, 3.0)
+# What an inset of a picture, its lanes, and its scale bar leave to the picture itself
+BESIDE_PICTURE = ('scalebar', 'lanes', 'rungs')
 # How strongly the tint of an inset's ground and of what leads to it shows
 INSET_TINT = 0.09
 # The contrast (APCA) below which an interval's part over its bar takes the color that reads there
@@ -59,7 +67,8 @@ ARGUMENTS = {'linewidth': 'lw', 'linestyle': 'dash', 'ls': 'dash', 'zorder': 'z'
              'palette': 'colors', 'c': 'color', 'fmt': 'dash and marker', 'cbar': 'colorbar', 'ncol': 'loc',
              'order': 'degree', 'ci': 'errorbar', 'err_style': 'band', 'units': 'names and paired'}
 METHODS = {'Axes': {'set_xticklabels': 'set_xticks(ticks, labels)', 'set_yticklabels': 'set_yticks(ticks, labels)',
-                    'imshow': 'heatmap(data)', 'pcolormesh': 'heatmap(data)', 'contourf': 'contour or heatmap',
+                    'imshow': 'heatmap(data) or picture(image)',
+                    'pcolormesh': 'heatmap(data)', 'contourf': 'contour or heatmap',
                     'bar_label': 'barplot(number = True)', 'swarmplot': 'stripplot(swarm = True)',
                     'set_axis_off': 'off()', 'axis': 'off(), set_xlim, and set_ylim', 'add_patch': 'rectangle',
                     'semilogx': "plot and set_xscale('log')", 'semilogy': "plot and set_yscale('log')",
@@ -69,6 +78,7 @@ METHODS = {'Axes': {'set_xticklabels': 'set_xticks(ticks, labels)', 'set_ytickla
                     'inset_axes': 'inset(rect = (left, bottom, width, height))',
                     'indicate_inset_zoom': 'inset(xlim, ylim)', 'set_theta_zero_location': 'set_polar(period, top)',
                     'set_theta_offset': 'set_polar(period, top)', 'set_theta_direction': 'set_polar(clockwise = False)',
+                    'matshow': 'heatmap(data) or picture(image)',
                     'set_rmax': 'set_ylim(0, top)', 'set_rlim': 'set_ylim(0, top)',
                     'twinx': 'subplots(2, 1, sharex = True), a panel per quantity'},
            'Figure': {'savefig': 'save(path)', 'set_size_inches': 'set_size(width, height)',
@@ -76,6 +86,8 @@ METHODS = {'Axes': {'set_xticklabels': 'set_xticks(ticks, labels)', 'set_ytickla
                       'tight_layout': 'a layout that makes its own room', 'subplots_adjust':
                       'a layout that makes its own room'}}
 
+# How far the white of a drawing's sticker reaches on a dark page, in points
+PICTURE_CUT = 2.0
 # How wide, in points, an interactive SVG lets the pointer find a named arrow or stick
 GRIP = 9.0
 LEGEND_ROW = 16.0
@@ -335,11 +347,11 @@ def _plain(v):
     return ' '.join(''.join(t for t, _, _ in text.runs(str(v))).split())
 
 
-def _listed(items):
-    """Items as a sentence lists them, with the Oxford comma, up to LISTED and how many more; '' when none has text."""
+def _listed(items, most = LISTED):
+    """Items as a sentence lists them, with the Oxford comma, up to `most` and how many more; '' when none has text."""
     items = [_plain(v) for v in dict.fromkeys(items or ()) if _plain(v)]
-    more = len(items) - LISTED
-    items = items[:LISTED] + (['{:,} more'.format(more)] if more > 0 else [])
+    more = len(items) - most
+    items = items[:most] + (['{:,} more'.format(more)] if more > 0 else [])
     return ('' if not items else items[0] if len(items) == 1 else ' and '.join(items) if len(items) == 2 else
             ', '.join(items[:-1]) + ', and ' + items[-1])
 
@@ -2350,6 +2362,9 @@ class Axes:
             cat_of, cat_levels = _levels(cats, order) if cats is not None else (np.full(len(vals), '', object), [''])
             hue_of, hue_levels = (_levels(hues, hue_order) if hue is not None else
                                   (np.full(len(vals), '', object), ['']))
+            if hue is not None and hue_levels == cat_levels and np.array_equal(hue_of, cat_of):
+                # A hue that is the category itself colors each group where it stands, as the axis names them
+                hue, hue_of, hue_levels = None, np.full(len(vals), '', object), ['']
             tags = None if tags is None else np.asarray(tags, dtype = object).ravel()
             parts = [(vals[m], None if tags is None else tags[m]) for c in cat_levels for h in hue_levels
                      for m in [(cat_of == c) & (hue_of == h)]]
@@ -2864,6 +2879,122 @@ class Axes:
                   rgb = px[..., :3].tobytes(), alpha = alpha)
         return self
 
+    def picture(self, image, crop = None, levels = None, pixel_size = None, page = None, edge = None, z = 0):
+        """A picture that viscose did not draw, such as a micrograph, a blot, a gel, or a schematic: a TIFF, PNG, JPEG,
+        or SVG file, its bytes, or an array of rows and columns, gray or with RGB or RGBA channels. It fills the axes in
+        its own proportions, and its data positions are the pixels of the whole picture counted from its top left, as
+        ImageJ counts them, or an SVG's own units, so that annotate, arrow, text, rectangle, and inset(xlim, ylim),
+        which enlarges a part of it, name places on it, which stay where they are whatever the crop. `crop` shows a part
+        of it, as (x, y, width, height). Its pixels are never altered: 8-bit shades are drawn as they are, in every
+        palette, and deeper ones, as of a 16-bit camera, in an even ramp between two `levels`, the values drawn black
+        and white, by default the darkest and the brightest of the whole picture. The file the figure is saved to holds
+        the crop, the levels, and the name and checksum of the original. `pixel_size` is what a pixel measures in µm, or
+        with its unit, as (0.4, 'nm'), for scale_bar, and is read from a TIFF by ImageJ or OME. `page` chooses one
+        picture of a stack, counted from 0. `edge` is (color, width) for a thin line around it, as around a pale blot on
+        a white page. Reading a JPEG takes Pillow."""
+        from . import pictures
+        if self._polar or any(a['kind'] == 'picture' for a in self.artists):
+            raise ValueError('Polar axes take no picture' if self._polar else 'These axes show a picture already: give '
+                             'each picture axes of its own, or merge them into one')
+        pic = pictures.read(image, crop, levels, pixel_size, page)
+        # The log keeps what was read, so that the figure draws again without the file
+        given = dict(edge = edge) if edge is not None else {}
+        self.figure._noted = (pic, ), {**given, **({'z': z} if z else {})}
+        self._yinv, self.grid_on = True, False
+        self._hidden |= {'spines', 'ticks', 'grid'}
+        self._xticks, self._yticks = [], []
+        self._add('picture', z, pic = pic, edge = None if edge is None else (self.pal.color(edge[0]), edge[1]))
+        return self
+
+    def _pictured(self):
+        """The artist of the picture that the axes show, or of the one that an inset enlarges, or None."""
+        found = next((a for a in self.artists if a['kind'] == 'picture'), None)
+        return found or (self._inset[0]._pictured() if self._inset and self._inset[1] else None)
+
+    def _on_picture(self, what):
+        """The Picture of the axes, which `what` needs."""
+        if self._pictured() is None:
+            raise ValueError(f'{what} needs a picture on these axes: call picture first')
+        return self._pictured()['pic']
+
+    def scale_bar(self, length = None, label = None, loc = 'lower right', color = None, size = None, lw = None):
+        """A scale bar on a picture, as long as `length` in the unit of its pixel size, such as 20 for 20 µm, or in
+        another as (500, 'nm'), and about a fifth of the picture's width without one. It keeps that length on the sample
+        however the picture is cropped, enlarged, or printed. Its `label` reads '20 µm' unless given, and False leaves
+        it out. `loc` is a corner, and the color, without one, whichever of white and the palette's ink shows there.
+        `size` is the label's in points, and `lw` how thick the bar is. An inset that enlarges a part takes a bar of its
+        own."""
+        pic = self._on_picture('A scale bar')
+        if pic.pixel_size is None:
+            raise ValueError('A scale bar needs to know what a pixel measures: give picture its pixel_size, such as '
+                             "0.108 for µm or (0.4, 'nm')")
+        if loc not in ('lower right', 'lower left', 'upper right', 'upper left'):
+            raise ValueError(f"loc is a corner, such as 'lower right', got {loc!r}")
+        each, unit = pic.pixel_size
+        value, own = length if isinstance(length, (tuple, list)) else (length, unit)
+        own = 'µm' if own in ('um', 'μm') else own
+        if own not in METERS or value is not None and not (math.isfinite(value) and value > 0):
+            raise ValueError(f'A scale bar is as long as 20, in the unit of the pixel size, or (500, "nm"), got '
+                             f'{length!r}')
+        if value is not None and value * METERS[own] / METERS[unit] / each > pic.crop[2]:
+            raise ValueError(f'A scale bar of {value:g} {own} is longer than the picture is wide, which is '
+                             f'{pic.crop[2] * each:g} {unit}')
+        self._add('scalebar', 8, length = None if value is None else (float(value), own), label = label, loc = loc,
+                  color = None if color is None else self.pal.color(color), size = size, lw = lw)
+        return self
+
+    def lanes(self, labels, at = None, span = None, size = None):
+        """What ran in the lanes of a gel or blot, written over the picture. A list names each lane, in names that turn
+        where they would meet; a dict gives rows of conditions by name, such as {'PNGase F': '-+-+', 'Cells': ['WT',
+        'WT', 'KO', 'KO']}, with a sign, number, or word per lane, where neighbors of one word share it over a line. The
+        lanes lie evenly spaced across the picture, or within `span`, the left and right end of the lanes in the
+        picture's pixels, or with their middles at `at`. `size` is the type's in points."""
+        left, _, wide, _ = self._on_picture('Lanes').crop
+        rows = {str(k): [str(u) for u in v] for k, v in (labels if isinstance(labels, dict) else {'': labels}).items()}
+        counts = sorted({len(v) for v in rows.values()})
+        if len(counts) != 1 or not counts[0]:
+            raise ValueError(f'Every row of lanes takes one entry per lane, got rows of '
+                             f'{" and ".join(map(str, counts)) or "none"}')
+        if at is None:
+            lo, hi = (left, left + wide) if span is None else map(float, span)
+            at = lo + (np.arange(counts[0]) + 0.5) * (hi - lo) / counts[0]
+        at = [float(v) for v in at]
+        if len(at) != counts[0]:
+            raise ValueError(f'{counts[0]} lanes need as many places in `at`, got {len(at)}')
+        if isinstance(labels, dict):
+            self._add('lanes', 5, rows = list(rows.items()), x = np.array(at), size = size)
+            return self
+        self._xticks, self._xtl, self._xemph = self._marked('x', at, rows[''], None)
+        self._tick_opts['x'].update(top = True, **({} if size is None else {'labelsize': size}))
+        return self
+
+    def ladder(self, at, unit = 'kDa', side = 'left', size = None, color = None):
+        """The sizes of a marker's bands beside a gel or blot: `at` maps each to its height in the picture's pixels,
+        such as {250: 112, 150: 190, 100: 268}, with the `unit` over them. Labels that would meet move apart, each
+        joined to its band."""
+        return self._rungs(at, side, size, color or self.pal.tick_color or self.pal.muted, str(unit or ''), 'A ladder')
+
+    def bands(self, at, side = 'right', size = None, color = 'ink'):
+        """Names of bands beside a gel or blot: `at` maps each to its height in the picture's pixels, as in ladder, or
+        to both ends of a smear, such as {'RBM12': 204, 'N-glycosylated': (90, 150)}."""
+        return self._rungs(at, side, size, color, '', 'Bands')
+
+    def _rungs(self, at, side, size, color, unit, what):
+        self._on_picture(what)
+        if side not in ('left', 'right'):
+            raise ValueError(f"side is 'left' or 'right', got {side!r}")
+        found = [(self._number(k) if isinstance(k, numbers.Real) else str(k),
+                  *([float(v)] * 2 if np.ndim(v) == 0 else sorted(map(float, v)))) for k, v in at.items()]
+        if any(len(v) != 3 or not all(map(math.isfinite, v[1:])) for v in found):
+            raise ValueError('Each band lies at one height, or between two as (top, bottom), in the pixels of the '
+                             'picture')
+        _, tall = self._pictured()['pic'].size
+        if out := [v for v in found if v[1] < 0 or v[2] > tall]:
+            raise ValueError(f'The band {out[0][0]!r} lies at {out[0][1]:g}, outside the picture, whose pixels go from '
+                             f'0 at the top to {tall:g}')
+        self._add('rungs', 5, at = found, side = side, size = size, rgb = self.pal.color(color), unit = unit)
+        return self
+
     def arrow(self, x0, y0, x1, y1, color = 'muted', lw = 1.0, alpha = 1.0, gid = None, z = 2, head = None,
               shrink = (0.0, 0.0), bend = 0.0, name = None):
         """An arrow between two data points; `gid` names it in SVG output, for hover text. `head` is the head's length
@@ -2874,7 +3005,8 @@ class Axes:
         self._add('arrow', z, x0 = float(self._at(x0, 'x')), y0 = float(self._at(y0, 'y')),
                   x1 = float(self._at(x1, 'x')), y1 = float(self._at(y1, 'y')),
                   rgb = self.pal.color(color), lw = lw, alpha = alpha, gid = gid, head = head,
-                  shrink = tuple(float(v) for v in shrink), bend = float(bend), name = name)
+                  shrink = tuple(float(v) for v in shrink), bend = float(bend), name = name,
+                  plain = color in ('ink', 'muted'))
         return self
 
     def axline(self, xy, slope = None, xy2 = None, color = 'muted', lw = 0.8, dash = (1, 3), label = None, z = 1):
@@ -3066,7 +3198,7 @@ class Axes:
                   y = float(y) if axes_fraction else float(self._at(y, 'y')), s = str(s), size = size,
                   rgb = self.pal.color(color), bold = bold, ha = ha, va = va, rotation = rotation, halo = halo,
                   dx = 0.0, dy = 0.0, frac = axes_fraction, tag = False, clip = False, spread = False,
-                  linespacing = linespacing, placed = True, glyph = None)
+                  linespacing = linespacing, placed = True, glyph = None, plain = color in ('ink', 'muted'))
         return self
 
     def annotate(self, s, xy, offset = (0.0, 0.0), size = None, color = 'ink', bold = None, ha = 'left', va = 'center',
@@ -3076,21 +3208,22 @@ class Axes:
         marks. With svg_label = True, SVG output writes it the way matplotlib writes text, so that glycowork's
         annotate_figure can replace it with a glycan drawing. As in matplotlib, it shows only while its point is within
         the limits, which a zoom or limits set by hand can leave behind, and with clip = False wherever its point lies.
-        Labels with spread = True on one side of their points, such as names at the ends of lines, move apart
-        vertically as little as it takes for none to overlap, within the axes' height, each joined to its point by a
-        hairline where it had to move, while with spread = 'free' each goes to the free spot nearest its point on any
-        side of it, clear of the other labels and, as far as it can, of the marks, as drawings spread in either case do.
-        Without a size it takes 8.6 points, and its halo 2.6, both scaled by the
-        palette's spacing. `glyph` draws the label instead, such as 'glycan' for its SNFG drawing (see tick_params), its
-        root symbol level with the point, its box's edge there with va 'top' or 'bottom', over a die-cut halo of the
-        page's color, or white as a sticker on a dark page. `y_fraction` reads y as a share of the axes' height, as in
-        plot and image, which keeps a label, such as a fragment's drawing over its peak, in its band through zooming;
-        such a label takes no part in the limits and shows while its x is within them. vertical = True draws a glyph's
-        vertical drawing, a glycan's reducing end lowest, narrow where drawings stand side by side, as under bars.
-        pin = True keeps the label exactly where its offset puts it, as a figure editor leaves a label someone dragged:
-        on that side of its point whatever room there is, and joined to the point by a hairline once it stands apart.
-        A highlight or an interactive SVG links the label to the point, stick, or other mark whose name it reads as;
-        `name` gives that name, or several, where it reads otherwise, as a drawing does or a part of a label."""
+        Labels with spread = True on one side of their points, such as names at the ends of lines, move apart vertically
+        as little as it takes for none to overlap, within the axes' height, each joined to its point by a hairline where
+        it had to move, while with spread = 'free' each goes to the free spot nearest its point on any side of it, clear
+        of the other labels and, as far as it can, of the marks, as drawings spread in either case do. Without a size it
+        takes 8.6 points, and its halo 2.6, both scaled by the palette's spacing; on a picture it takes the shade of its
+        color that shows there, and a halo only where the picture is light under one part of it and dark under another.
+        `glyph` draws the label instead, such as 'glycan' for its SNFG drawing (see tick_params), its root symbol level
+        with the point, its box's edge there with va 'top' or 'bottom', over a die-cut halo of the page's color, or
+        white as a sticker on a dark page. `y_fraction` reads y as a share of the axes' height, as in plot and image,
+        which keeps a label, such as a fragment's drawing over its peak, in its band through zooming; such a label takes
+        no part in the limits and shows while its x is within them. vertical = True draws a glyph's vertical drawing, a
+        glycan's reducing end lowest, narrow where drawings stand side by side, as under bars. pin = True keeps the
+        label exactly where its offset puts it, as a figure editor leaves a label someone dragged: on that side of its
+        point whatever room there is, and joined to the point by a hairline once it stands apart. A highlight or an
+        interactive SVG links the label to the point, stick, or other mark whose name it reads as; `name` gives that
+        name, or several, where it reads otherwise, as a drawing does or a part of a label."""
         if spread not in (True, False, 'free'):
             raise ValueError(f"spread has to be True, False, or 'free', got {spread!r}")
         free = spread == 'free' and not glyph
@@ -3103,11 +3236,13 @@ class Axes:
         self._add('text', z, x = float(self._at(xy[0], 'x')), y = float(xy[1]) if y_fraction else
                   float(self._at(xy[1], 'y')), s = str(s), size = 8.6 * k if size is None else size,
                   rgb = self.pal.color(color), bold = bold, ha = ha, va = va, rotation = rotation,
-                  halo = 2.6 * k if halo is None else halo, dx = offset[0], dy = offset[1], frac = False,
+                  halo = (0.0 if self._pictured() else 2.6 * k) if halo is None else halo, dx = offset[0],
+                  dy = offset[1], frac = False,
                   tag = svg_label, clip = clip, spread = bool(spread) if glyph else spread is True,
                   free = free, linespacing = linespacing,
                   glyph = text.check_glyphs(glyph), grow = size is None, yfrac = bool(y_fraction),
-                  vertical = bool(vertical), pin = bool(pin), names = _names(name))
+                  vertical = bool(vertical), pin = bool(pin), names = _names(name),
+                  plain = color in ('ink', 'muted'))
         return self
 
     def _anchor(self, a):
@@ -3176,7 +3311,7 @@ class Axes:
         lo, hi = lo if hi is None and isinstance(lo, (tuple, list, np.ndarray)) else (lo, hi)
         limits = _check_limits(*(None if v is None else float(self._at(v, 'x')) for v in (lo, hi)))
         # On an axis turned around already, limits as get_xlim gives them, high to low, keep it turned
-        if limits and any(ax._xinv for ax in self._share['x']) and None not in limits:
+        if limits and any(ax._xinv or ax._pictured() for ax in self._share['x']) and None not in limits:
             limits = tuple(sorted(limits))
         for ax in self._share['x']:
             ax._xlim = limits
@@ -3186,7 +3321,7 @@ class Axes:
         """The y limits, as set_xlim takes them."""
         lo, hi = lo if hi is None and isinstance(lo, (tuple, list, np.ndarray)) else (lo, hi)
         limits = _check_limits(*(None if v is None else float(self._at(v, 'y')) for v in (lo, hi)))
-        if limits and any(ax._yinv for ax in self._share['y']) and None not in limits:
+        if limits and any(ax._yinv or ax._pictured() for ax in self._share['y']) and None not in limits:
             limits = tuple(sorted(limits))
         for ax in self._share['y']:
             ax._ylim = limits
@@ -3508,6 +3643,9 @@ class Axes:
                         base += (len(lines) - 1 - i) * 1.25 * a['size']
                         out.append([(left + right - tw) / 2, base - 0.22 * a['size'], (left + right + tw) / 2,
                                     base + text.CAP_HEIGHT * a['size']])
+            elif k == 'scalebar':
+                with text.family(pal.font, *self.figure._type_range()):
+                    out.append(self._bar(a)[0])
             elif k == 'rect':
                 xs = [x0 + a['x'] * w, x0 + (a['x'] + a['w']) * w] if a['frac'] else self._tx([a['x'], a['x'] + a['w']])
                 ys = [y0 + a['y'] * h, y0 + (a['y'] + a['h']) * h] if a['frac'] else self._ty([a['y'], a['y'] + a['h']])
@@ -3603,6 +3741,10 @@ class Axes:
     def _extent(self, axis):
         lo, hi = [], []
         sticky = []
+        if self._pictured():
+            # A picture ends where it does, whatever is written on it
+            start, size = self._pictured()['pic'].crop['xy'.index(axis)::2]
+            return float(start), float(start + size), [float(start), float(start + size)]
         log = (self._xscale if axis == 'x' else self._yscale) == 'log'
         for a in self.artists + (self._enlarged(axis) if self._inset and self._inset[1] else []):
             k = a['kind']
@@ -3801,6 +3943,9 @@ class Axes:
             for name in ('_xscale', '_yscale', '_xwarp', '_ywarp', '_xinv', '_yinv', '_cats'):
                 setattr(self, name, getattr(self._inset[0], name))
             self._dates = dict(self._inset[0]._dates)
+            if self._pictured():
+                self._hidden |= {'spines', 'ticks', 'grid'}
+                self._xticks, self._yticks = self._xticks or [], self._yticks or []
         self._gscale, self._gcols, self._tick_shrink = {'x': 1.0, 'y': 1.0}, 1, {'x': 1.0, 'y': 1.0}
         self._tick_n, self._date_drop = {'x': None, 'y': None}, {'x': set(), 'y': set()}
         self.title_text = self._title_raw
@@ -4600,6 +4745,8 @@ class Axes:
         yw = self._ytick_columns(sy)[0]
         k = pal.spacing
         left, right, bottom, top = 3.0 * k, 3.0 * k, 3.0 * k, 3.0 * k
+        if self._pictured():
+            left, right, bottom, top = self._beside('left'), self._beside('right'), 0.0, 0.0
         if self._polar:
             left, right, bottom, top = (3.0 * k + v for v in self._rim()[2])
         # Ticks left without labels still reach out from their axis line
@@ -4767,7 +4914,48 @@ class Axes:
             lines = str(a['s']).count('\n') + 1
             tall = (lines - 1) * a['linespacing'] * size + 1.2 * size
             room = max(room, (a['y'] - 1.0) * h + (tall / 2 if a['va'] == 'center' else tall))
-        return room
+        return room + (self._header(h)[1] + self._rows()[1] if self._pictured() else 0.0)
+
+    def _beside(self, side):
+        """The room that a ladder, bands, and the names of rows of lanes take on one side of a picture, in points."""
+        pal, k, reach = self.pal, self.pal.spacing, 0.0
+        for a in self.artists:
+            size = a.get('size') or pal.tick_size
+            if a['kind'] == 'rungs' and a['side'] == side:
+                wide = max([text.width(s, size, pal.tick_bold) for s, _, _ in a['at']] + [
+                    text.width(a['unit'], size, pal.tick_bold) if a['unit'] else 0.0], default = 0.0)
+                reach = max(reach, (RUNG[2] + RUNG[3]) * k + wide)
+            elif a['kind'] == 'lanes' and side == 'left':
+                reach = max(reach, 6.0 * k + max(text.width(s, self._rows()[0], pal.tick_bold) for s, _ in a['rows']))
+        return reach
+
+    def _rows(self):
+        """The type size of the rows of conditions over a picture's lanes, smaller than asked where a word would leave
+        its lanes, and the room that all rows take, in points."""
+        pal, k, found = self.pal, self.pal.spacing, [a for a in self.artists if a['kind'] == 'lanes']
+        if not found:
+            return pal.tick_size, 0.0
+        size = min(a['size'] or pal.tick_size for a in found)
+        # Of the width that the last pass placed, which every layout starts without
+        each = self.rect[2] / abs(self.xlim[1] - self.xlim[0]) if self._note_h is not None else math.inf
+        for a in found:
+            pitch = _gap(a['x']) if len(a['x']) > 1 else self._pictured()['pic'].crop[2]
+            for _, cells in a['rows']:
+                for s, i, j in _merged(cells):
+                    room = (abs(a['x'][j] - a['x'][i]) + pitch) * each - 2.0 * k
+                    size = min(size, max(TICK_MIN, size * room / max(text.width(s, size, pal.tick_bold), 1e-6)))
+        return size, 4.0 * k + 1.6 * size * sum(len(a['rows']) for a in found)
+
+    def _header(self, h):
+        """How high over the bottom of a picture `h` points tall a ladder's unit stands, and how far past its top it
+        reaches, in points."""
+        a = next((a for a in self.artists if a['kind'] == 'rungs' and a['unit'] and a['at']), None)
+        if a is None:
+            return 0.0, 0.0
+        size, (hi, lo) = a['size'] or self.pal.tick_size, self.ylim
+        tops = [(hi - (u + v) / 2) / (hi - lo) * h for _, u, v in a['at'] if min(lo, hi) <= (u + v) / 2 <= max(lo, hi)]
+        base = max(tops, default = h) + 0.85 * size
+        return base, max(0.0, base + text.CAP_HEIGHT * size - h)
 
     def _legend_entries(self, items = None, room = None):
         """Each item's text size, tracking, shown text, width, glyph or None, and how much taller than a row it is, in
@@ -5058,7 +5246,8 @@ class Axes:
                 changed = True
         # Notes above the plot take their room from its height, which their room changes, so the layout goes on until
         # the height they were measured on holds
-        if self._notes_above() and (self._note_h is None or abs(self.rect[3] - self._note_h) > 0.05):
+        if (self._notes_above() or self._pictured()) and (self._note_h is None or
+                                                          abs(self.rect[3] - self._note_h) > 0.05):
             self._note_h = self.rect[3]
             changed = True
         over = [0.0, 0.0]
@@ -5559,6 +5748,17 @@ class Axes:
                   and not self._veiled(i)]
         if _listed(series):
             said.append('Series: ' + _listed(series))
+        for a in shown:
+            if a['kind'] == 'picture' and self.xlabels:
+                said.append('Lanes: ' + _listed(self.xlabels))
+            elif a['kind'] == 'lanes':
+                said += [f'{_plain(name)}: ' + ', '.join(map(_plain, cells)) for name, cells in a['rows']]
+            elif a['kind'] == 'scalebar':
+                with text.family(self.pal.font, *self.figure._type_range()):
+                    said.append('Scale bar: ' + self._bar(a)[5])
+            elif a['kind'] == 'rungs' and a['at']:
+                said.append(('Sizes' if a['unit'] else 'Bands') + ': ' + _listed([s for s, _, _ in a['at']]) + (
+                    f" {a['unit']}" if a['unit'] else ''))
         guides = [('x' if a['kind'] == 'vline' else 'y', a['v']) for a in shown if a['kind'] in ('hline', 'vline')]
         if guides:
             said.append('Reference lines at ' + ' and '.join(
@@ -5617,6 +5817,8 @@ class Axes:
             self._ground = x - left, y - bottom, x + w + right, y + h + top
             return x, y, w, h
         w, h = min(max(w * pw, left + right + 20.0), pw), min(max(h * ph, bottom + top + 20.0), ph)
+        if self._pictured():
+            w, h = self._proportioned(w, h)
         found = [parent.boxes()] + ([self._part()] if self._inset[1] else [])
         if parent._legend_keep and ' ' in (parent._legend_loc or ''):
             tw, th = parent._legend_grid()[1]
@@ -5627,6 +5829,10 @@ class Axes:
                  ax._inset[0] is parent]
         ink = np.concatenate([*found, np.reshape(taken, (-1, 4))]) + [-1.0, -1.0, 1.0, 1.0]
         heft, best = np.where(np.arange(len(ink)) < len(ink) - len(taken), 1.0, 1e3), None
+        if self._pictured():
+            # Its outline keeps clear of the picture's edge
+            pad = min(5.0 * k, 0.05 * min(pw, ph), (pw - w) / 2, (ph - h) / 2)
+            px, py, pw, ph = px + pad, py + pad, pw - 2 * pad, ph - 2 * pad
         for i, j in sorted(itertools.product(range(13), range(9)), key = lambda v: (v[0] / 12.0 + v[1] / 8.0, v)):
             x, y = px + pw - w - i / 12.0 * (pw - w), py + ph - h - j / 8.0 * (ph - h)
             across = np.minimum(ink[:, 2], x + w) - np.maximum(ink[:, 0], x)
@@ -5635,7 +5841,14 @@ class Axes:
             if best is None or cost < best[0] - 1e-6:
                 best = cost, x, y
         self._ground = best[1], best[2], best[1] + w, best[2] + h
+        if self._pictured():
+            return best[1], best[2], w, h
         return best[1] + left, best[2] + bottom, w - left - right, h - bottom - top - k
+
+    def _proportioned(self, w, h):
+        """The largest (width, height) within w and h at which a picture's pixels are square."""
+        wide, tall = abs(self.xlim[1] - self.xlim[0]), abs(self.ylim[1] - self.ylim[0])
+        return (w, w * tall / wide) if w * tall <= h * wide else (h * wide / tall, h)
 
     def _part(self):
         """The part of its axes that an inset enlarges, as a box on the page (left, bottom, right, top), as it is
@@ -5648,6 +5861,8 @@ class Axes:
 
     def _draw_beam(self, c):
         """The tint over the part that an inset enlarges and from there to the inset, under the marks of its axes."""
+        if self._pictured():
+            return
         a, b, u, v = self._part()[0].tolist()
         x, y, w, h = self._ground[0], self._ground[1], *np.subtract(self._ground[2:], self._ground[:2]).tolist()
         tint, n = self.pal.color('muted'), len(c.ops)
@@ -5667,6 +5882,23 @@ class Axes:
         too, its grid, and, where it enlarges, the marks of those axes, in the inset's place and limits."""
         (parent, zoom), n = self._inset, len(c.ops)
         x, y, w, h = self.rect
+        if self._pictured() and zoom:
+            # On a picture, where a tint would change its shades, a line around the part and its enlargement leads there
+            part, pic = self._part()[0].tolist(), self._pictured()['pic']
+            ink = self.pal.color(self.pal.on(parent._shade_under(part)[0]))
+            marks.tag(c, n, name = 'inset lead')
+            view = copy.copy(parent)
+            view.rect, view.xlim, view.ylim = self.rect, self.xlim, self.ylim
+            view.artists = [a for a in parent.artists if a['kind'] not in BESIDE_PICTURE]
+            k, n = len(c.ops), len(c.ops)
+            view._draw_marks(c)
+            for op in c.ops[k:]:
+                op.pop('call', None)
+            for left, bottom, right, top in (part, (x, y, x + w, y + h)):
+                marks.polyline(c, [left, right, right, left, left], [bottom, bottom, top, top, bottom], ink,
+                               0.75 * self.pal.spacing, cap = 2, join = 0)
+            marks.tag(c, n, name = 'inset')
+            return
         # Within the plot of its axes, as what stands beside that, such as a line's name, is no mark to cover
         px, py, pw, ph = parent.rect
         ground = [min(max(v, lo), hi) for v, lo, hi in zip(self._ground, (px, py) * 2, (px + pw, py + ph) * 2)]
@@ -5725,10 +5957,10 @@ class Axes:
                 if k not in FOCUS_KINDS and done is not None and (done == 'focus') != (a['z'] >= floor):
                     continue
                 n = len(c.ops)
-                pad = 9.0 if k in ('points', 'box', 'violin', 'boxes') else 0.0 if k == 'heat' else 1.0
+                pad = 9.0 if k in ('points', 'box', 'violin', 'boxes') else 0.0 if k in ('heat', 'picture') else 1.0
                 # A named element stays a bare path, for the code that looks for it in the SVG
                 gid = a.get('gid')
-                free = gid or k == 'image' or not a.get('clip', True)
+                free = gid or k in ('image', *BESIDE_PICTURE) or not a.get('clip', True)
                 c.state['clip'] = None if free else [((x0 - pad, y0 - pad, w + 2 * pad, h + 2 * pad),
                                                       c.state['ctm'])]
                 getattr(self, '_d_' + k if not self._polar or k in ('points', 'arrow') else '_d_bent')(c, a)
@@ -5737,7 +5969,8 @@ class Axes:
                     # What recedes casts no shadow, nor do a network's edges, which it would blur into each other, or
                     # an inset, whose ground would cut it off
                     if (not self._inset and k not in ('hline', 'vline', 'vspan', 'hspan', 'image', 'contour', 'aline',
-                                                      'rect', 'bracket', 'numbers', 'edges', 'boxes')
+                                                      'rect', 'bracket', 'numbers', 'edges', 'boxes', 'picture',
+                                                      *BESIDE_PICTURE)
                             and not (done == 'context' and k in FOCUS_KINDS) and not op.get('grain')
                             and op['kind'] != 'text' and not op.get('drawing')):
                         op['mark'] = True
@@ -5842,6 +6075,198 @@ class Axes:
                   ctm = (a['w'], 0.0, 0.0, a['h'], float(self._tx(a['x'])) + a['dx'] - a['w'] / 2,
                          cy + a['dy'] - a['h'] / 2))
         c.ops.append(op)
+
+    def _held(self, box):
+        """A box on the page, (left, bottom, right, top), in a picture's pixels, as (left, top, right, bottom)."""
+        (x0, x1), (y0, y1) = (sorted(float(v) for v in u) for u in self.data(np.array(box[::2]), np.array(box[1::2])))
+        return x0, y0, x1, y1
+
+    def _whole(self, pic):
+        """Whether the limits show all that a Picture holds."""
+        return all(min(lim) <= start and max(lim) >= start + size for lim, start, size in zip(
+            (self.xlim, self.ylim), pic.crop[:2], pic.crop[2:]))
+
+    def _d_picture(self, c, a):
+        pic, (left, top, wide, tall) = a['pic'], a['pic'].crop
+        xs, ys = (np.clip(sorted(lim), start, start + size) for lim, start, size in ((self.xlim, left, wide),
+                                                                                     (self.ylim, top, tall)))
+        if c.shadow or xs[1] <= xs[0] or ys[1] <= ys[0]:
+            return
+        clip = c.state['clip']
+        if self._whole(pic) and (pic.svg is None or tuple(pic.size) == (wide, tall)):
+            c.state['clip'] = None
+        if pic.svg is not None:
+            self._draw_svg(c, pic)
+        else:
+            # Whole pixels, of which those at the edges of a part enlarged are cut by the clip
+            i, j = int(xs[0] - left), int(ys[0] - top)
+            u, v = math.ceil(xs[1] - left), math.ceil(ys[1] - top)
+            (x0, x1), (y1, y0) = self._tx([left + i, left + u]), self._ty([top + j, top + v])
+            nx, ny, (rgb, alpha) = u - i, v - j, pic.part(i, j, u, v)
+            ctm = float(x1 - x0), 0.0, 0.0, float(y1 - y0), float(x0), float(y0)
+            op = dict(c.state)
+            op.update(kind = 'image', w = nx, h = ny, rgb = rgb, alpha = alpha, ctm = ctm,
+                      picture = pic.file or 'picture')
+            c.ops.append(op)
+        if a['edge']:
+            c.state['clip'] = None
+            (x0, x1), (y1, y0) = self._tx(xs), self._ty(ys)
+            marks.polyline(c, [x0, x1, x1, x0, x0], [y0, y0, y1, y1, y0], *a['edge'], cap = 2, join = 0)
+
+    def _draw_svg(self, c, pic):
+        """A drawing in its place, its shapes as shapes and its text in the palette's font. On a dark page it is a
+        sticker, as a drawing in a label is."""
+        from . import pictures
+        ops, fonts = pictures.drawing(pic.svg, *text.fonts()[:2])
+        (x0, x1), (y1, y0) = self._tx([0.0, pic.size[0]]), self._ty([0.0, pic.size[1]])
+        m = float(x1 - x0) / pic.size[0], 0.0, 0.0, float(y1 - y0) / pic.size[1], float(x0), float(y0)
+        own = c.state['clip'] or []
+        for op in pictures.sticker(ops, pic.size, PICTURE_CUT * self.pal.spacing / m[0]) if self.pal.is_dark else ops:
+            clip = [(box, text._mul(ctm, m)) for box, ctm in op.get('clip') or ()] + own
+            c.ops.append(dict(op, ctm = text._mul(op['ctm'], m), clip = clip or None, drawing = True,
+                              picture = pic.file or 'drawing'))
+        for name, (font, gids) in fonts.items():
+            c.used[name] = font
+            c.glyphs.setdefault(name, set()).update(gids)
+
+    def _bar(self, a):
+        """A scale bar's box on the page, its length there, and its label: as long as asked, or where that is longer
+        than what the limits show, or nothing was asked, the round length nearest below a fourth of it."""
+        pal, k, pic = self.pal, self.pal.spacing, self._pictured()['pic']
+        each, unit = pic.pixel_size
+        x0, y0, w, h = self.rect
+        shown, length = abs(self.xlim[1] - self.xlim[0]), a['length']
+        if length is None or length[0] * METERS[length[1]] / METERS[unit] / each > shown:
+            most = shown * each * METERS[unit] / 4.0
+            unit_of = next((u for u in ('m', 'mm', 'µm', 'nm') if most >= METERS[u]), unit)
+            most /= METERS[unit_of]
+            ten = 10.0 ** math.floor(math.log10(most))
+            length = next(v * ten for v in (5.0, 2.0, 1.0) if v * ten <= most * (1 + 1e-9)), unit_of
+        long = length[0] * METERS[length[1]] / METERS[unit] / each / shown * w
+        said = f'{length[0]:g} {length[1]}' if a['label'] is None else str(a['label'] or '')
+        size, lw = a['size'] or 8.6 * k, 2.5 * k if a['lw'] is None else a['lw']
+        tall = lw + (text.CAP_HEIGHT * size + 4.0 * k if said else 0.0)
+        wide = max(long, text.width(said, size, pal.text_bold) if said else 0.0)
+        pad = min(7.0 * k, 0.08 * min(w, h))
+        left = x0 + (pad if 'left' in a['loc'] else w - pad - wide)
+        base = y0 + (pad if 'lower' in a['loc'] else h - pad - tall)
+        return (left, base, left + wide, base + tall), long, said, size, lw, f'{length[0]:g} {length[1]}'
+
+    def _d_scalebar(self, c, a):
+        (left, base, right, top), long, said, size, lw, _ = self._bar(a)
+        pal, mid = self.pal, (left + right) / 2
+        under, lost = self._shade_under((left, base, right, top))
+        rgb = a['color'] or pal.color(pal.on(under))
+        halo, around = 2.0 * pal.spacing * lost(rgb), pal.color(pal.on(rgb))
+        # Its label stands over the bar, and under one at the top, on the side of the picture's middle
+        y = base if 'lower' in a['loc'] or not said else top - lw
+        for out, shade in ((halo / 2, around), (0.0, rgb))[not halo:]:
+            x0, x1 = mid - long / 2 - out, mid + long / 2 + out
+            marks.polygon(c, [x0, x1, x1, x0], [y - out, y - out, y + lw + out, y + lw + out], shade)
+        if said:
+            text.draw(c, mid, top if 'lower' in a['loc'] else base + text.CAP_HEIGHT * size, said, size, rgb,
+                      pal.text_bold, ha = 'center', va = 'top', halo = halo, halo_color = around)
+
+    def _over_picture(self):
+        """Where the rows of conditions over a picture's lanes start, above the names of its lanes and a ladder's
+        unit."""
+        x0, y0, w, h = self.rect
+        rise = self._tick_opts['x'].get('pad', 5.0 * self.pal.spacing) + self._xtick_height() if self.xlabels else 0.0
+        return y0 + h + rise + self._header(h)[1]
+
+    def _d_lanes(self, c, a):
+        pal, k, size = self.pal, self.pal.spacing, self._rows()[0]
+        ink = pal.color(pal.tick_color or pal.muted)
+        found = [b for b in self.artists if b['kind'] == 'lanes']
+        # From the top, in the order given
+        below = sum(len(b['rows']) for b in found[found.index(a) + 1:])
+        px, x0 = self._tx(a['x']), self.rect[0]
+        pitch = abs(_gap(px)) if len(px) > 1 else self.rect[2]
+        for i, (name, cells) in enumerate(a['rows']):
+            y = self._over_picture() + 4.0 * k + 1.6 * size * (below + len(a['rows']) - 1 - i)
+            groups, n = _merged(cells), len(c.ops)
+            text.draw(c, x0 - 6.0 * k, y + 0.42 * size, name, size, ink, pal.tick_bold, ha = 'right')
+            lined = any(j > u for _, u, j in groups)
+            for s, u, j in groups:
+                s = '−' if s in ('-', '–') else s
+                text.draw(c, float(px[u] + px[j]) / 2, y + 0.42 * size, s, size, ink, pal.tick_bold, ha = 'center')
+                if lined and s.strip():
+                    ends = sorted((float(px[u]), float(px[j])))
+                    marks.polyline(c, [ends[0] - 0.38 * pitch, ends[1] + 0.38 * pitch], [y + 0.14 * size] * 2, ink,
+                                   0.75 * k, cap = 0)
+            marks.tag(c, n, name = 'lanes ' + name)
+
+    def _d_rungs(self, c, a):
+        pal, k, (x0, y0, w, h) = self.pal, self.pal.spacing, self.rect
+        size, lo, hi = a['size'] or pal.tick_size, *sorted(self.ylim)
+        rgb = legible(a['rgb'], pal.color('paper'), LC_TEXT) if self.figure.legible else a['rgb']
+        # All that stand on one side move apart together
+        mates = [b for b in self.artists if b['kind'] == 'rungs' and b['side'] == a['side']]
+        found = sorted(((float(self._ty((u + v) / 2)), s, u, v, b is a) for b in mates for s, u, v in b['at'] if
+                        lo <= (u + v) / 2 <= hi), key = lambda f: f[0])
+        ys = [f[0] for f in found]
+        spots = layouts.in_row(ys, [1.15 * size * i for i in range(len(ys))]) if ys else []
+        moved = any(abs(u - v) > 0.5 for u, v in zip(spots, ys))
+        edge, way = (x0, -1.0) if a['side'] == 'left' else (x0 + w, 1.0)
+        reach = edge + way * (RUNG[2] if moved else RUNG[1]) * k
+        for (y, s, u, v, own), at in zip(found, spots):
+            if not own:
+                continue
+            n = len(c.ops)
+            if v > u:
+                ends = [float(self._ty(min(max(e, lo), hi))) for e in (u, v)]
+                marks.polyline(c, [edge + way * 3.5 * k] * 2, ends, rgb, 1.5 * k, cap = 0)
+                marks.polyline(c, [edge + way * 3.5 * k, edge + way * RUNG[1] * k], [y, y], rgb, 0.75 * k, cap = 0)
+            else:
+                marks.polyline(c, [edge + way * RUNG[0] * k, edge + way * RUNG[1] * k], [y, y], rgb, 0.75 * k, cap = 0)
+            if moved:
+                marks.polyline(c, [edge + way * RUNG[1] * k, reach], [y, at], rgb, 0.75 * k, cap = 0)
+            text.draw(c, reach + way * RUNG[3] * k, at, s, size, rgb, pal.tick_bold,
+                      ha = 'right' if way < 0 else 'left', va = 'center', tabular = bool(a['unit']))
+            marks.tag(c, n, name = 'band ' + s)
+        if a['unit'] and found:
+            base = max(y0 + self._header(h)[0], spots[-1] + 0.85 * size)
+            text.draw(c, reach + way * RUNG[3] * k, base, a['unit'], size, rgb, pal.tick_bold,
+                      ha = 'right' if way < 0 else 'left')
+
+    def _shade_under(self, box):
+        """The mean color of what a picture shows under a box of the page, or paper under a drawing, and a function that
+        tells whether a color is lost against a part of it, as white text is that runs from a dark field onto a cell."""
+        pic = self._pictured()['pic']
+        if pic.svg is not None:
+            return self.pal.color('paper'), lambda rgb: False
+        found = pic.under(self._held(box))
+        light = found @ (0.2126, 0.7152, 0.0722)
+        return tuple(map(float, found.mean(axis = (0, 1)))), lambda rgb: bool(
+            np.mean(np.abs(light - np.dot(rgb, (0.2126, 0.7152, 0.0722))) < 0.35) > 0.06)
+
+    def _suited(self):
+        """The text and arrows that lie on a picture, each with the color in which it shows against what lies under it,
+        and for text the color and width of a halo, where the picture is light under one part and dark under another."""
+        pal, paper, out = self.pal, self.pal.color('paper'), []
+        x0, y0, w, h = self.rect
+        for a in self.artists:
+            if a['kind'] not in ('text', 'arrow') or a.get('glyph') or a['rgb'] is None:
+                continue
+            if a['kind'] == 'text':
+                found = self._boxes({id(b) for b in self.artists if b is not a})
+                box = None if not len(found) else (*found[:, :2].min(axis = 0), *found[:, 2:].max(axis = 0))
+            else:
+                ends = [tuple(map(float, self._onto(a['x' + k], a['y' + k]))) for k in '01']
+                (left, right), (base, top) = (sorted(v) for v in zip(*ends))
+                box = left - 2.0, base - 2.0, right + 2.0, top + 2.0
+            if box is None or not all(map(math.isfinite, box)):
+                continue
+            inside = x0 <= (box[0] + box[2]) / 2 <= x0 + w and y0 <= (box[1] + box[3]) / 2 <= y0 + h
+            under, lost = self._shade_under(box) if inside else (paper, lambda rgb: False)
+            # Its plain color is whichever of white and the ink shows there, and any other keeps its hue
+            rgb = pal.color(pal.on(under)) if a.get('plain') else a['rgb']
+            rgb = legible(rgb, under, LC_TEXT if a['kind'] == 'text' else 2 * LC_MARK)
+            found = {'rgb': rgb}
+            if a['kind'] == 'text' and inside:
+                found.update(halo = a['halo'] or 2.0 * pal.spacing * lost(rgb), halo_rgb = pal.color(pal.on(rgb)))
+            out.append((a, found))
+        return out
 
     def _visible(self, b):
         """Which of a scatter artist's points are drawn: a point beyond the limits is not, while one at the edge is
@@ -7714,7 +8139,8 @@ class Axes:
             if not a.get('direct') and not a['tag'] and not a['frac'] and not a.get('placed'):
                 gripped(a, px + a['_dx'] + nx, ty, _text_box(a, a['size'] or size, bold), a['rotation'])
             text.draw(c, px + a['_dx'] + nx, ty, a['s'], a['size'] or size, rgb, bold, ha = a['_ha'],
-                      va = a['va'], rotation = a['rotation'], halo = a['halo'], halo_color = pal.color('paper'),
+                      va = a['va'], rotation = a['rotation'], halo = a['halo'],
+                      halo_color = a.get('halo_rgb') or pal.color('paper'),
                       linespacing = a['linespacing'], tracking = a.get('tracking', 0.0))
             # SNFG symbols in it keep their colors, so they recede as a glyph's do, all alike
             for op in c.ops[n:] if receding else ():
@@ -7888,6 +8314,18 @@ def stars(p, levels = (0.05, 0.01, 0.001), ns = ''):
     return out if out.ndim else str(out)
 
 
+def _merged(cells):
+    """The groups of a row of lanes, as (text, first lane, last lane): neighbors that carry the same word are one, while
+    a sign or a number stands over its own lane."""
+    out = []
+    for i, s in enumerate(cells):
+        if out and out[-1][0] == s and len(s) > 1 and any(ch.isalpha() for ch in s):
+            out[-1] = s, out[-1][1], i
+        else:
+            out.append((s, i, i))
+    return out
+
+
 def _names(name):
     """What a label or a line belongs to, one name or several, as a tuple, or None."""
     several = not isinstance(name, str) and np.iterable(name)
@@ -8058,6 +8496,9 @@ def _recorded(method):
             # What each call drew, so that a build-up can reveal a figure call by call
             for a in self.artists[n:]:
                 a['call'] = len(fig._calls)
+            # A picture is logged as it was read
+            args, kwargs = fig._noted or (args, kwargs)
+            fig._noted = None
             fig._calls.append((self, method.__name__, args, kwargs))
         return result
     return call

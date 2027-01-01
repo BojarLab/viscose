@@ -21,7 +21,7 @@ except ImportError as error:
     raise ImportError('viscose.qt needs PySide6, which comes with: pip install "viscose[qt]"') from error
 from . import text
 from .axes import LEGEND_SPOTS, _date
-from .figure import Element, Figure, _asked, compose, media, open as open_figure
+from .figure import Element, Figure, _asked, _smoothed, compose, media, open as open_figure
 from .palettes import _darks, palettes
 
 
@@ -128,7 +128,7 @@ def paint_page(figure, dpi, layout = True):
     """The page as a QImage, painted by Qt from the figure's display list: about ten times as fast as the numpy
     rasterizer that saved images go through, whatever the resolution, which makes zooming and panning smooth. For
     palettes without a soft shadow, which the display list leaves out."""
-    ops = figure.display_list(layout)
+    ops = _smoothed(figure.display_list(layout), dpi)
     scale = dpi / 72
     image = QImage(round(figure.width * scale), round(figure.height * scale), QImage.Format_RGBA8888_Premultiplied)
     image.fill(QColor(figure.pal.css('paper')))

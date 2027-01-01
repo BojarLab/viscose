@@ -456,7 +456,8 @@ class _Slide:
                 % (stops_xml, round(math.degrees(math.atan2(dy, dx)) % 360 * 60000)), mid[:3])
 
     def _picture(self, op):
-        """An image as a picture, its pixels repeated up to PICTURE_DPI on the slide, cropped to its clip."""
+        """An image as a picture, cropped to its clip, its pixels repeated up to PICTURE_DPI on the slide unless it is
+        one that viscose did not draw, which keeps its own."""
         a, b, c, d, e, f = op['ctm']
         if b or c or not a or not d:
             return
@@ -477,7 +478,7 @@ class _Slide:
         px = px[::-1] if d < 0 else px
         rep = max(1, math.ceil((x1 - x0) * self.k / EMU / 72.0 * PICTURE_DPI / op['w']),
                   math.ceil((y1 - y0) * self.k / EMU / 72.0 * PICTURE_DPI / op['h']))
-        rep = min(rep, max(1, int(math.sqrt(16e6 / (op['w'] * op['h'])))))
+        rep = 1 if op.get('picture') else min(rep, max(1, int(math.sqrt(16e6 / (op['w'] * op['h'])))))
         if rep > 1:
             px = np.repeat(np.repeat(px, rep, axis = 0), rep, axis = 1)
         self.media.append(raster.encode_png(np.ascontiguousarray(px)))

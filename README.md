@@ -302,8 +302,9 @@ fig.save('proof.png', press = True)
 
 | | |
 |---|---|
-| **Plots** | `plot`, `step`, `scatter`, `bar`, `barh`, `stacked_bar`, `hist`, `fill_between`, `errorbar`, `boxplot`, `violinplot`, `stripplot`, `barplot`, `pointplot`, `lineplot`, `regplot`, `kdeplot`, `ecdfplot`, `venn`, `network`, `protein`, `contour`, `stem`, `hlines`, `vlines`, `arrow`, `rectangle`, `heatmap`, `ridgeline`, `dendrogram`, `axhline`, `axvline`, `axline`, `axhspan`, `axvspan`, and `image` |
-| **Figures** | `vc.clustermap`, `vc.facet`, `vc.jointplot`, `vc.upset`, and `vc.network` make a figure in one call |
+| **Plots** | `plot`, `step`, `scatter`, `bar`, `barh`, `stacked_bar`, `hist`, `fill_between`, `errorbar`, `boxplot`, `violinplot`, `stripplot`, `barplot`, `pointplot`, `lineplot`, `regplot`, `kdeplot`, `ecdfplot`, `venn`, `network`, `protein`, `contour`, `stem`, `hlines`, `vlines`, `arrow`, `rectangle`, `heatmap`, `ridgeline`, `dendrogram`, `axhline`, `axvline`, `axline`, `axhspan`, `axvspan`, `image`, and `picture` |
+| **Figures** | `vc.clustermap`, `vc.facet`, `vc.jointplot`, `vc.upset`, `vc.network`, and `vc.picture` make a figure in one call |
+| **Pictures** | `picture` shows a TIFF, PNG, JPEG, SVG, or array with its pixels as they are, with `crop`, `levels`, `pixel_size`, and a stack's `page`; `scale_bar`, `lanes`, `ladder`, and `bands` label it, and `annotate`, `arrow`, `rectangle`, and `inset` name places on it by its pixels |
 | **Tables** | Every plot of values takes a DataFrame or a dict of columns, first or as `data`, with its columns by name: `x`, `y`, `hue`, `size`, `names`, and the rest; a file keeps only the columns its figure uses |
 | **Markers** | `o`, `s`, `D`, `^`, `v`, `>`, `<`, `X`, `P`, `*`, `h`, and `p`, all with the palette's effects |
 | **Annotation** | `text`, `annotate`, `bracket`, `legend`, and `colorbar`, with `_{sub}` and `^{super}` in any text; `legend()` names every line, group of points, stacked bar, histogram, and reference line where it is, and `annotate(spread = True)` does the same for any text, moving labels apart exactly as little as it takes, with a hairline to each one that moved; `scatter(annotate = names)` names chosen points, each on the free spot nearest to it, such as a volcano's top hits; `number` writes values on bars, or texts of your own, and `vc.stars` turns p-values into stars, which `heatmap(annot = ...)` writes into its cells; `annotate(y_fraction = True)` holds a label or a drawing in a band of the axes through every zoom, such as a fragment over its peak |
@@ -338,6 +339,34 @@ fig.save('figure2.pdf')
 ```
 
 <p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/composed.png" alt="glycowork's volcano plot, clustered heatmap of glycan motifs, and PCA of colorectal O-glycomes, each saved by glycowork, composed into one two-column journal figure with panels a, b, and c" width="70%"></p>
+
+### Blots, micrographs, and schematics
+
+`vc.compose` takes the files viscose did not draw too: a TIFF from the microscope or the imager, a PNG, a JPEG, or an
+SVG from any program stands beside the plots as a lettered panel. `vc.picture` adds what a journal asks for:
+
+```python
+blot, ax = vc.picture('blot.tif', crop = (480, 400, 560, 320))
+ax.lanes({'PNGase F': '-+-+-+', 'Cells': ['WT', 'WT', 'Rescue', 'Rescue', 'KO', 'KO']})
+ax.ladder({100: 445, 75: 508, 50: 596}).bands({'Glycosylated': 496, 'Free': 590})
+cells, ax = vc.picture('cells.tif')
+ax.scale_bar(20).annotate('mitotic', (310, 260))
+ax.inset(xlim = (300, 420), ylim = (300, 220)).scale_bar(5)
+fig = vc.compose([[blot, cells], ['scheme.svg', plot]], medium = 'nature-2')
+```
+
+<p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/photographs.png" alt="A simulated western blot with its loading control, lanes, ladder, and named bands, a simulated fluorescence micrograph with a part of it enlarged and two scale bars, and a bar chart, composed into one figure with panels a, b, and c" width="100%"></p>
+
+* **Pixels stay the original's.** A PDF, an SVG, or a slide holds every pixel of the crop as the file had it, in every
+  palette and in dark mode, and a 16-bit camera's shades go through one even ramp from black to white. The crop, that
+  ramp, and the original's name and checksum travel in the saved file, so `fig.pictures` answers a reviewer who asks.
+* **Scale bars measure the sample.** What a pixel measures comes from ImageJ's or OME's TIFF, or from
+  `pixel_size = 0.108`, and the bar keeps its length on the sample through every crop, inset, and column width.
+* **Positions are the picture's own pixels**, as ImageJ shows them, so a label stays on its cell however you crop, and
+  text takes the shade that reads there, light on a dark field and dark on a bright cell.
+* **Schematics stay vectors**, with text in the palette's font, and turn into die-cut stickers on a dark page.
+* `fig.check('nature-1')` names each picture with fewer pixels than the journal asks for, and the width they suffice for.
+* TIFFs, PNGs, and SVGs need nothing installed, and Pillow, where you have it, reads JPEGs and every other format.
 
 ## Made for where it is seen
 
@@ -515,6 +544,44 @@ fig = fig.drag(label, 30, -12)               # moved 30 points right and 12 down
 read, give one a whole row, pick the journal's column, a slide, or a poster and a palette, and the page shows as it
 saves, lettered and lined up, ready to edit or save in every format. `ChartView.show_figure` puts any finished figure,
 even one opened from its file, live in an app's window, where it zooms and names the point under the mouse.
+
+## When the data change
+
+`fig.with_data(new)` draws a finished figure again from a new table, such as the one with the patients a reviewer asked
+for, and keeps all that made it yours: the palette, the page, the edits you made by hand, and every label at its own
+point. It works on a figure from a script and on a file saved months ago:
+
+```python
+fig = vc.open('figure_2b.pdf').with_data(new, brackets = {('WT', 'KO'): 0.003})
+```
+
+Groups keep their order and their colors, and new ones come after them. A label follows its point by name and leaves
+with it. A bracket's p-value was true of the old data, so it leaves too, unless you give the new one. A warning lists
+whatever was written by hand and may no longer hold, such as 'n = 20' in a title, or limits that now cut points off.
+
+A figure drawn from arrays, as most functions of a library draw theirs, takes the same figure drawn again instead, and
+your edits move over to it, if they were made with viscose 0.5 or later, which notes them in the file. The panels of a
+composed figure go by their letters:
+
+```python
+get_volcano(new_results, filepath = 'volcano_new.pdf')
+vc.open('volcano_edited.pdf').with_data('volcano_new.pdf')
+vc.open('figure_2.pdf').with_data(a = 'volcano_new.pdf', b = new)
+```
+
+A new blot or micrograph goes in the same way, `with_data(c = 'blot_repeat.tif')`, and takes the crop, the gray levels,
+and the scale of the one it replaces.
+
+`vc.compare(old, new)` says what changed between two versions of a figure, or of its file, for your coauthors and for
+the response to the reviewers. These are four of its sentences on the composed figure above, drawn from seven patients
+and then from all twelve:
+
+```
+Panel a: axhline, y: 1.287, was 1.216
+Panel b: the x axis's name: 'PC1: 32.0% variance', was 'PC1: 38.0% variance'
+Panel b: 10 points are new: 'C8', 'C9', 'C10', 'C11', 'C12', 'T8', 'T9', 'T10', 'T11', and 'T12'
+Panel c: heatmap, 10 columns are new: 'T10', 'T12', 'T9', 'T8', 'T11', 'C10', 'C9', 'C8', 'C11', and 'C12'
+```
 
 ## Make it yours
 
