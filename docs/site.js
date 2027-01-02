@@ -220,10 +220,14 @@ document.addEventListener('keydown', (e) => { if (e.key === '/' && !e.target.clo
 // The playground: an example to start from, its code, and its figure
 const play = $('.play')
 if (play) fetch(up + 'examples.json').then((r) => r.json()).then((examples) => {
-  examples = examples.filter((e) => !/matplotlib|seaborn/.test(e.code))
+  // The home page shows its figures without their code
+  examples = examples.filter((e) => !/matplotlib|seaborn/.test(e.code) && e.page !== 'index')
   const figure = el('figure', {className: 'vc'}), code = el('div', {className: 'code'}), pick = el('select', {ariaLabel: 'Example'})
-  const counts = {}
-  examples.forEach((e) => pick.append(el('option', {value: e.id, textContent: e.title + ((counts[e.title] = (counts[e.title] || 0) + 1) > 1 ? ', ' + counts[e.title] : '')})))
+  const groups = {}
+  examples.forEach((e) => {
+    if (!groups[e.page]) pick.append(groups[e.page] = el('optgroup', {label: e.title}))
+    groups[e.page].append(el('option', {value: e.id, textContent: e.part || e.title}))
+  })
   const first = examples.find((e) => e.id === location.hash.slice(1)) || examples.find((e) => e.id === 'charts-ridgeline-1') || examples[0]
   play.append(el('div', {}, pick, code), figure)
   const made = editor(code, figure, own(first.code))

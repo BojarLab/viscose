@@ -190,10 +190,14 @@ def _stretched(op, x, y, sx, sy, dx = 0.0, dy = 0.0):
 
 
 def _extent(ops):
-    """The box (left, bottom, right, top) that ops take on the page, by their paths' points, and a picture's corners."""
+    """The box (left, bottom, right, top) that ops take on the page, by their paths' points, a picture's corners, and
+    a line of text's, from below its descenders to above its accents."""
+    reach = lambda op: sum(op['ttf'].width(op['ttf'].gid(ch)) * op['size'] / 1000.0 + op['char_space'] for ch in
+                           op['text'])
     pts = [_page(op['ctm'], *p) for op in ops for p in (
         [v for s in op['path'] for v in zip(s[1::2], s[2::2])] if op['kind'] == 'path' else
-        [(op['x'], op['y'])] if op['kind'] == 'text' else [(0.0, 0.0), (1.0, 1.0)])]
+        [(op['x'] + u, op['y'] + v * op['size']) for u in (0.0, reach(op)) for v in (-0.3, 1.0)]
+        if op['kind'] == 'text' else [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)])]
     xs, ys = zip(*pts) if pts else ((0.0, ), (0.0, ))
     return min(xs), min(ys), max(xs), max(ys)
 
@@ -205,7 +209,14 @@ def _entries(fig, place, ops, how):
     for name, op in ops.items():
         scope, kind = op.get('scope') or ('page', 'page'), str(op.get('artist') or 'text').split()[0]
         groups.setdefault((scope[0], op.get('artist'), kind), []).append((name, op))
-    drawn = {(scope, str(artist)[5:]) for scope, artist, kind in groups if kind == 'line'}
+    def window(own):
+        # What is drawn from left to right shows through this, as far as the widest stroke of its glow reaches
+        left, bottom, right, top = _extent(own)
+        pad = max([12.0 * k] + [op['line_width'] * _swell(op) / 2 for op in own if op['kind'] == 'path' and
+                                op['stroke']])
+        return left - pad, bottom - pad, right - left + 2 * pad, top - bottom + 2 * pad
+    drawn = {(scope, artist): window([op for _, op in own]) for (scope, artist, kind), own in groups.items() if
+             kind == 'line'}
     # When a line being drawn passes each share of its way, for the points on it
     ways = np.linspace(0.0, 1.0, 101)
     passed = [_ease(v) for v in ways]
@@ -215,15 +226,15 @@ def _entries(fig, place, ops, how):
                                                   (*place[:2], 0.0, 0.0)))
         flat = ax is not None and any(a.get('horizontal') for a in ax.artists if a['kind'] == kind)
         share = lambda x, y: min(max((y - y0) / (h or 1.0) if flat else (x - x0) / (w or 1.0), 0.0), 1.0)
-        whole, parts = _extent([op for _, op in members]), {}
+        whole, parts = (window if kind in DRAW else _extent)([op for _, op in members]), {}
         if kind in GROW and ax is not None:
             # From zero, or from the axis where zero lies beyond it, as all of a stack does
             at, lim, to = (ax._tx, ax.xlim, 0) if flat else (ax._ty, ax.ylim, 1)
             zero = 0.0 if min(lim) <= 0.0 <= max(lim) and getattr(ax, '_%sscale' % 'yx'[flat]) != 'log' else lim[0]
             base = float(at(np.float64(zero))) * k + place[to]
         for name, op in members:
-            parts.setdefault(op.get('part') if kind in OPEN + POP else None, []).append(op)
-        boxes = {part: _extent(own) for part, own in parts.items()}
+            parts.setdefault(op.get('part') if kind in (*OPEN, *POP, 'points') else None, []).append(op)
+        boxes, places = {part: _extent(own) for part, own in parts.items()}, {part: n for n, part in enumerate(parts)}
         for i, (name, op) in enumerate(members):
             left, bottom, right, top = _extent([op])
             x, y, start, end, first, last, curve = (left + right) / 2, (bottom + top) / 2, op, op, 0.8, 1.0, LINEAR
@@ -244,10 +255,8 @@ def _entries(fig, place, ops, how):
                 start = _stretched(op, base, y, 0.001, 1.0) if flat else _stretched(op, x, base, 1.0, 0.001)
                 last, curve = first + 0.55, RISE
             elif kind in DRAW:
-                # Through a window that widens, as far as the widest stroke of its glow reaches
-                pad = 12.0 * k
-                box = lambda u: ((whole[0] - pad, whole[1] - pad, (whole[2] - whole[0] + 2 * pad) * u,
-                                  whole[3] - whole[1] + 2 * pad), (1.0, 0.0, 0.0, 1.0, 0.0, 0.0))
+                # Through a window that widens
+                box = lambda u: ((*whole[:2], whole[2] * u, whole[3]), (1.0, 0.0, 0.0, 1.0, 0.0, 0.0))
                 start, end = (dict(op, clip = [*(op.get('clip') or ()), box(u)]) for u in (0.0, 1.0))
                 first, last, curve = (0.12, 0.92, EASE) if kind == 'band' else (0.0, 0.8, EASE)
             elif kind in OPEN:
@@ -261,13 +270,15 @@ def _entries(fig, place, ops, how):
                 across, down = (((a + c) / 2 - x0) / (w or 1.0), 1.0 - ((b + d) / 2 - y0) / (h or 1.0))
                 first = 0.6 * min(max((across + down) / 2, 0.0), 1.0)
                 start, last, curve = _stretched(op, (a + c) / 2, (b + d) / 2, 0.001, 0.001), first + 0.4, RISE
-            elif kind == 'points' and op['kind'] == 'path' and (scope, str(artist)[7:]) in drawn:
-                # As its line gets there
-                first = 0.8 * float(np.interp(share(x, y), passed, ways))
+            elif kind == 'points' and op['kind'] == 'path' and (line := drawn.get((
+                    scope, op.get('rides') or f"line {op.get('series')}"))):
+                # As the line that it came with, or that has its name, gets there
+                first = 0.8 * float(np.interp((x - line[0]) / line[2], passed, ways))
                 start, last, curve = _stretched(op, x, y, 0.001, 0.001), min(first + 0.2, 1.0), RISE
             elif kind == 'points' and op['kind'] == 'path':
                 # The layers of a point fly together, each point a little before or after its neighbors
-                own = op['part'] if isinstance(op.get('part'), (int, np.integer)) else i
+                own = op['part'] if isinstance(op.get('part'), (int, np.integer)) else (
+                    i if op.get('part') is None else places[op['part']])
                 early = own * 0.6180339887 % 1.0
                 start = _stretched(op, x, y, 1.0, 1.0, 0.0, (y0 if how == 'rise' else y0 + h) - y)
                 # Rising they slow down, in a wave across the axes, and falling they come down as rain does, the further
@@ -300,7 +311,7 @@ class _Film:
                        for f, k in ((f, f._zoom / self.zoom) for f in figures)]
         self.states = [{op['_name']: op for op in _named(f, *place)} for f, place in zip(figures, self.places)]
         # With an entrance, the first figure's axes stand bare before it, and each figure's own marks enter in turn
-        self.entries = [{} for _ in figures]
+        self.entries, self.leaving = [{} for _ in figures], {}
         if how in ENTRANCES:
             self.figures, self.places = [figures[0], *figures], self.places[:1] + self.places
             bare = {}
@@ -314,6 +325,9 @@ class _Film:
             entering = zip(figures, self.places[1:], self.states, self.states[1:])
             self.entries = [{}] + [_entries(f, place, {k: op for k, op in new.items() if k not in old}, how)
                                    for f, place, old, new in entering]
+            # What the last figure shows goes back as it would have come into that one
+            self.leaving = _entries(figures[-1], self.places[-1], {k: op for k, op in self.states[-1].items() if
+                                                                   k not in bare}, how)
         self.order = _merged([list(s) for s in self.states])
 
     def frame(self, i, j, t, dpi):
@@ -324,7 +338,7 @@ class _Film:
         t = _ease(t) if i != j else t
         for name in self.order:
             old, new = self.states[i].get(name), self.states[j].get(name)
-            entry = self.entries[j].get(name) if i < j else next((v[name] for v in self.entries if name in v), None)
+            entry = self.entries[j].get(name) if i < j else self.leaving.get(name) if i > j else None
             if entry and i < j:
                 # Unseen before its own time, and soon in full color, or at its end where it only fades in
                 start, end, first, last, curve = entry
@@ -332,9 +346,8 @@ class _Film:
                 if u > 0.0:
                     ops += [_faded(op, u if start is end else min(u / SHOWN, 1.0))
                             for op in _between(start, end, _ease(u, curve))]
-            elif entry and i > j and new is None and old is not None and entry[0] is not entry[1]:
-                ends = dict(old, clip = entry[1].get('clip'))
-                ops += [_faded(op, 1.0 - t) for op in _between(entry[0], ends, 1.0 - t)]
+            elif entry and entry[0] is not entry[1]:
+                ops += [_faded(op, 1.0 - t) for op in _between(*entry[:2], 1.0 - t)]
             else:
                 ops += _between(old, new, t)
         paper = tuple(u + (v - u) * t for u, v in zip(a.pal.color('paper'), b.pal.color('paper')))

@@ -86,3 +86,12 @@ vc.animate(fig.build('series'), 'build.svg', how = 'rise', hold = 1.2)
 vc.deck(fig, 'talk.pptx', build = 'series')     # a slide for each step
 fig.save('talk.svg', build = 'series')          # steps at a click, in any browser
 ```
+
+## Bring a slide's figure back
+
+Each slide carries the calls and the data of its figure, also after you saved the deck in PowerPoint or took the slide into another talk.
+
+```python
+fig = vc.open('talk.pptx', slide = 2)
+vc.deck(figs, 'handout.pptx', source = False)     # without the data, to hand out
+```

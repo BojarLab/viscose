@@ -954,16 +954,18 @@ def graded(c, pal, xs, ys, at, paint, lw = None, alpha = 1.0):
             held.append(k + turn)
         way.append((float(xs[i]), float(ys[i])))
     way, cuts = np.array(way), cuts + [len(way) - 1]
-    gone = np.r_[0.0, np.cumsum(np.hypot(*np.diff(way, axis = 0).T))]
+    gone, (wx, wy) = np.r_[0.0, np.cumsum(np.hypot(*np.diff(way, axis = 0).T))], way.T
     # Opaque stretches run a hair into each other along the line, as flush ends would let the page through; round ones
     # would pile up on its edges
     over, runs = 0.3 if alpha >= 1.0 else 0.0, {}
-    for k, i, j in zip(held, cuts[:-1], cuts[1:]):
-        lo, hi = max(gone[i] - over, 0.0), min(gone[j] + over, gone[-1])
-        if hi > lo:
-            inner = (gone > lo) & (gone < hi)
-            inner = np.r_[lo, gone[inner], hi]
-            runs.setdefault(k, []).append(tuple(np.interp(inner, gone, v) for v in way.T))
+    starts, stops = np.maximum(gone[cuts[:-1]] - over, 0.0), np.minimum(gone[cuts[1:]] + over, gone[-1])
+    inner = zip(np.searchsorted(gone, starts, 'right').tolist(), np.searchsorted(gone, stops).tolist())
+    # Each stretch runs from where it starts over the line's points to where it stops
+    tips = [np.interp(at, gone, v) for v in (wx, wy) for at in (starts, stops)]
+    for k, (i, j), x0, x1, y0, y1, there in zip(held, inner, *tips, stops > starts):
+        if there:
+            runs.setdefault(k, []).append((np.concatenate(([x0], wx[i:j], [x1])),
+                                           np.concatenate(([y0], wy[i:j], [y1]))))
     if not runs:
         return
     steps = [(tuple(paint((k + 0.5) / GRADES)), found) for k, found in sorted(runs.items())]

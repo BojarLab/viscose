@@ -39,7 +39,7 @@ fig.save('recovery.svg', themes = True, interactive = True)
 fig.save('recovery.pptx')
 ```
 
-Every file carries the figure itself, so `vc.open('recovery.pdf')` brings it back a year later, in any palette and at any size.
+Each of these files carries the figure itself, so `vc.open('recovery.pdf')` brings it back a year later, in any palette and at any size.
 
 ## Hand it a table
 

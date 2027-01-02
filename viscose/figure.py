@@ -1,4 +1,4 @@
-"""Figure: lays out axes, draws through glycorender's display list and writes PNG, PDF, or SVG."""
+"""Figure: lays out axes, draws through glycorender's display list and writes PNG, PDF, SVG, EPS, or TIFF."""
 import ast
 import base64
 import builtins
@@ -144,10 +144,10 @@ _legibles = {}
 # The palettes a file or a script names, which any viscose that opens it has
 SHIPPED = {p.name: p for p in (LUMEN, COUTURE, POSTER, AURA, RELIEF, EMBER)}
 # A figure's source, the calls and data that drew it, travels in its own file as JSON in this format, under this name
-# and type: in a PDF as an attachment, in an SVG as base64 in a <metadata>, and in a PNG as a chunk of this type. Arrays
-# up to SOURCE_JSON values are JSON numbers, which deflate as tightly as bytes on real data; larger ones follow the JSON
-# as bytes, since JSON takes a second per 200,000 floats. A source past SOURCE_FLOOR bytes, deflated, that is larger
-# than the rest of its file stays out unless asked for
+# and type: in a PDF as an attachment, in an SVG as base64 in a <metadata>, in a PNG as a chunk of this type, and on a
+# slide as its figure's data. Arrays up to SOURCE_JSON values are JSON numbers, which deflate as tightly as bytes on
+# real data; larger ones follow the JSON as bytes, since JSON takes a second per 200,000 floats. A source past
+# SOURCE_FLOOR bytes, deflated, that is larger than the rest of its file, or than its slide, stays out unless asked for
 SOURCE_FORMAT, SOURCE_NAME, SOURCE_MIME, SOURCE_CHUNK = 1, 'figure-source.json', 'application/vnd.viscose+json', b'vcSc'
 SOURCE_JSON, SOURCE_FLOOR = 10000, 1 << 16
 # In a TIFF, the source is a private tag, in the range TIFF leaves to private use, and in an EPS comment lines with this
@@ -183,7 +183,8 @@ THEME_LIGHT, THEME_DARK, THEME_PREFIX = 'vl', 'vd', '\x01'
 # How glycorender has a browser draw an image, by its single pixels
 SVG_PIXELATED = ' style="image-rendering:pixelated"'
 # What an op notes about what drew it, for PowerPoint and an interactive SVG, which is the same in either theme
-TAGS = ('scope', 'artist', 'part', 'name', 'line', 'glyph', 'hover', 'series', 'hit', 'grip', 'tick', 'call', 'page')
+TAGS = ('scope', 'artist', 'part', 'name', 'line', 'glyph', 'hover', 'series', 'hit', 'grip', 'tick', 'call', 'page',
+        'rides')
 # How far everything else in a panel fades while an interactive SVG lights up what the pointer names
 HOVER_FADE = 0.2
 # The share of a held page's height, subtitle included, to which a title too long for one line shrinks, and the share
@@ -1051,10 +1052,10 @@ def _decode(v, arrays, axes, functions, images = None):
     return {k: dec(u) for k, u in v.items()}
 
 
-def _carried(made, force, size):
+def _carried(made, force, size, beside = 'the file'):
     """The source a file takes, as (JSON with its tail, that deflated), from the future `made`, and why it stays out
-    if it does: it cannot be written, or, unless `force`, it is past SOURCE_FLOOR and larger than the file without it,
-    whose size `size` gives when asked."""
+    if it does: it cannot be written, or, unless `force`, it is past SOURCE_FLOOR and larger than what it goes with, the
+    file without it or its slide, whose size `size` gives when asked."""
     if made is None:
         return None, None
     try:
@@ -1064,7 +1065,7 @@ def _carried(made, force, size):
             raise
         return None, f"the figure's source stays out of the file, as {e}"
     if not force and len(packed) > SOURCE_FLOOR and len(packed) > size():
-        return None, (f"the figure's source ({len(packed) / 1024:.0f} kB) is larger than the file and stays out of it; "
+        return None, (f"the figure's source ({len(packed) / 1024:.0f} kB) is larger than {beside} and stays out of it; "
                       'source = True keeps it')
     return (raw, packed), None
 
@@ -2858,6 +2859,11 @@ class Figure:
             elif prop == 'shown':
                 if not value:
                     drop.add(e.call)
+                    # With the last marks on a color scale goes the bar that shows it
+                    scaled = {a.get('call') for a in ax.artists if a.get('mapped') or a['kind'] == 'heat'}
+                    if scaled == {e.call}:
+                        drop |= {i for i, (a, name, _, _) in enumerate(calls) if name == 'colorbar' and a._cbar and
+                                 a._cbar['source'] is ax}
             elif prop == 'highlight':
                 highlit(e.call, list(value) if value else None)
             elif prop == 'color' and e.kind == 'marks' and e.key is not None:
@@ -3221,10 +3227,13 @@ class Figure:
         if not self.axes:
             raise ValueError('A legend needs axes whose series it names')
         of = list(self.axes) if of is None else self._own(of)
+        own = {k: v for k, v in dict(entries = entries, columns = columns, width = width, size = size, ha = ha,
+                                     emphasis = emphasis).items() if v is not None}
+        own.update({} if unit == 'mm' else {'unit': unit})
         if loc == 'title':
             # Each axes looks for its own series in the titles
             for ax in of:
-                ax.legend('title', glyphs = glyphs)
+                ax.legend('title', glyphs = glyphs, **own)
             return self
         def box(ax):
             # Its left, top, right, and bottom, counted down the page, in cells or in the unit it was placed in
@@ -3237,9 +3246,7 @@ class Figure:
         corner = min([ax for ax in of if ax._cell] or [ax for ax in of if not ax._inset] or of, key = lambda ax: (
             0 if ax._inset else {'right': (-box(ax)[2], box(ax)[1]), 'below': (-box(ax)[3], box(ax)[0]),
                                  'above': (box(ax)[1], box(ax)[0])}.get(loc if isinstance(loc, str) else None, 0)))
-        corner.legend(loc, glyphs = glyphs, of = of, **{k: v for k, v in dict(
-            entries = entries, columns = columns, width = width, size = size, ha = ha, emphasis = emphasis).items()
-            if v is not None}, **({} if unit == 'mm' else {'unit': unit}))
+        corner.legend(loc, glyphs = glyphs, of = of, **own)
         return self
 
     def text(self, x, y, s, size = None, color = 'ink', bold = None, ha = 'left', va = 'baseline', rotation = 0.0,
@@ -4281,18 +4288,18 @@ class Figure:
         vc.deck). `dpi` and `background` are for PNG and TIFF, and `dpi` for what EPS draws as an image (see to_eps), as
         PDF, SVG, and PowerPoint are vector on the palette's page; `compression` is a TIFF's (see to_tiff). `press`
         makes a PDF a PDF/X-4 in that press's CMYK, an EPS and a TIFF that press's CMYK, and a PNG its soft proof (see
-        to_pdf), which SVG, a screen format, has no place for. A PNG, PDF, SVG, EPS, or TIFF carries the figure's
-        source, the calls and data that drew it, as JSON: vc.open brings
-        the figure back from the file alone, in another palette, dark, or at a journal's column width, and anyone can
-        read its numbers. A figure's source takes a few kB, and is written while the page draws. source = False leaves
-        it out, as a PDF/X does, which is the page alone for print; a source past 64 kB that is larger than the rest of
-        the file, such as of 100,000 points, stays out with a warning, unless source = True. themes = True makes an SVG
-        follow its reader's light or dark mode, or the theme switch of the page that `dark_when` names, and
-        interactive = True gives it hover text and linked highlighting (see to_svg). `medium` lays the figure out for
-        where it is seen and prints it at that size (see for_medium), its PNG at the medium's resolution unless `dpi`
-        says otherwise (by default 300), and `responsive` gives an SVG further layouts for smaller screens (see
-        to_svg). `build` reveals the figure in steps (see build): a slide each in PowerPoint, which Morph carries into
-        the next, or an SVG that steps through them at a click or an arrow key, and plays them as an <img>."""
+        to_pdf), which SVG, a screen format, has no place for. Every file carries the figure's source, the calls and
+        data that drew it, as JSON: vc.open brings the figure back from the file alone, in another palette, dark, or at
+        a journal's column width, and anyone can read its numbers. A figure's source takes a few kB, and is written
+        while the page draws. source = False leaves it out, as a PDF/X does, which is the page alone for print; a source
+        past 64 kB that is larger than the rest of the file, such as of 100,000 points, stays out with a warning, unless
+        source = True. themes = True makes an SVG follow its reader's light or dark mode, or the theme switch of the
+        page that `dark_when` names, and interactive = True gives it hover text and linked highlighting (see to_svg).
+        `medium` lays the figure out for where it is seen and prints it at that size (see for_medium), its PNG at the
+        medium's resolution unless `dpi` says otherwise (by default 300), and `responsive` gives an SVG further layouts
+        for smaller screens (see to_svg). `build` reveals the figure in steps (see build): a slide each in PowerPoint,
+        which Morph carries into the next, or an SVG that steps through them at a click or an arrow key, and plays them
+        as an <img>."""
         if medium is not None:
             return self.for_medium(medium).save(path, dpi, background, press, source, themes, interactive, dark_when,
                                                 responsive = responsive, compression = compression, build = build)
@@ -4300,19 +4307,17 @@ class Figure:
         path = Path(path)
         suffix = path.suffix.lower()
         if build is not None:
-            taken = [name for name, v in (('press', press), ('source', source), ('themes', themes), ('interactive',
-                     interactive), ('dark_when', dark_when), ('responsive', responsive), ('compression', compression))
-                     if v]
+            taken = [name for name, v in (('press', press), ('source', source and suffix != '.pptx'),
+                     ('themes', themes), ('interactive', interactive), ('dark_when', dark_when),
+                     ('responsive', responsive), ('compression', compression)) if v]
             if taken:
                 raise ValueError(f'A build-up is its steps in motion, which take no {" or ".join(taken)}')
-            if suffix == '.pptx':
-                from .drawingml import deck
-                return deck(self.build(build), path)
-            if suffix != '.svg':
+            if suffix not in ('.pptx', '.svg'):
                 raise ValueError('A build-up is a slide per step or an SVG that steps through them; save it as .pptx '
                                  'or .svg, or play it as a PNG or an MP4 with vc.animate(fig.build(...), path)')
-            from .motion import animate
-            return animate(self.build(build), path, loop = False, step = True)
+            if suffix == '.svg':
+                from .motion import animate
+                return animate(self.build(build), path, loop = False, step = True)
         if themes and suffix != '.svg':
             raise ValueError('Only an SVG carries both themes, as CSS; a PNG or a PDF is one page, so draw it in the '
                              "palette's dark version for a dark one")
@@ -4328,11 +4333,14 @@ class Figure:
             raise ValueError('A slide is for screens and has no CMYK; for print, save a PDF with press')
         if dark_when is not None and suffix != '.svg':
             raise ValueError('dark_when names when the dark theme of an SVG in both themes shows; save it as .svg')
-        if source and (suffix == '.pptx' or press and suffix == '.pdf'):
-            raise ValueError('A slide and a PDF/X hold the page alone; a PNG, PDF, SVG, EPS, or TIFF carries the '
-                             "figure's source")
+        if source and press and suffix == '.pdf':
+            raise ValueError("A PDF/X holds the page alone; every other file carries the figure's source")
         if suffix == '.pptx':
-            path.write_bytes(self.to_pptx())
+            from .drawingml import packed
+            data, left = packed([self] if build is None else self.build(build), source = source)
+            for why in left:
+                warnings.warn(f'{path.name}: {why}', stacklevel = 2)
+            path.write_bytes(data)
             return path
         if suffix not in ('.png', '.pdf', '.svg', '.eps', '.tif', '.tiff'):
             raise ValueError(f'Unsupported format {suffix!r}; use .png, .pdf, .svg, .eps, .tif, or .pptx' if suffix else
@@ -4507,7 +4515,9 @@ def facet(data, kind, col = None, row = None, wrap = None, col_order = None, row
     # What a part of the table cannot know: all levels of hue with their colors, all categories, and all scales
     if 'legend' in takes:
         kwargs = {'legend': False, **kwargs}
-    if 'hue' in held and not (_numeric(held['hue']) and 'vmin' in takes and len(np.unique(_floats(held['hue']))) > 8):
+    # Many numbers color points by a scale, and lines each in a color of their own
+    scaled = 'vmin' in takes and kind != 'plot' and 'hue' in held and _numeric(held['hue'])
+    if 'hue' in held and not (scaled and len(np.unique(_floats(held['hue']))) > 8):
         levels, colors = _levels(held['hue'], kwargs.get('hue_order'))[1], kwargs.get('colors')
         if not isinstance(colors, dict):
             colors = dict(zip(levels, itertools.cycle(fig.pal.contrast(len(levels)) if colors is None else colors)))
@@ -4818,7 +4828,7 @@ def compose(mosaic, figures = None, figsize = None, palette = None, unit = 'in',
     bottoms, and a legend that a later panel repeats shows once, there. `mosaic` is a list of figures for one row, or a
     list of rows of figures, where one figure repeated over a rectangle of cells spans them and None leaves a cell
     empty, such as [[volcano, heatmap], [pca, pca]]; or, as in subplot_mosaic, rows of labels such as 'ab;cc' with the
-    figures by label in `figures`, '.' for an empty cell. A figure can also be the PNG, PDF, or SVG file viscose saved
+    figures by label in `figures`, '.' for an empty cell. A figure can also be the file that viscose saved
     it to, as such a file carries its source (see open), so figures that glycowork's functions saved compose as they
     are. Any other TIFF, PNG, JPEG, or SVG file is a panel that shows that picture with its pixels untouched, as
     vc.picture makes it, which also crops it and takes its scale bar, lanes, and labels. Without a `figsize`, in inches
@@ -5265,8 +5275,8 @@ def clustermap(data, xticklabels = None, yticklabels = None, method = 'average',
     return fig, fig.axes[0]
 
 
-def _source_in(data):
-    """The source that the bytes of a file carry, or None."""
+def _source_in(data, slide = None):
+    """The source that the bytes of a file carry, or None; of a deck that carries several, the one on `slide`."""
     raw = None
     if data[:4] == b'%PDF':
         # The last such attachment, as an edited PDF appends; a stream is never inside an object stream, so its
@@ -5296,25 +5306,39 @@ def _source_in(data):
     elif data[:10] == b'%!PS-Adobe':
         lines = [v[len(SOURCE_EPS):] for v in data.split(b'\n') if v.startswith(SOURCE_EPS.encode('ascii'))]
         raw = zlib.decompress(base64.b64decode(b''.join(lines))) if lines else None
+    elif data[:4] == b'PK\x03\x04':
+        # By the slide's number, or where a slide holds several, by that and the figure's own there
+        found = {n if len(own) == 1 else (n, k): v for n, own in importlib.import_module(
+            '.drawingml', __package__).sources(data).items() for k, v in enumerate(own, 1)}
+        if slide is None and len(found) > 1 or slide is not None and slide not in found:
+            raise ValueError((f'This deck holds {len(found)} figures' if slide is None else
+                              f'No figure that viscose saved is on slide {slide}') + (
+                                  f"; vc.open's slide picks one of {_listed(map(str, found))}" if found else ''))
+        raw = next(iter(found.values()), None) if slide is None else found[slide]
     else:
         found = re.search(rb'<metadata id="viscose-source">([A-Za-z0-9+/=\s]*)</metadata>', data)
         raw = zlib.decompress(base64.b64decode(found.group(1))) if found else None
     return raw
 
 
-def open(file, palette = None, size = None, unit = 'in', functions = None, medium = None):
-    """A figure back from a PDF, SVG, PNG, EPS, or TIFF that viscose saved, from the calls and data it carries (see
-    Figure.save), with no script needed: as it was drawn, or in another `palette`, such as a name, a dark version, or a
-    palette with larger type through dataclasses.replace, at another `size`, (width, height) in inches or with unit =
-    'mm' in millimeters, such as a journal's column, or for a `medium`, such as 'nature-1', a journal's column with its
-    type (see Figure.for_medium). The file can also come as its bytes. Nothing in a file runs as code: it names Axes'
-    plot methods and holds JSON and arrays, so a function that a plot call took, such as a heatmap's `fmt`, comes back
-    only from `functions`, a dict by the name the error gives."""
+def open(file, palette = None, size = None, unit = 'in', functions = None, medium = None, slide = None):
+    """A figure back from a PDF, SVG, PNG, EPS, TIFF, or PowerPoint file that viscose saved, from the calls and data it
+    carries (see Figure.save), with no script needed: as it was drawn, or in another `palette`, such as a name, a dark
+    version, or a palette with larger type through dataclasses.replace, at another `size`, (width, height) in inches or
+    with unit = 'mm' in millimeters, such as a journal's column, or for a `medium`, such as 'nature-1', a journal's
+    column with its type (see Figure.for_medium). The file can also come as its bytes. Nothing in a file runs as code:
+    it names Axes' plot methods and holds JSON and arrays, so a function that a plot call took, such as a heatmap's
+    `fmt`, comes back only from `functions`, a dict by the name the error gives. Of a deck with several figures, `slide`
+    is the slide of the one to open, counted from 1, also in a deck that the slide was copied into; where a slide holds
+    several, it is (slide, figure), such as (3, 2), from the back of the slide to its front. The figure comes back as
+    viscose drew it, without what was changed in PowerPoint."""
     data = bytes(file) if isinstance(file, (bytes, bytearray, memoryview)) else Path(file).read_bytes()
-    raw = _source_in(data)
+    if slide is not None and data[:4] != b'PK\x03\x04':
+        raise ValueError('slide picks a figure of a PowerPoint deck, and this file is none')
+    raw = _source_in(data, slide)
     if raw is None:
         raise ValueError('This file carries no figure source: it was saved with source = False or as a PDF/X, by '
-                         'another program, or before viscose 0.3.0, or an editor dropped it')
+                         'another program, or before viscose 0.3.0, or 0.5.0 for a slide, or an editor dropped it')
     text_part, _, tail = raw.partition(b'\n')
     head = json.loads(text_part)
     if head.get('format', 0) > SOURCE_FORMAT:
@@ -5469,7 +5493,8 @@ def plot(data, kind = 'line', **kwargs):
         raise ValueError(f"pandas' kind of plot has to be one of {', '.join(PANDAS_KINDS)}, got {kind!r}")
     for key, v in kwargs.items():
         if kind not in PANDAS_OWN.get(key, PANDAS_KINDS) and v is not None and v is not False:
-            raise ValueError(f"viscose's {kind} plots take no {key}, which is for {_listed(PANDAS_OWN[key])}")
+            raise ValueError(f"viscose's {kind} plots take no {key}, which is for {_listed(PANDAS_OWN[key])}" + (
+                ', while ax.plot(x, y, c = ...) colors a line along its way' if (kind, key) == ('line', 'c') else ''))
     o = {{'linewidth': 'lw', 'markersize': 'ms', 'linestyle': 'ls'}.get(k, k): v for k, v in kwargs.items()}
     for key, why in (('table', 'viscose draws no table under a plot'),
                      ('secondary_y', 'viscose draws one y axis per plot; subplots = True gives each column its own'),

@@ -6,13 +6,16 @@ api: vc.open, fig.with_data, fig.edit, fig.to_code, vc.compare
 ---
 ## Open it
 
-Each PDF, PNG, SVG, or slide that viscose saves carries the calls and the data that drew it, in a few kilobytes. `vc.open` brings the figure back, in any palette and at any size.
+Each PDF, SVG, PNG, EPS, TIFF, and PowerPoint file that viscose saves carries the calls and the data that drew it, in a few kilobytes. `vc.open` brings the figure back, in any palette and at any size.
 
 ```python
 fig = vc.open('figure_2.pdf')
 fig = vc.open('figure_2.pdf', 'couture')
 fig = vc.open('figure_2.pdf', medium = 'nature-1')
+fig = vc.open('talk.pptx', slide = 3)     # the figure on a deck's third slide
 ```
+
+A slide keeps its figure when you save the deck in PowerPoint or reuse the slide in another deck. The figure comes back as viscose drew it, without what you changed in PowerPoint.
 
 The numbers are there for anyone who reads the file. `fig.save('figure.pdf', source = False)` leaves them out.
 

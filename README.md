@@ -359,7 +359,7 @@ fig.save('proof.png', press = True)
 | **SVG hooks** | `gid` on `arrow` and `scatter` names elements for hover text and scripting |
 | **Names** | `names` on `scatter`, `boxplot`, `stripplot`, `violinplot`, `barplot`, `pointplot`, and `lineplot` labels each point, on `stem` and `vlines` each peak (None for one without a name), and on `heatmap` each row and column, which draws nothing but lets slate show what is under the mouse, `highlight` find them, and an interactive SVG light up the same sample in every panel; `name` on `annotate` and `plot` ties a label or its leader line to the mark it belongs to, so that they light up together |
 | **Palettes** | `fig.in_palette('aura')` gives the same figure in another palette, exactly as if it had been drawn in that one, shades taken from `fig.pal` included |
-| **Source** | Every file `fig.save` writes carries the figure's own calls and data, a few kB of JSON, and `vc.open('fig3.pdf')` brings the figure back from that file alone: `vc.open('fig3.pdf', 'couture')` in another palette, `vc.open('fig3.pdf', 'aura-dark')` dark, `vc.open('fig3.pdf', size = (89, 70), unit = 'mm')` at a journal's column width, exactly as if drawn that way, and the numbers are there for anyone to read, as the PDF's attachment `figure-source.json`, and `fig.to_code()` turns it into a script; `source = False` leaves it out |
+| **Source** | Every PDF, SVG, PNG, EPS, TIFF, and PowerPoint file `fig.save` writes carries the figure's own calls and data, a few kB of JSON, and `vc.open('fig3.pdf')` brings the figure back from that file alone: `vc.open('fig3.pdf', 'couture')` in another palette, `vc.open('fig3.pdf', 'aura-dark')` dark, `vc.open('fig3.pdf', size = (89, 70), unit = 'mm')` at a journal's column width, exactly as if drawn that way, and the numbers are there for anyone to read, as the PDF's attachment `figure-source.json`; each slide of a deck carries its own figure, which `vc.open('talk.pptx', slide = 2)` brings back, and `fig.to_code()` turns it into a script; `source = False` leaves it out |
 | **For the journal** | `fig.source_data('data.xlsx')` writes the numbers behind every panel and returns them as `{sheet: {table: {column: values}}}`, which `pandas.DataFrame` takes table by table, `vc.source_data` does so for a whole paper, and `fig.legend_text()` drafts what the legend has to define, from `test`, `n`, `errorbar`, and the cutoffs in `stars` where the figure does not hold them |
 | **State** | None hidden: a figure is an object, with no current figure and nothing to close |
 
@@ -369,8 +369,8 @@ fig.save('proof.png', press = True)
 panel is drawn anew from the calls that made it, so it keeps everything it was given, glyphs, highlights, and a
 clustermap's trees included, in one palette and on one page laid out as a whole: every plot's labels take exactly
 their room, a figure's own grid, a clustermap's too, fits into its cell, plots line up across panels at their left
-edges, tops, and bottoms, and a legend that several panels repeat shows once. Every file viscose saves carries its
-source, so the files themselves compose. Panels take their letters, a, b, c, in reading
+edges, tops, and bottoms, and a legend that several panels repeat shows once. Every PDF, SVG, PNG, EPS, TIFF, and slide
+that viscose saves carries its source, so the files themselves compose. Panels take their letters, a, b, c, in reading
 order, with each figure's title as its heading, and a composed figure can be a panel of another.
 
 ```python
@@ -586,7 +586,8 @@ vc.deck(figs, 'talk.pptx')
 
 Below is [such a deck](https://github.com/BojarLab/viscose/raw/main/examples/readme/talk.pptx) as PowerPoint plays it:
 human milk oligosaccharides on days 1, 4, and 14 of lactation, then the most abundant colorectal N-glycans in sample
-order and clustered. Five widescreen slides take 0.2 s and 45 kB.
+order and clustered. Five widescreen slides take 0.3 s and 64 kB, their data included, so `vc.open('talk.pptx', slide = 4)`
+brings the heatmap back.
 
 <p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/talk.webp" alt="PowerPoint playing a viscose deck: bars of milk oligosaccharides with glycan drawings as ticks grow and shrink from day to day of lactation, and the cells of a heatmap of colorectal N-glycans fly to their places in a clustermap" width="100%"></p>
 

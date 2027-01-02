@@ -56,7 +56,7 @@ heat, _ = vc.clustermap(z, title = 'N-glycans, clustered', colorbar_label = 'z-s
 fig = vc.compose([[pca, heat], [bars, heat]], figsize = (11, 8), palette = 'lumen')
 ```
 
-Files work as well as figures, since every file that viscose saves carries its figure. So do a TIFF from the microscope, a PNG, or an SVG from another program.
+Files work as well as figures, since every PDF, SVG, PNG, EPS, TIFF, and slide that viscose saves carries its figure. So do a TIFF from the microscope, a PNG, or an SVG from another program.
 
 ```python
 fig = vc.compose([['volcano.pdf', 'motifs.pdf'], ['blot.tif', 'scheme.svg']],

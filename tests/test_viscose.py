@@ -1,3 +1,4 @@
+import copy
 import dataclasses
 import itertools
 import math
@@ -6550,7 +6551,7 @@ def test_a_table_with_two_columns_of_one_name_comes_back(tmp_path):
 
 def test_saving_says_what_a_format_cannot_hold(tmp_path):
     fig = _lines()
-    for name, kw in (('a', {}), ('a.pptx', {'source': True}), ('a.pdf', {'source': True, 'press': True}),
+    for name, kw in (('a', {}), ('a.pptx', {'source': True, 'press': True}), ('a.pdf', {'source': True, 'press': True}),
                      ('a.png', {'dark_when': 'body.x'}), ('a.svg', {'build': 'series', 'themes': True})):
         with pytest.raises((TypeError, ValueError)):
             fig.save(tmp_path / name, **kw)
@@ -7608,6 +7609,20 @@ def test_drawings_title_the_panels_of_a_facet(name, tmp_path):
         ax.set_title('a', glyph = 'pearls')
 
 
+def test_lines_of_many_numbers_keep_their_colors_across_panels():
+    rows = [(site, mouse, t, mouse + t) for site, mice in (('North', range(1, 10)), ('South', range(5, 14)))
+            for mouse in mice for t in range(3)]
+    table = dict(zip(('site', 'mouse', 't', 'y'), map(list, zip(*rows))))
+    fig, axes = vc.facet(table, 'plot', col = 'site', x = 't', y = 'y', hue = 'mouse')
+    north, south = ({name: rgb for name, rgb, *_ in ax.legend_items} for ax in np.ravel(axes))
+    assert len(north) == 13 and north == south
+    # While points take many numbers as one scale
+    assert not vc.facet(table, 'scatter', col = 'site', x = 't', y = 'y', hue = 'mouse')[1][0].legend_items
+    # Each panel's alt text reads the axis that they share
+    assert fig.alt_text.count('y: y, from') == 1 and len(set(re.findall(r'y: (?:y, )?(from \S+ to [^.]+)\.',
+                                                                       fig.alt_text))) == 1
+
+
 def test_wrong_facets_raise():
     t = in_long_form()
     for kwargs, said in ((dict(kind = 'scatter'), 'splits a table'),
@@ -7734,8 +7749,7 @@ def test_fits_and_densities_draw_in_every_format_and_come_back(name, tmp_path):
     for ext in ('png', 'pdf', 'svg', 'pptx', 'eps', 'tiff'):
         fig.save(tmp_path / f'f.{ext}')
     for ext in ('png', 'pdf', 'svg', 'pptx'):
-        if ext != 'pptx':
-            assert vc.open(tmp_path / f'f.{ext}').to_svg() == svg
+        assert vc.open(tmp_path / f'f.{ext}').to_svg() == svg
     spelled = {}
     exec(fig.to_code(), spelled)
     assert spelled['fig'].to_svg() == svg and '<svg' in fig.to_svg(interactive = True)
@@ -9979,8 +9993,7 @@ def test_pictures_come_back_from_files_and_code(tmp_path):
         again = path.read_bytes()
         fig.save(path)
         assert path.read_bytes() == again, name
-        if name != 'a.pptx':
-            assert vc.open(path).to_png(90) == want, name
+        assert vc.open(path).to_png(90) == want, name
     for given in ({}, dict(themes = True), dict(interactive = True), dict(responsive = ['phone'])):
         assert fig.to_svg(**given).count('<image') >= 2
     assert fig.in_palette('poster').to_png(90) == _pictured('poster').to_png(90)
@@ -11122,6 +11135,81 @@ def test_a_schematic_builds_up_by_highlights_with_its_plots_following():
     first, last = fig.build([['Run'], None])
     assert first.axes[0]._focus == {'Run'} and all(a._focus is None for a in first.axes[1:])
     assert last.to_svg() == fig.to_svg()
+
+
+def test_slides_carry_their_figures(tmp_path, monkeypatch):
+    def draw(top, palette = 'lumen'):
+        fig, ax = vc.subplots(figsize = (4, 3), palette = palette)
+        ax.bar(['a', 'b'], [1, top], label = 'one')
+        ax.plot(['a', 'b'], [top, 1], label = 'two')
+        ax.set_title('Top & <b> %d' % top)
+        return fig
+    fig, other = draw(3), draw(5, 'ember')
+    path = fig.save(tmp_path / 'one.pptx')
+    data = path.read_bytes()
+    assert fig.save(path).read_bytes() == data
+    assert vc.open(path).to_png(60) == vc.open(data, slide = 1).to_png(60) == fig.to_png(60)
+    assert vc.open(path, 'couture').to_svg() == fig.in_palette('couture').to_svg()
+    assert vc.compare(path, fig) == [] and vc.compare(path, other) == vc.compare(fig, other)
+    assert vc.compose([[path, other]]).to_svg() == vc.compose([[fig, other]]).to_svg()
+    # Without its source a file holds exactly the slide, as bytes do unless asked
+    assert fig.save(tmp_path / 'bare.pptx', source = False).read_bytes() == fig.to_pptx() == vc.deck(fig)
+    assert vc.deck(fig, source = True) == data
+    with pytest.raises(ValueError, match = 'carries no figure source'):
+        vc.open(tmp_path / 'bare.pptx')
+    with pytest.raises(ValueError, match = 'PowerPoint deck'):
+        vc.open(fig.save(tmp_path / 'a.pdf'), slide = 1)
+    # The parts that PowerPoint asks for: the presentation lists each source as its slide does
+    deck = vc.deck([fig, other, fig], tmp_path / 'deck.pptx')
+    parts, slides, _ = _deck(deck.read_bytes())
+    for n, slide in enumerate(slides, 1):
+        assert slide.count('<p:custData r:id="rIdc"/>') == 1
+        assert f'"../../customXml/item{n}.xml"' in parts[f'ppt/slides/_rels/slide{n}.xml.rels'].decode()
+        assert f'"../customXml/item{n}.xml"' in parts['ppt/_rels/presentation.xml.rels'].decode()
+        assert f'"/customXml/itemProps{n}.xml"' in parts['[Content_Types].xml'].decode()
+    assert len(set(re.findall(r'itemID="([^"]+)"', ''.join(v.decode() for k, v in parts.items() if 'Props' in k)))) == 3
+    assert vc.open(deck, slide = 2).to_png(60) == other.to_png(60) and vc.open(deck, slide = 3).to_svg() == fig.to_svg()
+    with pytest.raises(ValueError, match = "holds 3 figures; vc.open's slide picks one of 1, 2, and 3"):
+        vc.open(deck)
+    with pytest.raises(ValueError, match = 'on slide 4'):
+        vc.open(deck, slide = 4)
+    steps = fig.build('series')
+    built = fig.save(tmp_path / 'build.pptx', build = 'series')
+    assert [vc.open(built, slide = i).to_png(60) for i in range(1, len(steps) + 1)] == [v.to_png(60) for v in steps]
+    # A source larger than its slide stays out, and the warning says of which slides
+    monkeypatch.setattr(vc.figure, 'SOURCE_FLOOR', 1000)
+    large, ax = vc.subplots()
+    ax.heatmap(np.random.default_rng(0).normal(size = (150, 150)))
+    with pytest.warns(UserWarning, match = 'on slides 2 and 3, .* larger than its slide .* source = True keeps it'):
+        mixed = vc.deck([fig, large, large], tmp_path / 'mixed.pptx')
+    assert vc.open(mixed).to_png(60) == fig.to_png(60)
+    kept = vc.deck([fig, large], tmp_path / 'kept.pptx', source = True)
+    assert vc.open(kept, slide = 2).to_png(60) == large.to_png(60)
+
+
+def test_figures_come_back_from_a_deck_that_others_changed(tmp_path):
+    pptx = pytest.importorskip('pptx')
+    figs = [vc.subplots(figsize = (4, 3), palette = p)[0] for p in ('lumen', 'aura', 'poster')]
+    for i, fig in enumerate(figs):
+        fig.axes[0].bar(['a', 'b'], [1, 2 + i])
+    path = vc.deck(figs, tmp_path / 'deck.pptx')
+    # Slides count as they stand in the deck, whatever their files are called, and one may hold two figures
+    deck = pptx.Presentation(str(path))
+    order = deck.slides._sldIdLst
+    order.insert(0, order[2])
+    deck.slides.add_slide(deck.slide_layouts[0])
+    first, last = deck.slides[0], deck.slides[1]
+    last.part.relate_to(first.part.rels['rIdc'].target_part, first.part.rels['rIdc'].reltype)
+    extra = next(r.rId for r in last.part.rels.values() if r.target_part is first.part.rels['rIdc'].target_part)
+    shape = copy.deepcopy(first.shapes[0]._element)
+    shape.xpath('.//p:custData')[0].set(next(k for k in shape.xpath('.//p:custData')[0].attrib), extra)
+    last.shapes._spTree.append(shape)
+    deck.save(str(path))
+    assert vc.open(path, slide = 1).to_png(60) == figs[2].to_png(60)
+    assert vc.open(path, slide = (2, 1)).to_png(60) == figs[0].to_png(60)
+    assert vc.open(path, slide = (2, 2)).to_png(60) == figs[2].to_png(60)
+    with pytest.raises(ValueError, match = r'1, \(2, 1\), \(2, 2\), and 3'):
+        vc.open(path, slide = 2)
 
 
 def test_steps_and_arrows_are_named_shapes_in_powerpoint(tmp_path):
@@ -12340,6 +12428,8 @@ def test_a_band_takes_steps_of_its_own():
     spelled = {}
     exec(fig.to_code(), spelled)
     assert spelled['fig'].to_svg() == fig.to_svg() and fig.with_data(fig).to_svg() == fig.to_svg()
+    opaque = vc.subplots()[1].fill_between(x, [x - 2, x - 1], [x + 2, x + 1], alpha = 1.0).figure
+    assert all(op['fill_alpha'] < 1.0 for op in opaque.display_list() if op.get('mark'))
     with pytest.raises(ValueError, match = 'widest in'):
         ax.fill_between(x, [x - 1, x - 2], [x + 1, x + 2])
     with pytest.raises(ValueError, match = 'as many'):
@@ -12373,6 +12463,34 @@ def test_a_line_takes_the_colors_of_a_value_along_its_way(tmp_path):
         vc.subplots()[1].plot(in_long_form(), x = 'x', y = 'y', hue = 'state', c = 'mass')
 
 
+@pytest.mark.parametrize('kind', ['plot', 'scatter'])
+def test_a_color_bar_of_dates_shows_dates(kind, tmp_path):
+    x, days = np.arange(8.0), np.datetime64('2026-01-01') + 9 * np.arange(8)
+    fig, axes = vc.subplots(1, 2, figsize = (8, 3))
+    getattr(axes[0], kind)(x, x, c = days, vmin = np.datetime64('2025-12-20'))
+    axes[0].colorbar('Day')
+    axes[1].off()
+    axes[1].colorbar('Day', loc = 'fill', source = axes[0])
+    told = [op['text'] for op in fig.display_list() if op['kind'] == 'text']
+    # Beside the bar on one line, and under it with the year below the day
+    assert 'Jan 1, 2026' in told and told.count('Jan 15') == 2 and '2026' in told and not any('10^' in v for v in told)
+    fig.save(tmp_path / 'a.svg')
+    assert vc.open(tmp_path / 'a.svg').to_svg() == fig.to_svg()
+    with pytest.raises(ValueError, match = 'vmin and vmax'):
+        getattr(axes[0], kind)(x, x, c = x, vmin = 'low')
+
+
+def test_a_color_bar_leaves_with_the_last_marks_on_its_scale():
+    x = np.arange(5.0)
+    fig, ax = vc.subplots()
+    ax.scatter(x, x, c = x)
+    ax.plot(x, x)
+    ax.colorbar('Load')
+    dots = next(e for e in fig.elements() if e.kind == 'marks' and fig._calls[e.call][1] == 'scatter')
+    left = fig.edit(dots, shown = False)
+    assert [name for _, name, _, _ in left._calls] == ['plot'] and 'Load' not in left.to_svg()
+
+
 def test_names_are_found_in_a_title_as_whole_words():
     from viscose.text import spans
     names = ['High dose', 'dose', 'Control', 'IL-6']
@@ -12382,6 +12500,9 @@ def test_names_are_found_in_a_title_as_whole_words():
     assert found('One dose of IL-6') == [[('dose', 'dose'), ('IL-6', 'IL-6')]]
     assert found('The high\ndose') == [[('high', 'High dose')], [('dose', 'High dose')]]
     assert found('Controlled overdoses') == [[]] and spans('Anything', []) == [[]]
+    # A number is not found within another one
+    assert spans('A dose of 50 beats 1.5, 5.5, and 2,5', ['5', '50']) == [[(10, 12, '50')]]
+    assert spans('Dose 5, 50. Then 5.', ['5', '50']) == [[(5, 6, '5'), (8, 10, '50'), (17, 18, '5')]]
 
 
 @pytest.mark.parametrize('palette', NAMES)
@@ -12420,6 +12541,20 @@ def test_a_figures_title_names_the_series_of_every_panel():
     assert fig.legend('title') is fig
     told = [op['text'].lower().strip() for op in fig.display_list() if op['kind'] == 'text']
     assert told.count('tumor') == told.count('healthy') == 1
+    with pytest.raises(ValueError, match = 'entries'):
+        fig.legend('title', entries = ['Tumor'])
+
+
+def test_a_title_stands_for_all_marks_of_a_series():
+    x = np.arange(5.0)
+    for shades, beside in ((('a0', 'a0'), 0), (('a0', 'b0'), 1)):
+        fig, ax = vc.subplots()
+        ax.scatter(x, x, label = 'Drug', color = shades[0])
+        ax.plot(x, x, label = 'Drug', color = shades[1])
+        ax.set_title('Drug works')
+        ax.legend('title')
+        # In another color than the title's word, they keep their own label
+        assert sum(op['kind'] == 'text' and op['text'] == 'Drug' for op in fig.display_list()) == 1 + beside
 
 
 @pytest.mark.parametrize('how', ['rise', 'pour'])
@@ -12456,6 +12591,47 @@ def test_marks_enter_bare_axes_and_end_as_the_figure_stands(how, tmp_path):
     assert 'pauseAnimations' in page
     png = vc.animate([fig], tmp_path / 'a.png', how = how, dpi = 30, fps = 6, transition = 0.4)
     assert png.read_bytes()[:8] == b'\x89PNG\r\n\x1a\n'
+
+
+def test_points_enter_whole_and_with_the_line_they_came_with():
+    from viscose import motion
+    x = np.arange(6.0)
+    def times(draw, kind = 'points'):
+        fig, ax = vc.subplots(palette = 'lumen')
+        draw(ax)
+        ax.set_xlim(0, 30)
+        entries = motion._Film([fig], 'rise').entries[1].values()
+        return sorted((round(float(motion._extent([v[1]])[0]), 0), float(v[2])) for v in entries if
+                      str(v[1].get('artist')).startswith(kind))
+    # All layers of a named point fly together
+    named = times(lambda ax: ax.scatter([5, 15, 25], [1, 2, 3], names = ['A1', 'B2', 'C3']))
+    for spot in {x for x, _ in named}:
+        near = [t for x, t in named if abs(x - spot) < 9]
+        assert len(near) > 2 and max(near) - min(near) < 0.02
+    # Markers wait for their line, over the whole time that it takes, in one color or along a scale
+    for given in ({}, {'c': x}, {'label': 'Dose'}):
+        starts = [t for _, t in times(lambda ax: ax.plot(x, x, marker = True, **given))]
+        assert all(b > a - 0.02 for a, b in zip(starts, starts[1:])) and starts[0] < 0.25 and 0.55 < starts[-1] <= 0.8
+    # Points of a call of their own fly in by themselves
+    assert max(t for _, t in times(lambda ax: ax.plot(x, x).scatter(x, x))) < 0.5
+
+
+def test_an_entrance_shows_all_of_a_text_and_goes_back_from_the_last_figure():
+    from viscose import motion
+    far = lambda a, b: int((np.abs(a.astype(int) - b) > 24).any(-1).sum())
+    fig, ax = vc.subplots(figsize = (8, 3))
+    ax.protein('MKTAYIAKQR' * 30, domains = [(20, 120, 'Ig-like')],
+               sites = {k: f'Phospho-S{k}' for k in range(40, 90, 8)})
+    film = motion._Film([fig], 'rise')
+    assert far(film.frame(1, 1, 0.0, 60), film.frame(0, 1, 0.99999, 60)) < 20
+    def growth(n):
+        fig, ax = vc.subplots(figsize = (4, 3))
+        ax.plot(np.arange(n), np.arange(n) ** 1.5, label = 'Growth')
+        ax.set_xlim(0, 10)
+        ax.set_ylim(0, 35)
+        return fig
+    film = motion._Film([growth(5), growth(11)], 'rise')
+    assert far(film.frame(2, 2, 0.0, 60), film.frame(2, 0, 0.001, 60)) < 20
 
 
 def test_a_build_up_lets_each_steps_marks_enter(tmp_path):

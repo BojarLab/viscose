@@ -434,6 +434,22 @@ def _floats(values):
                          for u in np.asarray(values, dtype = object).ravel()], dtype = float)
 
 
+def _scalable(values):
+    """What a color scale runs along, as floats, and whether they are dates, as days since 1970."""
+    days = _days(values)
+    return (_floats(values), False) if days is None else (np.atleast_1d(days).ravel(), True)
+
+
+def _scale_ends(vmin, vmax, known):
+    """Where a color scale starts and ends: at the numbers or dates given, or else at the least and the most known."""
+    ends = (known.min(), known.max()) if known.size else (0.0, 1.0)
+    lo, hi = (float(end if v is None else _scalable(v)[0][0]) for v, end in zip((vmin, vmax), ends))
+    if not math.isfinite(lo) or not math.isfinite(hi):
+        raise ValueError(f'vmin and vmax are the numbers or dates that a color scale runs between, got {vmin!r} and '
+                         f'{vmax!r}')
+    return lo, hi
+
+
 def _counted(values, axis):
     """_floats of what a plot draws as numbers along `axis`, where nothing but text, or a dict, would otherwise draw
     nothing."""
@@ -1527,9 +1543,10 @@ class Axes:
         data. With clip = False it may leave the axes, and shows while all its x are within the x limits. Its label
         names it directly at its right end, or with label_at = 'peak' over its highest point, as a density curve reads.
         `name` is what it belongs to, one name or several, as a leader does to its peak: it is drawn nowhere, but a
-        highlight or an interactive SVG lights the line up with what has that name. `c` holds a number per point that
-        colors the line along its way through a palette scale, `cmap`, between `vmin` and `vmax`, as in scatter: its own
-        y, which has it heat up as it climbs, or time, a temperature, or a distance; call `colorbar` to show it."""
+        highlight or an interactive SVG lights the line up with what has that name. `c` holds a number or a date per
+        point that colors the line along its way through a palette scale, `cmap`, between `vmin` and `vmax`, as in
+        scatter: its own y, which has it heat up as it climbs, or time, a temperature, or a distance; call `colorbar` to
+        show it."""
         if label_at not in ('end', 'peak'):
             raise ValueError(f"A line's label goes at its 'end' or its 'peak', got {label_at!r}")
         wide = data is not None and (y is None or not isinstance(y, str) and np.ndim(y) == 1 and
@@ -1579,13 +1596,12 @@ class Axes:
         _check_lengths(x, y)
         graded = {}
         if c is not None:
-            c = _floats(_column(data, c)) if _days(_column(data, c)) is None else _days(_column(data, c))
-            if np.shape(c) != x.shape:
+            c, dated = _scalable(_column(data, c))
+            if c.shape != x.shape:
                 raise ValueError(f'c has to hold one number per point, got {np.size(c)} for {x.size} points')
             seen = np.isfinite(c) & np.isfinite(x) & np.isfinite(y)
-            lo = float(vmin if vmin is not None else c[seen].min() if seen.any() else 0.0)
-            hi = float(vmax if vmax is not None else c[seen].max() if seen.any() else 1.0)
-            self._scale = dict(cmap = cmap, lo = lo, hi = hi)
+            lo, hi = _scale_ends(vmin, vmax, c[seen])
+            self._scale = dict(cmap = cmap, lo = lo, hi = hi, dated = dated)
             graded = dict(c = (c - lo) / (hi - lo if hi > lo else 1.0), cmap = cmap, mapped = True)
             shade = lambda t: tuple(float(v) for v in getattr(self.pal, cmap)(min(max(float(t), 0.0), 1.0)))
             # Its name takes the color that the line has where the name stands
@@ -1608,7 +1624,7 @@ class Axes:
                 self._add('points', z + 1, x = x[on], y = y[on], s = ms, rgb = shade(step / 24) if graded else rgb,
                           alpha = alpha, marker = marker, edge = None, gid = None, clip = clip, frac = y_fraction,
                           offset = None if line['offset'] is None else line['offset'][on], of = line['names'],
-                          **({'mapped': True} if graded else {}))
+                          rides = line['order'], **({'mapped': True} if graded else {}))
         self._labeled(label, rgb, 'line', dash, source = [line], members = [line] + self.artists[made:])
         return self
 
@@ -1716,18 +1732,16 @@ class Axes:
         n = len(x)
         if c is not None:
             _check_cmap(cmap)
-            given, c = c, _floats(c)
+            given, (c, dated) = c, _scalable(c)
             if any(isinstance(u, str) for u in np.asarray(given, dtype = object).ravel()[np.isnan(c)]):
                 raise ValueError('c gives each point a number, which cmap colors; color takes the colors themselves, '
                                  'one for all points or one each')
             if c.size not in (1, x.size):
                 raise ValueError(f'c has to hold one number per point, got {c.size} for {x.size} points')
             c = np.broadcast_to(c, x.shape)
-            known = c[np.isfinite(c)]
-            lo = vmin if vmin is not None else known.min() if known.size else 0.0
-            hi = vmax if vmax is not None else known.max() if known.size else 1.0
+            lo, hi = _scale_ends(vmin, vmax, c[np.isfinite(c)])
             levels = np.round((c - lo) / (hi - lo if hi > lo else 1.0) * 24)
-            self._scale = dict(cmap = cmap, lo = float(lo), hi = float(hi))
+            self._scale = dict(cmap = cmap, lo = lo, hi = hi, dated = dated)
         (hues, hue_levels), (styles, style_levels) = [
             (np.full(n, '', dtype = object), ['']) if v is None else _levels(v, order)
             for v, order in ((hue, hue_order), (style, None))]
@@ -3260,6 +3274,9 @@ class Axes:
                 self._add('points', z + 1, x = spots, y = est, s = 42, rgb = rgb, alpha = alpha, marker = marker,
                           edge = None, gid = None, focus = focus, told = '')
                 members.append(self.artists[-1])
+            for a in members:
+                if a['kind'] == 'points':
+                    a['rides'] = line['order']
             self._labeled(h or label, rgb, 'line', dash, source = [line], members = members)
             drawn.append(line)
         if drawn:
@@ -3549,7 +3566,7 @@ class Axes:
             lo = vmin if vmin is not None else known.min() if known.size else 0.0
             hi = vmax if vmax is not None else known.max() if known.size else 1.0
             t = (m - lo) / (hi - lo if hi > lo else 1.0)
-        self._scale = dict(cmap = cmap, lo = float(lo), hi = float(hi))
+        self._scale = dict(cmap = cmap, lo = float(lo), hi = float(hi), dated = False)
         rgb = getattr(self.pal, cmap)(t)
         self._add('heat', 2, m = m, rgb = rgb, rows = None if rows is None else [str(v) for v in rows],
                   columns = None if columns is None else [str(v) for v in columns], focus = _keyset(highlight))
@@ -4563,11 +4580,13 @@ class Axes:
             said = [self._title_raw if self._title_glyph() is None else '', *self.figure._titles()[:2]] + [
                 str(t.get(k) or '') for t in self.figure._texts if t.get('lead') and any(
                     ax is self for ax in t['panel']) for k in ('title', 'subtitle')]
-            labels = {s: i for i, (s, rgb, kind, _, _) in enumerate(items) if kind != 'header' and rgb is not None}
-            found = {name for s in said if s for line in text.spans(s, labels) for _, _, name in line}
-            self._entitled = {s: i for s, i in labels.items() if s in found}
+            inks = {s: rgb for s, rgb, kind, _, _ in items if kind != 'header' and rgb is not None}
+            found = {name for s in said if s for line in text.spans(s, inks) for _, _, name in line}
+            # Every entry of that name and color, such as a line's and its points'
+            self._entitled = {i: s for i, (s, rgb, kind, _, _) in enumerate(items) if kind != 'header' and
+                              s in found and rgb == inks[s]}
         self._legend_keep, self._legend_loc = [] if self._merged else [
-            i for i in range(len(items)) if i not in self._entitled.values()], self._legend_opts
+            i for i in range(len(items)) if i not in self._entitled], self._legend_opts
         if self._polar and self._legend_opts in ('direct', 'title'):
             self._legend_loc = 'right'
         if self._legend_opts not in ('direct', 'title') or self._merged or self._polar:
@@ -4584,7 +4603,7 @@ class Axes:
         clouds, made = {}, []
         for i, (s, rgb, kind, marker, area) in enumerate(items):
             source = self._sources.get(i)
-            if not source or self._legend_glyphs or self._yright or i in self._entitled.values():
+            if not source or self._legend_glyphs or self._yright or i in self._entitled:
                 continue
             a = source[0]
             spot = None
@@ -4674,7 +4693,7 @@ class Axes:
                 dy = -2.0 * k if where == 'top' else 0.0, frac = False, tag = False, clip = False,
                 spread = where == 'end', linespacing = 1.25, placed = True, glyph = None, tracking = track,
                 direct = where, peaked = self._sources[i][0]['kind'] != 'field', _ha = ha, _dx = gap))
-        named = {i for i, _ in made} | {*self._entitled.values()}
+        named = {i for i, _ in made} | {*self._entitled}
         keep = [i for i in range(len(items)) if i not in named]
         # A header stays with the entries of its section that the legend still shows
         heads = [i for i in keep if items[i][2] == 'header']
@@ -4686,7 +4705,7 @@ class Axes:
         """The color of each series that a title names, as its label beside it would have it, by name; those that a
         build-up has not revealed yet stay in the title's own."""
         pal, out = self.pal, {}
-        for name, i in self._entitled.items():
+        for i, name in self._entitled.items():
             if not self._veiled(i):
                 rgb = pal.recede(self._items()[i][1]) if self._receding(i) else self._items()[i][1]
                 out[name] = legible(rgb, pal.color('paper'), LC_TEXT) if self.figure.legible else tuple(rgb)
@@ -5426,14 +5445,25 @@ class Axes:
         low = 0.37 if any(rise < 0 for _, rise, _ in text.runs(self.ylabel)) else 0.22
         return size * (1.7 + lines) if pad is None else pad + size * (1.0 + lines + low)
 
+    def _scale_labels(self, ticks, stacked = False):
+        """What a color bar's ticks say: numbers, or dates with what each leaves unsaid where that changes, such as the
+        year, on a line of its own if `stacked`."""
+        if not self._cbar['source']._scale['dated']:
+            return _minus(self.pal, tick_labels(ticks))
+        if stacked:
+            return date_labels(ticks)
+        said = [s.split('\n') for s in date_labels(ticks)]
+        return [' '.join(v[::-1]) if ':' in v[0] else (', ' if ' ' in v[0] else ' ').join(v) for v in said]
+
     def _colorbar_width(self):
         """Room a colorbar at the right takes, past the tick labels: bar, its ticks, and its label."""
         source = self._cbar['source']
-        ticks = nice_ticks(source._scale['lo'], source._scale['hi'], 5)
+        dated = source._scale['dated']
+        ticks = (date_ticks if dated else nice_ticks)(source._scale['lo'], source._scale['hi'], 5)
         label = self.pal.label_size * 1.6 if self._cbar['label'] else 0.0
         k = self.pal.spacing
-        labels = _minus(self.pal, tick_labels(ticks))
-        split = self._decimals(labels, 8.4 * k, True)
+        labels = self._scale_labels(ticks)
+        split = self._decimals(labels, 8.4 * k, not dated)
         widest = (max(a for a, _ in split) + max(b for _, b in split) if split else
                   max(text.width(s, 8.4 * k, tabular = True) for s in labels))
         return 12.0 * k + COLORBAR_WIDTH * k + 5.0 * k + widest + label
@@ -5992,7 +6022,7 @@ class Axes:
         if room > LEGEND_RIGHT_SHARE * self._room[2] and self._fixed is None:
             self.artists = [a for a in self.artists if not a.get('direct')]
             self._legend_keep, self._legend_size = [] if self._merged else [
-                i for i in range(len(self._items())) if i not in self._entitled.values()], None
+                i for i in range(len(self._items())) if i not in self._entitled], None
             self._legend_loc = self._legend_fallback
             room = 0.0
             changed = True
@@ -6537,9 +6567,11 @@ class Axes:
         for axis in ('x', 'y') if heat is None and any(a['kind'] not in DIAGRAMS for a in drawn) else ():
             name = _plain(getattr(self, axis + 'label'))
             cats = list(self._cats[axis])
-            # As a reader sees the axis: its first tick label to its last, or else its limits
-            marked = [_plain(v) for v in getattr(self, axis + 'labels') if _plain(v)]
-            ends = marked[0::len(marked) - 1] if len(marked) > 1 else self._ends(axis)
+            # As a reader sees the axis: its first tick label to its last, or those of an axes that shares its
+            # limits, or else these
+            marked = next((v for v in ([_plain(s) for s in getattr(ax, axis + 'labels') if _plain(s)] for ax in (
+                self, *self._share[axis])) if len(v) > 1), None)
+            ends = marked[0::len(marked) - 1] if marked else self._ends(axis)
             if _listed(cats):
                 said.append('%s: %s' % (name or axis, _listed(cats)))
             elif axis == 'x' or not counts.get('ridges') and any(a['kind'] != 'track' for a in drawn):
@@ -6763,6 +6795,8 @@ class Axes:
                 if a['kind'] != 'text':
                     kinds[a['kind']] = kinds.get(a['kind'], -1) + 1
                     names[id(a)] = '%s %s' % (a['kind'], series.get(id(a), kinds[a['kind']]))
+        # The line that points came with, which brings them along where it is drawn bit by bit
+        lines = {a['order']: names[id(a)] for a in ordered if id(a) in names and a['kind'] == 'line'}
         # With a highlight, all that recedes draws first, and what it keeps in full shade over it
         focusing = self._focus is not None or any(a.get('focus') is not None for a in self.artists)
         # What never recedes, such as guides and error bars, keeps its order with the marks in focus: under all of them
@@ -6808,7 +6842,8 @@ class Axes:
                         if k in SHINING:
                             op['shines'] = True
                 marks.tag(c, n, artist = names.get(id(a)), call = a.get('call'),
-                          **({'series': series[id(a)]} if id(a) in series else {}))
+                          **({'series': series[id(a)]} if id(a) in series else {}),
+                          **({'rides': lines[a['rides']]} if a.get('rides') in lines else {}))
         c.passing = None
         c.restoreState()
 
@@ -7303,7 +7338,7 @@ class Axes:
             return
         # Steps lie over each other, so that the band is strongest where the line most likely runs
         within = a.get('within') or ()
-        alpha = a['alpha'] * (STEP_ALPHA if len(within) and a['alpha'] < 1.0 else 1.0)
+        alpha = a['alpha'] * (STEP_ALPHA if len(within) else 1.0)
         for low, high in ((a['y1'], a['y2']), *within):
             for run in _runs(np.isfinite(a['x']) & np.isfinite(low) & np.isfinite(high)):
                 x, y1, y2 = self._tx(a['x'][run]), self._ty(low[run]), self._ty(high[run])
@@ -9365,7 +9400,8 @@ class Axes:
         # One value makes a scale of no length, whose only tick sits at its start
         span = hi - lo or 1.0
         stops = [tuple(v) for v in getattr(pal, scale['cmap'])(np.linspace(0.0, 1.0, 9))]
-        ticks = [t for t in nice_ticks(lo, hi, 5) if lo <= t <= hi and (t == int(t) or not self._cbar['integer'])]
+        ticks = [t for t in (date_ticks if scale['dated'] else nice_ticks)(lo, hi, 5) if lo <= t <= hi and (
+            t == int(t) or not self._cbar['integer'])]
         ink, label = pal.color(pal.ink), self._cbar['label']
         if self._cbar['loc'] == 'fill':
             bh = min(9.0 * k, h * 0.3)
@@ -9378,7 +9414,7 @@ class Axes:
             for n in range(1, max(len(ticks), 1) + 1):
                 first = next((i % n for i, t in enumerate(ticks) if t == 0), 0)
                 kept = ticks[first::n]
-                labels = _minus(pal, tick_labels(kept))
+                labels = self._scale_labels(kept, True)
                 at = [x0 + (t - lo) / span * bw for t in kept]
                 half = [text.width(s, 7.4 * k, tabular = True) / 2 for s in labels]
                 if all(at[i + 1] - at[i] >= half[i] + half[i + 1] + 3.0 * k for i in range(len(kept) - 1)):
@@ -9386,7 +9422,7 @@ class Axes:
             for tx, s in zip(at, labels):
                 n = len(c.ops)
                 text.draw(c, tx, by - 3.0 * k, s, 7.4 * k, ink, ha = 'center', va = 'top', tabular = True)
-                marks.tag(c, n, name = 'color bar ' + s)
+                marks.tag(c, n, name = 'color bar ' + s.replace('\n', ' '))
             if label:
                 n = len(c.ops)
                 text.draw(c, x0, by + bh + 4.0 * k, text.spaced(pal, label), (7.8 if pal.caps else 8.6) * k, ink,
@@ -9407,9 +9443,9 @@ class Axes:
         n = len(c.ops)
         marks.polygon(c, [bx, bx + bar, bx + bar, bx], [by, by, by + bh, by + bh], None, 1.0,
                       ((bx, by, bx, by + bh), stops))
-        labels = _minus(pal, tick_labels(ticks))
+        labels = self._scale_labels(ticks)
         # Numbers line up on their decimal points
-        split = self._decimals(labels, 8.4 * k, True)
+        split = self._decimals(labels, 8.4 * k, not scale['dated'])
         point = max(a for a, _ in split) if split else 0.0
         widest = point + max(b for _, b in split) if split else 0.0
         marks.tag(c, n, name = 'color bar')

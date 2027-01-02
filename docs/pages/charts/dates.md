@@ -5,7 +5,7 @@ lead: Time axes that read as a calendar does.
 api: ax.plot, ax.axvline, ax.axvspan
 instead: `mdates` locators and formatters
 ---
-Hand over dates, as strings that pandas read, `datetime64`, or Python's own. Ticks fall on the calendar's own steps, each named by its finest unit, with the year where it changes. Lines, spans, and notes take dates too.
+Hand over dates, as strings that pandas read, `datetime64`, or Python's own. Ticks fall on the calendar's own steps, each named by its finest unit, with the year where it changes. Lines, spans, and notes take dates too, and so do the colors of `plot` and `scatter` (`c`), whose color bar then ticks at dates.
 
 ```python figure
 import pandas as pd

@@ -189,7 +189,9 @@ def compiled(job):
             return '\n' + block(code, full) + '\n'
         fig = space['fig']
         sizes = drawn(fig, key, figures, palettes, count == 1, 'own' in kept, 'matplotlib' not in kept)
-        examples.append({'id': key, 'title': settings['title'], 'page': name, 'code': full})
+        # The heading that it stands under names it among its page's examples
+        part = re.findall(r'^## (.+)$', found.string[:found.start()], re.M)[-1:]
+        examples.append({'id': key, 'title': settings['title'], 'part': ''.join(part), 'page': name, 'code': full})
         told[0] = told[0].replace(found[0], f'{found[0]}\n\nThe figure: {fig.alt_text}', 1)
         shown = figure(key, sizes, fig.alt_text, up)
         if 'matplotlib' in kept:

@@ -1,16 +1,23 @@
 """PowerPoint output: figures as slides of native DrawingML shapes, with text that stays text, the palette as the deck's
 theme colors, and every shape named after what it draws, so that Morph carries one figure into the next."""
+import base64
 import colorsys
 import math
+import posixpath
 import struct
+import uuid
+import warnings
 import zipfile
+import zlib
 from io import BytesIO
 from pathlib import Path
+from xml.etree import ElementTree
 from xml.sax.saxutils import escape, quoteattr
 import numpy as np
 from glycorender import raster
 from . import text
-from .figure import SHADOW_DX, SHADOW_DY, UNITS, _unit
+from .axes import _listed
+from .figure import SHADOW_DX, SHADOW_DY, UNITS, _carried, _unit
 from .palettes import _oklch
 
 
@@ -42,6 +49,11 @@ _REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
 DECORATIVE = ('<a:extLst><a:ext uri="{C183D7F6-B498-43B3-948B-1728B52AA6E4}"><adec:decorative xmlns:adec='
               '"http://schemas.microsoft.com/office/drawing/2017/decorative" val="1"/></a:ext></a:extLst>')
 _CT = 'application/vnd.openxmlformats-officedocument.presentationml.'
+# A figure's source is a custom XML part that the figure's own shape names as its data, which PowerPoint keeps with the
+# shape as it saves the deck, groups or duplicates shapes, and takes the slide into another deck; the presentation has
+# to list each such part as well, or PowerPoint does not open the file
+_SOURCE = 'urn:viscose:figure-source'
+_CARRIES = '<p:nvPr><p:custDataLst><p:custData r:id="rIdc"/></p:custDataLst></p:nvPr>'
 _CAP = {0: 'flat', 1: 'rnd', 2: 'sq'}
 _JOIN = {0: '<a:miter lim="1000000"/>', 1: '<a:round/>', 2: '<a:bevel/>'}
 
@@ -295,7 +307,7 @@ class _Slide:
     def __init__(self, fig, ops, theme, scale, shift):
         self.fig, self.theme, self.k, self.shift = fig, theme, scale * EMU, shift
         self.height, self.shapes, self.media, self.names, self.ids = fig.height, [], [], {}, 1
-        self.shadow = fig.pal.shadow
+        self.shadow, self.source = fig.pal.shadow, None
         self.lines = {}
         name_ops(ops)
         for op in ops:
@@ -587,16 +599,16 @@ class _Slide:
 
     def _figure(self):
         """The figure's own shape, under all others and without paint, which holds its alt text for screen readers,
-        as each shape it is drawn of is decorative."""
+        as each shape it is drawn of is decorative, and its source."""
         x, y = self.shift
-        return ('<p:sp><p:nvSpPr><p:cNvPr id="%d" name="%sfigure" descr=%s/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>'
+        return ('<p:sp><p:nvSpPr><p:cNvPr id="%d" name="%sfigure" descr=%s/><p:cNvSpPr/>%s</p:nvSpPr><p:spPr>'
                 '<a:xfrm><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/>'
                 '</a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></p:spPr></p:sp>'
-                % (self._id(), MORPH, quoteattr(self.fig._told()), round(x), round(y), round(self.fig.width * self.k),
-                   round(self.fig.height * self.k)))
+                % (self._id(), MORPH, quoteattr(self.fig._told()), _CARRIES if self.source else '<p:nvPr/>', round(x),
+                   round(y), round(self.fig.width * self.k), round(self.fig.height * self.k)))
 
 
-def deck(figures, path = None, size = None, unit = 'in', morph = 1.5, build = None):
+def deck(figures, path = None, size = None, unit = 'in', morph = 1.5, build = None, source = None):
     """A PowerPoint deck with a slide per figure, as native shapes: text stays text in the palette's font, colors are
     the deck's theme colors (see `Figure.to_pptx`), and every shape is named after what it draws, so that Morph, which
     pairs shapes of the same name on consecutive slides, carries each figure into the next in `morph` seconds: bars
@@ -605,13 +617,30 @@ def deck(figures, path = None, size = None, unit = 'in', morph = 1.5, build = No
     Slides are `size` (width, height) in inches, or with unit = 'mm' in millimeters, by default as large as the largest
     figure, and each figure sits centered on its slide, scaled down only where it would not fit. With `build`, each
     figure is revealed in steps, a slide each, as Figure.build makes them: 'series', 'calls', or a list of highlights.
-    Returns the file's bytes, or writes them to `path` and returns that."""
+    Each slide of a file carries its figure's source, as Figure.save has it, so that vc.open(path, slide = 2) brings the
+    figure on the second slide back, also once the slide is part of another deck; source = False leaves it out. Returns
+    the file's bytes, which carry it with source = True, or writes them to `path` and returns that."""
     figures = [figures] if hasattr(figures, '_calls') else list(figures)
     if build is not None:
         figures = [state for fig in figures for state in fig.build(build)]
+    data, left = packed(figures, size, unit, morph, False if path is None and source is None else source)
+    for why in left:
+        warnings.warn(why if path is None else f'{Path(path).name}: {why}', stacklevel = 2)
+    if path is None:
+        return data
+    path = Path(path)
+    path.write_bytes(data)
+    return path
+
+
+def packed(figures, size = None, unit = 'in', morph = 1.5, source = None):
+    """A deck of figures as bytes, and why the sources of some stay out. With `source` True all go in, and with False
+    none does."""
     if not figures:
         raise ValueError('A deck needs at least one figure')
-    pages = [fig._shapes() for fig in figures]
+    with raster.workers(1) as pool:
+        made = [None if source is False else pool.submit(fig._source) for fig in figures]
+        pages = [fig._shapes() for fig in figures]
     if size is None:
         width, height = max(f.width * f._zoom for f in figures), max(f.height * f._zoom for f in figures)
     else:
@@ -620,7 +649,7 @@ def deck(figures, path = None, size = None, unit = 'in', morph = 1.5, build = No
     sw, sh = [min(SLIDE_MAX, max(SLIDE_MIN, round(v * EMU))) for v in (width, height)]
     theme = _Theme(figures[0].pal)
     font = figures[0].pal.font[0] if figures[0].pal.font else None
-    slides = []
+    slides, left = [], {}
     for i, (fig, ops) in enumerate(zip(figures, pages)):
         if font is None:
             font = next((_family(op['ttf']) for op in ops if op['kind'] == 'text'), 'Century Gothic')
@@ -630,6 +659,11 @@ def deck(figures, path = None, size = None, unit = 'in', morph = 1.5, build = No
         # One theme for the deck, the first figure's palette: another palette's colors stay as they are
         slide = _Slide(fig, ops, theme, scale, shift)
         slides.append(slide)
+        carried, why = _carried(made[i], source is True, lambda: sum(map(len, slide.media)) + len(zlib.compress(
+            ''.join(slide.shapes).encode('utf-8'))), 'its slide')
+        slide.source = carried and base64.b64encode(carried[1]).decode('ascii')
+        if why:
+            left.setdefault(why, []).append(str(i + 1))
     out = BytesIO()
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
         files = {'ppt/theme/theme1.xml': theme.xml(font)}
@@ -657,6 +691,21 @@ def deck(figures, path = None, size = None, unit = 'in', morph = 1.5, build = No
                 files['ppt/media/image%d.png' % image] = png
                 links.append('<Relationship Id="rIdm%d" Type="%simage" Target="../media/image%d.png"/>'
                              % (j + 1, _REL, image))
+            if slide.source:
+                item = '<Relationship Id="rIdc%s" Type="%scustomXml" Target="%scustomXml/item%d.xml"/>'
+                links.append(item % ('', _REL, '../../', n))
+                rels.append(item % (n, _REL, '../', n))
+                files['customXml/item%d.xml' % n] = '<source xmlns="%s">%s</source>' % (_SOURCE, slide.source)
+                files['customXml/_rels/item%d.xml.rels' % n] = _rels([
+                    '<Relationship Id="rId1" Type="%scustomXmlProps" Target="itemProps%d.xml"/>' % (_REL, n)])
+                # An id of its own, by its content and its slide
+                files['customXml/itemProps%d.xml' % n] = (
+                    '<?xml version="1.0" encoding="UTF-8" standalone="no"?>\n<ds:datastoreItem ds:itemID="{%s}" '
+                    'xmlns:ds="http://schemas.openxmlformats.org/officeDocument/2006/customXml"><ds:schemaRefs>'
+                    '<ds:schemaRef ds:uri="%s"/></ds:schemaRefs></ds:datastoreItem>' % (
+                        str(uuid.uuid5(uuid.NAMESPACE_URL, '%d %s' % (n, slide.source))).upper(), _SOURCE))
+                types.append('<Override PartName="/customXml/itemProps%d.xml" ContentType="application/vnd.'
+                             'openxmlformats-officedocument.customXmlProperties+xml"/>' % n)
             files['ppt/slides/_rels/slide%d.xml.rels' % n] = _rels(links)
             types.append('<Override PartName="/ppt/slides/slide%d.xml" ContentType="%sslide+xml"/>' % (n, _CT))
             rels.append('<Relationship Id="rIds%d" Type="%sslide" Target="slides/slide%d.xml"/>' % (n, _REL, n))
@@ -708,12 +757,36 @@ def deck(figures, path = None, size = None, unit = 'in', morph = 1.5, build = No
             # Pictures are compressed already
             z.writestr(zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0)), data if isinstance(data, bytes) else
                        data.encode('utf-8'), zipfile.ZIP_STORED if name.endswith('.png') else zipfile.ZIP_DEFLATED)
-    data = out.getvalue()
-    if path is None:
-        return data
-    path = Path(path)
-    path.write_bytes(data)
-    return path
+    return out.getvalue(), [why if len(slides) == 1 else 'on slide%s %s, %s' % ('s' * (len(on) > 1), _listed(on), why)
+                            for why, on in left.items()]
+
+
+def sources(data):
+    """The sources that a deck carries, by the number of the slide that they are on, as JSON with its tail: of each
+    figure there once, from the bottom shape up."""
+    found = {}
+    with zipfile.ZipFile(BytesIO(data)) as z:
+        def links(part):
+            # What a part names by its relationships, by their ids
+            folder, name = posixpath.split(part)
+            path = f'{folder}/_rels/{name}.rels'
+            return {v.get('Id'): posixpath.normpath(posixpath.join(folder, v.get('Target'))).lstrip('/')
+                    for v in (ElementTree.fromstring(z.read(path)) if path in z.namelist() else ())}
+        # The relationship that an element names, whose namespace is another in a strict Open XML file
+        named = lambda v: next(u for k, u in v.items() if k.endswith('}id'))
+        main = 'ppt/presentation.xml'
+        if main in z.namelist():
+            parts = links(main)
+            for n, slide in enumerate(ElementTree.fromstring(z.read(main)).iterfind('.//{*}sldId'), 1):
+                part = parts[named(slide)]
+                own = links(part)
+                for item in ElementTree.fromstring(z.read(part)).iterfind('.//{*}custData'):
+                    said = ElementTree.fromstring(z.read(own[named(item)]))
+                    if said.tag == '{%s}source' % _SOURCE:
+                        raw = zlib.decompress(base64.b64decode(said.text))
+                        if raw not in found.setdefault(n, []):
+                            found[n].append(raw)
+    return found
 
 
 def _rels(items):

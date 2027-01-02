@@ -610,7 +610,9 @@ def spans(text, names):
     whole = '\n'.join(lines)
     for name in sorted(names, key = lambda v: -len(str(v))):
         words = [re.escape(v) for v in re.split(r'[\s-]+', plain(str(name).replace('\n', ' '))) if v]
-        for m in re.finditer(r'(?<![\w-])%s(?:e?s)?(?![\w-])' % r'[\s-]+'.join(words), whole, re.I) if words else ():
+        # A number is no name within another one, as 5 in 1.5
+        for m in re.finditer(r'(?<![\w-])(?<!\d[.,](?=\d))%s(?:e?s)?(?![\w-])(?!(?<=\d)[.,]\d)' % r'[\s-]+'.join(
+                words), whole, re.I) if words else ():
             if all(m.end() <= a or m.start() >= b for a, b, _ in taken):
                 taken.append((*m.span(), name))
     starts = [sum(len(v) + 1 for v in lines[:i]) for i in range(len(lines))]
