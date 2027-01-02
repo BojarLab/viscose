@@ -1,5 +1,6 @@
 """Finished figures whose data change: Figure.with_data, what edit and drag note for it, and vc.compare."""
 import difflib
+import importlib
 import inspect
 import itertools
 import math
@@ -13,8 +14,8 @@ import numpy as np
 from . import marks, text
 from .axes import (Axes, _days, _floats, _kept, _keyset, _levels, _listed, _numeric, _overlaps, _plain, _tally,
                    _worded)
-from .figure import (Element, Figure, _asked, _brought, _css, _is_picture, _named_columns, _rebind, _source_in,
-                     clustermap, compose, facet, network, open as _open, upset)
+from .figure import (Element, Figure, _asked, _brought, _css, _is_picture, _lettered, _named_columns, _rebind,
+                     _source_in, clustermap, compose, facet, network, open as _open, upset)
 from .palettes import _light
 
 # A number that stands by itself in a text, as in 'n = 20' and 'q < 0.05', and no part of a name, as in 'IL6' or 'log2'
@@ -39,12 +40,12 @@ HELD = ('x', 'y', 'h', 'b', 'y1', 'y2', 'x0', 'x1', 'y0', 'values', 'est', 'lo',
 SHOWN = ('set', 'set_title', 'set_xlabel', 'set_ylabel', 'set_xlim', 'set_ylim', 'set_xscale', 'set_yscale',
          'set_xticks', 'set_yticks')
 # The arguments that place a mark or hold its data, of which vc.compare tells by what the mark shows
-PLACING = ('self', *TABLED, 'xy', 'x0', 'x1', 'y0', 'y1', 'names', 'label', 'xticklabels', 'yticklabels', 'icoord',
-           'dcoord')
+PLACING = ('self', *TABLED, 'stats', 'shapes', 'xy', 'x0', 'x1', 'y0', 'y1', 'names', 'label', 'xticklabels',
+           'yticklabels', 'icoord', 'dcoord')
 # What places an annotation beside its point
 BESIDE = ('offset', 'ha', 'va', 'spread', 'pin')
 # What draws marks of data, rather than a line or a band at a place of its own
-DRAWN = ('plot', 'step', 'scatter', 'bar', 'barh', 'stacked_bar', 'hist', 'fill_between', 'kdeplot', 'ecdfplot',
+DRAWN = ('plot', 'step', 'scatter', 'bar', 'barh', 'stacked_bar', 'hist', 'fill_between', 'fill', 'kdeplot', 'ecdfplot',
          'regplot', 'contour', 'errorbar', 'boxplot', 'stripplot', 'violinplot', 'barplot', 'pointplot', 'lineplot',
          'stem', 'hlines', 'vlines', 'heatmap', 'ridgeline', 'dendrogram', 'venn', 'protein', 'network', 'picture')
 # What an edit calls the text that it writes
@@ -109,7 +110,7 @@ def _names(fig, e_kind, axes, call):
     if e_kind == 'marks':
         return list(fig._shaded(call))
     if e_kind in ('legend', 'label'):
-        return [item[0] for item in ax.legend_items]
+        return [item[0] for a in (ax, *(ax._served if e_kind == 'legend' else ())) for item in a.legend_items]
     if e_kind == 'step':
         return [p.name for a in ax.artists if a['kind'] == 'steps' and a.get('call') == call for p in (
             *a['flow']['steps'], *a['flow']['groups'])]
@@ -127,7 +128,8 @@ def seated(edits, seats):
     """Edits by hand of a figure's plots, for a figure where `seats` gives the place of each axes, or of an axes and a
     kind of thing, without those of axes that are not there."""
     def at(address, i):
-        return address and [i, *address[1:]]
+        # An entry of a legend that stands for several axes names a call on any of them
+        return address and [seats.get(address[0], i), *address[1:]]
     return [{**e, 'axes': i, 'call': at(e['call'], i), 'after': [at(e['after'][0], i), e['after'][1]]} for e in edits if
             (i := seats.get((e['axes'], e['kind']), seats.get(e['axes']))) is not None]
 
@@ -152,7 +154,8 @@ def noted(fig, element, changes, placed = False, now = None):
         said = changes['label' if e.kind == 'marks' else 'text']
         rest = {k: v for k, v in changes.items() if k not in ('label', 'text')}
         whole = e.kind == 'marks' or _given(fig._calls[e.call]).get('label') == e.key
-        e, changes = (Element('marks', e.axes, e.call), {'label': said}) if whole else (
+        # The entry can be one of a legend that stands for several axes, and the marks on another of them
+        e, changes = (Element('marks', fig.axes.index(fig._calls[e.call][0]), e.call), {'label': said}) if whole else (
             Element('legend', e.axes, e.call, e.key), {'text': said})
     if rest:
         edits = noted(fig, element, rest)
@@ -219,14 +222,14 @@ def _edited(fig, was, across, notes, quiet = False):
         # What it was made to, by the name that has now, where it still has one
         about = said
         if edit['call'] is not None and not said:
-            now = _spot(edit['call'], i, _addresses(was))[0]
+            now = _spot(edit['call'], edit['call'][0], _addresses(was))[0]
             about = None if now is None else next((v for k, v in _given(was._calls[now]).items() if k in (
                 's', 'label') and v), None)
         lost = (f'{where}an edit by hand of ' + NAMED.get(kind, 'a label') + (f' ({about!r})' if about else '') +
                 ' was left out, as the figure drawn again has no such thing')
         if edit['call'] is not None:
             known = _addresses(fig)
-            call, sure = _spot(edit['call'], j, known)
+            call, sure = _spot(edit['call'], across.get((edit['call'][0], kind), across.get(edit['call'][0], j)), known)
             if call is not None and 'label' in to and edit['call'][7] and known[call][3] != edit['call'][3]:
                 # A new name is for the series that had the old, not for whichever stands in its place
                 call = None
@@ -261,7 +264,7 @@ def _edited(fig, was, across, notes, quiet = False):
             notes.append(f'{where}{said!r} was written by hand for the old data')
         highlit = to.get('highlight') or (list(element.part or ()) if to.get('highlit') else [])
         if j is not None and highlit:
-            held = _known(fig.axes[j])
+            held = _known(fig.axes[j] if call is None else fig._calls[call][0])
             if gone := [k for k in highlit if str(k) not in held]:
                 notes.append(f'{where}the highlight no longer names {_listed(map(repr, gone))}, which the new data do '
                              'not have')
@@ -321,7 +324,7 @@ def _letters(fig):
         if found:
             return found
         ends = list(itertools.accumulate([0] + [p['axes'] for p in fig._made[3]]))
-        return {chr(ord('a') + k): list(range(*v)) for k, v in enumerate(zip(ends, ends[1:]))}
+        return {_lettered(k): list(range(*v)) for k, v in enumerate(zip(ends, ends[1:]))}
     if fig._made or fig._maker or len(fig.axes) == 1:
         return {}
     if found:
@@ -329,8 +332,7 @@ def _letters(fig):
                 for k, own in found.items()}
     grid = sorted((i for i, ax in enumerate(fig.axes) if not ax._inset), key = lambda i: (
         fig.axes[i]._fixed is not None, fig.axes[i]._cell or (0, 0)))
-    return {chr(ord('a') + k) if k < 26 else str(k + 1): [i, *(j for j, ax in enumerate(fig.axes) if ax._inset and
-                                                               ax._inset[0] is fig.axes[i])]
+    return {_lettered(k): [i, *(j for j, ax in enumerate(fig.axes) if ax._inset and ax._inset[0] is fig.axes[i])]
             for k, i in enumerate(grid)}
 
 
@@ -413,11 +415,22 @@ def _span(ends):
     return ' to '.join('…' if v is None else f'{v:.4g}' for v in ends[:2])
 
 
+def _shared(t, u):
+    """Whether two entries of _tables are one table, of which a facet's panels may hold some rows each."""
+    a, b = t['table'], u['table']
+    if not (t.get('parted') or u.get('parted')) or not (hasattr(a, 'columns') and hasattr(b, 'columns')):
+        return a is not None and b is not None and _same(a, b)
+    part, whole = (a, b) if t.get('parted') else (b, a)
+    both = [k for k in part.columns if k in whole.columns]
+    return bool(both) and part.index.is_unique and whole.index.is_unique and bool(part.index.isin(whole.index).all(
+        )) and part[both].equals(whole.loc[part.index, both])
+
+
 def _tables(fig, within = None):
     """What a figure draws from, in the order in which it does, each as a dict: the `table`, None for that of a figure
-    made in one call, which its calls hold in parts; the `columns` that the calls name; the `uses`, as the place of each
-    call in the log and the parameter that took it; and the `axes` drawn. `within` keeps to some of the axes. A picture
-    is such a table where there is no other, as a plot beside it takes the table."""
+    made in one call, other than a facet's, which is `parted` into its panels' rows; the `columns` that the calls name;
+    the `uses`, as the place of each call in the log and the parameter that took it; and the `axes` drawn. `within`
+    keeps to some of the axes. A picture is such a table only where there is no other, as a plot beside it takes it."""
     found, at = [], {id(ax): i for i, ax in enumerate(fig.axes)}
     if fig._made and fig._made[0] == 'compose':
         start = 0
@@ -425,15 +438,26 @@ def _tables(fig, within = None):
             own = [{**t, 'axes': [start + i for i in t['axes']], 'uses': []} for t in _tables(stub)]
             start += p['axes']
             for t in own:
-                mate = next((v for v in found if v['table'] is not None and _same(v['table'], t['table'])), None)
+                mate = next((v for v in found if _shared(v, t)), None)
                 if mate is None:
                     found.append(t)
                 else:
+                    if mate.get('parted') and not t.get('parted'):
+                        mate.update(table = t['table'], parted = False)
                     mate['columns'] = [*dict.fromkeys(mate['columns'] + t['columns'])]
                     mate['axes'] += t['axes']
         return [t for t in found if not _is_picture(t['table'])] or found
     if fig._made or fig._maker:
-        return [dict(table = None, columns = [], uses = [], axes = list(range(len(fig.axes))))]
+        whole, columns = None, []
+        if fig._maker and fig._maker[0] == 'facet':
+            rows = [next((v for v in _given(call).values() if hasattr(v, 'columns')), None) for call in fig._calls[
+                :fig._maker[2]] if call[1] in DRAWN]
+            if rows and all(v is not None for v in rows):
+                whole = importlib.import_module('pandas').concat({id(v): v for v in rows}.values())
+                # As each panel can draw its rows by several calls
+                whole = whole[~whole.index.duplicated()]
+                columns = [v for v in fig._maker[1].values() if isinstance(v, str) and v in whole.columns]
+        return [dict(table = whole, columns = columns, uses = [], axes = list(range(len(fig.axes))), parted = True)]
     for i, call in enumerate(fig._calls):
         if within is not None and at[id(call[0])] not in within:
             continue
@@ -733,8 +757,7 @@ def _revised(fig, data, texts, panels, notes):
             # Each of the panel's tables among those of the page, which several panels can share
             fresh = (next(iter(asked.values())) if asked else ()) if not data else tuple(
                 next((v for v, t in zip(data, tables) if {at + i for i in u['axes']} <= {*t['axes']} and (
-                    t['table'] is u['table'] or t['table'] is not None and _same(t['table'], u['table']))), None) for u
-                in _tables(stub))
+                    t['table'] is u['table'] or _shared(t, u))), None) for u in _tables(stub))
             olds = [_given(call)['image'] for call in stub._calls if call[1] == 'picture']
             if data and inner and olds and all(v is None for v in fresh):
                 notes.append(f'panel {inner[0]} still shows {olds[0].file or "the old picture"}: {inner[0]} = ... '
@@ -1137,7 +1160,11 @@ def _summed(ax, i):
             if ax.figure._maker and ax.figure._maker[0] == 'upset':
                 # An overlap is the same whichever of its sets is the largest
                 name = ' and '.join(sorted(name.split(' and ')))
-            if a['kind'] in ('box', 'violin'):
+            if a.get('given'):
+                # Of groups known by their numbers alone, the values are those beyond the whiskers
+                if math.isfinite(a['stats'][k][2]):
+                    found[name] = 'median', float(a['stats'][k][2]), None
+            elif a['kind'] in ('box', 'violin'):
                 values = _floats(a['values'][k]) if a.get('values') is not None else np.zeros(0)
                 values = values[np.isfinite(values)]
                 # Of the points behind a mean, the mean is what the chart is about
@@ -1302,6 +1329,23 @@ def compare(old, new):
     texts = [[t['s'] for t in f._texts if not t.get('lead')] for f in (old, new)]
     for said, a, b in (('gone', *texts), ('new', *texts[::-1])):
         found += [f'the text {k!r} on the page is {said}' for k in a if k not in b]
+    for said in dict.fromkeys(texts[1]):
+        # Those that say the same, each with its like
+        for a, b in zip(*([t for t in f._texts if not t.get('lead') and t['s'] == said] for f in (old, new))):
+            for what in ('title', 'subtitle', 'size', 'color', 'bold', 'rotation'):
+                differ(f'the text {said!r} on the page, ', what, a.get(what), b.get(what))
+            if old._base == new._base and any(a.get(k) != b.get(k) for k in ('x', 'y', 'unit', 'ha', 'va', 'width')):
+                found.append(f'the text {said!r} on the page is placed otherwise')
+    heads = [{frozenset(f.axes.index(a) for a in t['panel']): t for t in f._texts if t.get('lead')} for f in (old, new)]
+    for own, t in heads[0].items():
+        twin = heads[1].get(frozenset(across.get(i) for i in own))
+        if twin:
+            where = _where(new, min(across[i] for i in own))
+            for what, key in (('heading', 'title'), ('subtitle', 'subtitle'), ("letter's size", 'size')):
+                differ(where, f'the {what}', *(v.get(key) or '' if key != 'size' else v[key] for v in (t, twin)))
+    if not old._made and not new._made and old._grid and new._grid and old._grid[:2] == new._grid[:2]:
+        for what, k in (('widths of the columns', 2), ('heights of the rows', 3)):
+            differ('', f'the {what}', *([round(float(v) / sum(f._grid[k]), 3) for v in f._grid[k]] for f in (old, new)))
     for said, f, known in (('gone', old, across), ('new', new, across.values())):
         found += [(_where(f, i)[:-2] or f'plot {i + 1}') + f' is {said}' for i in range(len(f.axes)) if i not in known]
     mine, theirs = _addresses(old), _addresses(new)
@@ -1311,9 +1355,24 @@ def compare(old, new):
         if where != (before := _where(old, i)) and where and before and not new._maker:
             found.append(f'{where[:-2]} was {before[:-2]}')
         differ(where, 'title', ax._title_raw or '', twin._title_raw or '')
+        differ(where, "the title's size", ax._title_fixed, twin._title_fixed)
+        differ(where, 'the turn of the x tick labels', ax._xrot, twin._xrot)
+        if (ax.grid_on != ax.pal.grid) != (twin.grid_on != twin.pal.grid):
+            # Not one that only comes or goes with the palette
+            differ(where, 'the grid', ax.grid_on, twin.grid_on)
+        differ(where, 'the axis lines set by hand', ax._spine_set, twin._spine_set)
         for axis in 'xy':
             differ(where, f"the {axis} axis's name", *(getattr(v, axis + 'label') or '' for v in (ax, twin)))
             differ(where, f'the {axis} scale', *(getattr(v, f'_{axis}scale') for v in (ax, twin)))
+            differ(where, f"the size of the {axis} axis's name", *(v._label_size[axis] for v in (ax, twin)))
+            differ(where, f'the size of the {axis} tick labels', *(v._tick_opts[axis].get('labelsize', v._tick_size)
+                                                                   for v in (ax, twin)))
+            differ(where, f'the bold {axis} tick labels', *(getattr(v, f'_{axis}emph') for v in (ax, twin)))
+            # With which of the plots on both figures they share it
+            mates = {across.get(old.axes.index(v)) for v in ax._share[axis]}, {*map(new.axes.index, twin._share[axis])}
+            mates = [len(v & {*across.values()}) > 1 for v in mates]
+            if mates[0] != mates[1]:
+                found.append(f'{where}the {axis} axis is {"shared now" if mates[1] else "no longer shared"}')
             # Limits and tick labels given by hand, as a heatmap sets its own
             for what, key, side in (('limits', 'lim', 'lim'), ('tick labels', 'tl', 'ticks')):
                 a, b = (getattr(v, f'_{axis}{key}') if any(c[0] is v and c[1] in ('set', f'set_{axis}{side}') for c in

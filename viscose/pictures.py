@@ -156,7 +156,15 @@ def read(image, crop = None, levels = None, pixel_size = None, page = None):
             data = bytes(image) if isinstance(image, (bytes, bytearray, memoryview)) else None
         if data is not None:
             digest = hashlib.sha256(data).hexdigest()
-            px, own, svg = _opened(data, file or 'this picture', page)
+            name = file or 'this picture'
+            try:
+                px, own, svg = _opened(data, name, page)
+            except (ValueError, LookupError, TypeError, OSError, EOFError, SyntaxError, ArithmeticError, struct.error,
+                    zlib.error) as err:
+                # What is wrong with a picture is told by its name, and anything else comes of a file that broke off
+                if str(err).startswith(name):
+                    raise
+                raise ValueError(f'{name} is damaged or cut short, so it could not be read ({err})') from None
             pixel_size = pixel_size or own
         else:
             px = np.asarray(image)
@@ -205,6 +213,11 @@ def _shaded(values, levels):
         px = px.astype(np.uint8)
     if px.dtype == np.uint8 and levels is None:
         return px, None
+    if px.ndim == 3 and levels is None and px.dtype != np.uint16:
+        lo, hi = (float(f(px[np.isfinite(px)], initial = 0.0)) for f in (np.min, np.max))
+        if px.dtype.kind != 'f' or lo < -1e-3 or hi > 1.001:
+            raise ValueError('A picture in color holds whole numbers from 0 to 255 or of 16 bits, or shares from 0 to '
+                             f'1, got {lo:g} to {hi:g}: give the values drawn black and white as levels')
     full = float(np.iinfo(px.dtype).max) if px.dtype.kind in 'ui' else 1.0
     color, alpha = (px[:, :, :3], px[:, :, 3]) if px.ndim == 3 and px.shape[2] == 4 else (px, None)
     known = np.isfinite(color) if px.dtype.kind == 'f' else None
@@ -251,18 +264,23 @@ def _opened(data, name, page):
     return _converted(data, name), None, None
 
 
-def _converted(data, name):
-    """The pixels of a file that Pillow reads, such as a JPEG, the right way up."""
+def _converted(data, name, page = 0):
+    """The pixels of a file, or of one `page` of it, that Pillow reads, such as a JPEG, the right way up."""
     try:
         from PIL import Image, ImageOps, UnidentifiedImageError
     except ImportError:
         raise ImportError(f'Reading {name} takes Pillow (pip install pillow); viscose reads a TIFF, a common PNG, and '
                           'an SVG by itself, and takes any picture as an array') from None
     try:
-        found = ImageOps.exif_transpose(Image.open(BytesIO(data)))
+        found = Image.open(BytesIO(data))
+        if page:
+            found.seek(page)
+        found = ImageOps.exif_transpose(found)
     except UnidentifiedImageError:
         raise ValueError(f'{name} is no picture that viscose or Pillow can read') from None
-    if found.mode not in ('L', 'RGB', 'RGBA', 'F') and not found.mode.startswith('I'):
+    # A color that stands for what is clear, which a PNG of no more than gray or RGB can name, needs an alpha too
+    if found.mode not in ('L', 'RGB', 'RGBA', 'F') and not found.mode.startswith('I') or (
+            'transparency' in found.info and found.mode in ('L', 'RGB')):
         found = found.convert('RGBA' if found.mode in ('LA', 'PA') or 'transparency' in found.info else 'L' if
                               found.mode == '1' else 'RGB')
     px = np.asarray(found)
@@ -413,7 +431,8 @@ def _tiff(data, name, page):
     depth, form, planar = get(258, 1), get(339, 1), get(284, 1)
     if pack not in (1, 5, 8, 32946, 32773) or depth not in (8, 16, 32, 64) or tone not in (0, 1, 2, 3) or get(
             266, 1) != 1 or form not in (1, 2, 3) or form == 3 and depth < 32:
-        return _converted(data, name), None
+        return (_converted(data, name, next(i for i, t in enumerate(pages) if t is tags)),
+                _pixel_size(said, get(282, 0), tags.get(282, (0, 1))[1:]))
     kind = np.dtype(order + {1: 'u', 2: 'i', 3: 'f'}[form] + str(depth // 8))
     tiled = 322 in tags
     tw, th = (get(322, w), get(323, h)) if tiled else (w, min(get(278, h), h))
@@ -427,6 +446,8 @@ def _tiff(data, name, page):
     out, across = np.zeros((h, w, n), kind.newbyteorder('=')), -(-w // tw)
     layer = across * -(-h // th)
     for k, (spot, size) in enumerate(zip(places, sizes)):
+        if spot + size > len(data):
+            raise ValueError('its pixels run past its end')
         raw = data[spot:spot + size]
         raw = (raw if pack == 1 else _lzw(raw) if pack == 5 else _packbits(raw) if pack == 32773 else
                zlib.decompressobj().decompress(raw))
@@ -434,7 +455,7 @@ def _tiff(data, name, page):
         tall = th if tiled else min(th, h - row * th)
         block = np.frombuffer(raw[:tall * tw * each * kind.itemsize], np.uint8)
         full = tall * tw * each * kind.itemsize
-        # A strip cut short leaves the rest black, as readers do
+        # A strip that holds less than it should leaves the rest black, as readers do
         block = block if len(block) == full else np.r_[block, np.zeros(full - len(block), np.uint8)]
         if get(317, 1) == 3:
             # Floats with their bytes sorted by significance, each row summed up
@@ -706,12 +727,17 @@ def _length(said, default, whole, em = 12.0):
 
 
 def _declared(text):
-    """The declarations of a style, by property."""
+    """The declarations of a style, by property, those of a font in one as its size, family, and weight."""
     found = {}
     for item in re.sub(r'/\*.*?\*/', '', text or '', flags = re.S).split(';'):
         if ':' in item:
             k, v = item.split(':', 1)
-            found[k.strip().lower()] = re.sub(r'\s*!important\s*$', '', v.strip())
+            k, v = k.strip().lower(), re.sub(r'\s*!important\s*$', '', v.strip())
+            font = k == 'font' and re.match(
+                r'(.*?)(?<![\w.])([\d.]+(?:[a-z]+|%))(?:\s*/\s*[\w.%]+)?\s+(.+)', v) or None
+            found.update({k: v} if font is None else {
+                'font-size': font[2], 'font-family': font[3],
+                'font-weight': next((w for w in font[1].split() if w[:4] == 'bold' or w.isdigit()), 'normal')})
     return found
 
 
@@ -868,6 +894,13 @@ def _simplify(el, above, ids, whole, missing, svgin, depth = 0):
         'dominant-baseline', 'alignment-baseline')}
     declared = _declared(el.get('style'))
     own.update(declared)
+    for k in [k for k, v in own.items() if v == 'inherit']:
+        # What is around it says so, which its own attribute would hide
+        declared.pop(k, None)
+        own[k] = above.get(k, '')
+        if not own[k]:
+            own.pop(k)
+            el.attrib.pop(k, None)
     if own.get('display') == 'none' or own.get('visibility') in ('hidden', 'collapse'):
         # Nothing of it shows, while what refers to it still finds it
         el.tag = tag.replace(kind, 'desc') if kind not in ('defs', 'clipPath') else tag
@@ -877,10 +910,13 @@ def _simplify(el, above, ids, whole, missing, svgin, depth = 0):
         return []
     em = _length(above['font-size'], 12.0, 12.0)
     size = _length(own['font-size'], em, em, em) if 'font-size' in own else em
-    style = {**above, **{k: v for k, v in own.items() if k in above and v != 'inherit'}, 'font-size': repr(size)}
+    style = {**above, **{k: v for k, v in own.items() if k in above}, 'font-size': repr(size)}
+    for name in ('opacity', 'fill-opacity', 'stroke-opacity', 'stop-opacity'):
+        if '%' in own.get(name, ''):
+            own[name] = repr(_length(own[name], 1.0, 1.0))
     for name in ('color', 'fill', 'stroke', 'stop-color'):
         said = own.get(name)
-        if said is None or said == 'inherit':
+        if said is None:
             continue
         alpha = 1.0
         if said.startswith('url('):
@@ -909,6 +945,9 @@ def _simplify(el, above, ids, whole, missing, svgin, depth = 0):
         own['font-size'] = repr(size * next((v for name, v in SVG_FONTS if name in family), 1.0))
     if 'stroke-width' in own:
         own['stroke-width'] = style['stroke-width'] = repr(_length(own['stroke-width'], 1.0, whole[0], size))
+    if not len(el) and _length(style['stroke-width'], 1.0, whole[0]) == 0.0:
+        # Nothing, where a PDF draws the thinnest line there is
+        own['stroke'] = 'none'
     if NUMBER.fullmatch(own.get('font-weight', '')) and float(own['font-weight']) >= 600 or own.get(
             'font-weight') == 'bolder':
         own['font-weight'] = 'bold'
@@ -926,9 +965,10 @@ def _simplify(el, above, ids, whole, missing, svgin, depth = 0):
     for k, name in enumerate(SVG_LENGTHS):
         # In percent of the drawing's own sides, and in numbers
         said = el.get(name)
-        if said and not re.fullmatch(r'[-+\d.eE]+', said.strip()) and 'radient' not in kind and kind not in (
-                'text', 'tspan') and name not in ('dx', 'dy') and el.get('gradientUnits') is None:
-            el.set(name, repr(_length(said, 0.0, whole[name in ('y', 'height', 'cy', 'ry', 'y1', 'y2')], size)))
+        if said and not re.fullmatch(r'[-+\d.eE]+', said.strip()) and 'radient' not in kind and (
+                kind not in ('text', 'tspan') and name not in ('dx', 'dy') or '%' in said) and (
+                    el.get('gradientUnits') is None):
+            el.set(name, repr(_length(said, 0.0, whole[name in ('y', 'height', 'cy', 'ry', 'y1', 'y2', 'dy')], size)))
     _reshape(el, kind, ids, style, missing, svgin)
     kind = svgin._tag(el)
     follow = _heads(el, kind, {**style, **own}, ids, svgin) if kind in ('path', 'line', 'polyline', 'polygon') else []

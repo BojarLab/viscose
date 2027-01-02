@@ -291,6 +291,21 @@ def region(c, pal, circles, loops, rgb):
     c.restoreState()
 
 
+def outlined(c, loops, rgb, alpha = 1.0):
+    """The area within outlines on the page, each as its points' x and y, of which one within another is a hole."""
+    p = c.beginPath()
+    for xs, ys in loops:
+        p.moveTo(float(xs[0]), float(ys[0]))
+        for x, y in zip(xs[1:].tolist(), ys[1:].tolist()):
+            p.lineTo(x, y)
+        p.close()
+    c.saveState()
+    _style(c, rgb, alpha)
+    c.state['even_odd'] = True
+    c.drawPath(p, fill = 1, stroke = 0)
+    c.restoreState()
+
+
 def seams(c, pal, circles, regions):
     """The page's color along every arc between two regions of a Venn diagram, which keeps them apart as the palette's
     marks and cells lie apart, but not around the whole, where a shadow follows."""
@@ -663,7 +678,7 @@ def slab(pal, rgb):
         # A mark darker than a dark page still stands on a darker slab
         L = min((L + _oklch(pal.color('paper'))[0]) / 2.0, 0.8 * L) if pal.is_dark else 0.9 * L
         return _hex(_from_oklch(L, C, h))
-    dark, base, _ = pal.shades(rgb)
+    dark, base, _ = pal.shades(rgb, mixed = True)
     return mix(base, 0.55, (0.0, 0.0, 0.0)) if np.allclose(dark, base, atol = 1e-3) else dark
 
 
@@ -687,7 +702,7 @@ def _layers(pal, xs, ys, r, rgb, edge, lip = 0.0):
     d = np.minimum(lip * 0.7, 0.5 * r)
     under = [(xs + d, ys - d, r, slab(pal, rgb), None, 0.0)] if lip else []
     if pal.point == 'sphere':
-        dark, base, light = pal.shades(rgb)
+        dark, base, light = pal.shades(rgb, mixed = True)
         # Light falls on a sphere the same way on any page, while a dark palette's next shade is a lighter one
         if pal.is_dark:
             dark, light = light, dark
@@ -696,7 +711,7 @@ def _layers(pal, xs, ys, r, rgb, edge, lip = 0.0):
                         (xs[big] - r[big] * 0.22, ys[big] + r[big] * 0.22, r[big] * 0.5, light, None, 0.0)]
     if pal.point == 'crust':
         # The rim keeps its width on large points, as a share of the radius would turn them into targets
-        return under + [(xs, ys, r, pal.shades(rgb)[0], None, 0.0),
+        return under + [(xs, ys, r, pal.shades(rgb, mixed = True)[0], None, 0.0),
                         (xs, ys, r - np.minimum(0.3 * r, 1.3), rgb, None, 0.0)]
     if pal.point == 'ring':
         return under + [(xs, ys, r, rgb, pal.color('paper'), 0.35)]
@@ -737,8 +752,27 @@ def points(c, pal, xs, ys, area, rgb, alpha = 1.0, marker = 'o', edge = None, id
         # does, so that its page is the same, and where they come in groups, puts an unpainted disc over each, which
         # the pointer finds and which fills in while it is lit
         step = step if getattr(c, 'hover', False) else 1
-    if not (getattr(c, 'stamp_dpi', None) and n >= STAMP_MIN and c.state['clip']
-            and (marker == 'o' or len(np.unique(r)) <= SPRITE_SIZES)):
+    pixels = getattr(c, 'stamp_dpi', None)
+    stamped = (pixels and n >= STAMP_MIN and c.state['clip'] and (marker == 'o' or len(np.unique(r)) <= SPRITE_SIZES))
+    step = step if not stamped else n if lifted else min(step, STAMP_BATCH)
+    starts = list(range(0, n, step))
+    if pixels and 1 < len(starts) <= 2 * POINT_GROUPS and (stamped and (pal.point != 'cut' or np.min(r) == np.max(
+            r)) or edge is None and pal.point not in ('cut', 'ring')):
+        # Groups that touch none of those before them give the same pixels at once, and take one pass instead of many.
+        # Rims move by a shade where the rasterizer strokes many at once, so those it draws stay apart
+        reach = (1.2 if marker == 'o' else 1.6) * r + lip + 144.0 / pixels + (0.0 if edge is None else edge[1]) + 0.6
+        last, group = np.full(n, -1), np.arange(n) // step
+        for k in range(0, n, 500):
+            own = slice(k, k + 500)
+            near = np.hypot(xs[own, None] - xs, ys[own, None] - ys) <= reach[own, None] + reach
+            near &= group < group[own, None]
+            last[own] = np.where(near.any(axis = 1), n - 1 - np.argmax(near[:, ::-1], axis = 1), -1)
+        runs = [0]
+        for start in starts[1:]:
+            if last[start:start + step].max() >= runs[-1]:
+                runs.append(start)
+        starts = runs
+    if not stamped:
         form = getattr(c, 'marker_forms', False) and np.min(r) == np.max(r)
         first = len(c.ops)
         if single and step == 1 and lifted:
@@ -748,8 +782,8 @@ def points(c, pal, xs, ys, area, rgb, alpha = 1.0, marker = 'o', edge = None, id
                     shapes(c, lx[i:i + 1], ly[i:i + 1], lr[i:i + 1], color, alpha, stroke, lw, marker, form)
                     tag(c, at, part = ids[i], **({} if hovers is None else {'hover': hovers[i]}))
             return
-        for start in range(0, n, step):
-            chosen, at = slice(start, start + step), len(c.ops)
+        for start, end in zip(starts, [*starts[1:], n]):
+            chosen, at = slice(start, end), len(c.ops)
             for lx, ly, lr, color, stroke, lw in _layers(pal, xs[chosen], ys[chosen], r[chosen], rgb, edge, lip):
                 shapes(c, lx, ly, lr, color, alpha, stroke, lw, marker, form)
             if single and step == 1:
@@ -769,9 +803,8 @@ def points(c, pal, xs, ys, area, rgb, alpha = 1.0, marker = 'o', edge = None, id
     if buf is None:
         return
     rgb, alpha = ((0.0, 0.0, 0.0), 0.0) if rgb is None else (rgb, alpha)
-    step = n if lifted else min(step, STAMP_BATCH)
-    for start in reversed(range(0, n, step)):
-        chosen = slice(start, start + step)
+    for start, end in zip(reversed(starts), reversed([*starts[1:], n])):
+        chosen = slice(start, end)
         for lx, ly, lr, color, stroke, lw in reversed(_layers(pal, xs[chosen], ys[chosen], r[chosen], rgb, edge,
                                                               lip)):
             for k in reversed(range(0, len(lx), STAMP_BATCH)):
@@ -820,14 +853,14 @@ def line(c, pal, xs, ys, rgb, lw = None, alpha = 1.0, dash = None):
         polyline(c, np.asarray(xs, dtype = float) + d, np.asarray(ys, dtype = float) - d, slab(pal, rgb), lw, alpha,
                  cap = cap, dash = dash)
     if pal.crust:
-        polyline(c, xs, ys, pal.shades(rgb)[0], lw * pal.crust, alpha, cap = cap, dash = dash)
+        polyline(c, xs, ys, pal.shades(rgb, mixed = True)[0], lw * pal.crust, alpha, cap = cap, dash = dash)
     polyline(c, xs, ys, rgb, lw, alpha, cap = cap, dash = dash)
 
 
-def arrow(c, pal, x0, y0, x1, y1, rgb, lw, alpha = 1.0, head = None, bend = 0.0):
-    """A shaft ending in a filled head at (x1, y1), scaled to the palette's line weight, with the head `head` points
-    long if given. With a `bend`, the shaft is an arc whose middle stands that share of its length off the straight
-    line, to the left of its direction for a positive bend."""
+def arrow(c, pal, x0, y0, x1, y1, rgb, lw, alpha = 1.0, head = None, bend = 0.0, both = False):
+    """A shaft ending in a filled head at (x1, y1), and with `both` in another at (x0, y0), scaled to the palette's line
+    weight, with the head `head` points long if given. With a `bend`, the shaft is an arc whose middle stands that share
+    of its length off the straight line, to the left of its direction for a positive bend."""
     width = lw * pal.line_width / 2.0
     n = math.hypot(x1 - x0, y1 - y0)
     if not n:
@@ -836,8 +869,14 @@ def arrow(c, pal, x0, y0, x1, y1, rgb, lw, alpha = 1.0, head = None, bend = 0.0)
     cx, cy = (x0 + x1) / 2 - bend * (y1 - y0), (y0 + y1) / 2 + bend * (x1 - x0)
     tx, ty = (x1 - cx, y1 - cy) if bend else (x1 - x0, y1 - y0)
     ux, uy = tx / math.hypot(tx, ty), ty / math.hypot(tx, ty)
-    head = min(max(6.0, width * 3.2) if head is None else head, n)
+    head = min(max(6.0, width * 3.2) if head is None else head, n / 2 if both else n)
     bx, by = x1 - ux * head, y1 - uy * head
+    if both:
+        # The head at the start points along the arc there, against its direction
+        vx, vy = (cx - x0, cy - y0) if bend else (x1 - x0, y1 - y0)
+        vx, vy = vx / math.hypot(vx, vy), vy / math.hypot(vx, vy)
+        tip(c, x0, y0, -vx, -vy, head, rgb, alpha)
+        x0, y0 = x0 + vx * head, y0 + vy * head
     if head < n and bend:
         t = np.linspace(0.0, 1.0, 24)[:, None]
         q = (1 - t) ** 2 * np.array([x0, y0]) + 2 * t * (1 - t) * np.array([cx, cy]) + t ** 2 * np.array([bx, by])
@@ -1057,7 +1096,7 @@ def ridge(c, pal, xs, base, ys, rgb, top_rgb, peak):
     elif pal.ridge == 'sear':
         polygon(c, px, py, paper)
         polygon(c, px, py, None, 1.0, ((xs[0], base, xs[0], base + peak), (top_rgb, rgb)))
-        polyline(c, xs, ys, pal.shades(rgb)[0], pal.ridge_crest)
+        polyline(c, xs, ys, pal.shades(rgb, mixed = True)[0], pal.ridge_crest)
     elif pal.ridge == 'tint':
         polygon(c, px, py, top_rgb)
         polyline(c, xs, ys, rgb, pal.ridge_crest)

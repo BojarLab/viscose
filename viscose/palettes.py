@@ -296,8 +296,9 @@ class Palette:
             raise ValueError("A palette's own scale needs at least two stops")
 
     def color(self, c):
-        """An RGB triple from a palette name (a0 to b3, ink, muted, faint, paper), a hex string, a CSS name or a
-        tuple."""
+        """An RGB triple from a palette name (a0 to b3, ink, muted, faint, paper), a shade between two of them, such as
+        'a1.5' halfway from a1 to a2, a place on one of its scales, such as 'sequential:0.7' or 'diverging:0.2', a hex
+        string, a CSS name or a tuple."""
         if c is None or isinstance(c, (tuple, list, np.ndarray)):
             rgb = None if c is None else tuple(float(v) for v in c[:3])
             if rgb is not None and (len(rgb) < 3 or not all(-1e-6 <= v <= 1.0 + 1e-6 for v in rgb)):
@@ -312,6 +313,11 @@ class Palette:
             return None if NAMED[c] is None else _hex(NAMED[c])
         if len(c) == 2 and c[0] in 'ab' and c[1] in '0123':
             return _hex(getattr(self, c[0])[int(c[1])])
+        if re.fullmatch(r'[ab][0-2]\.\d+', c):
+            return tuple(float(v) for v in ramp(getattr(self, c[0]), float(c[1:]) / 3.0))
+        if re.fullmatch(r'(sequential|sequential_r|diverging):(0(\.\d*)?|\.\d+|1(\.0*)?)', c):
+            scale, _, t = c.partition(':')
+            return tuple(float(v) for v in getattr(self, scale)(float(t)))
         if c in ('ink', 'muted', 'faint', 'paper'):
             return _hex(getattr(self, c))
         if c.lower() in CSS:
@@ -319,7 +325,8 @@ class Palette:
         try:
             return _hex(c)
         except ValueError:
-            raise ValueError(f'Unknown color {c!r}: use a palette name (a0 to b3, ink, muted, faint, paper), '
+            raise ValueError(f'Unknown color {c!r}: use a palette name (a0 to b3, a shade between two such as a1.5, '
+                             'ink, muted, faint, paper), a place on a scale from 0 to 1, such as sequential:0.7, '
                              'hex, or a CSS name')
 
     def css(self, c):
@@ -442,17 +449,31 @@ class Palette:
                                          dark_settings = {}))
         return _darks[key][1]
 
-    def shades(self, c):
-        """The (dark, mid, light) neighbors of a color: its own hue's shades if it is in the palette, or theirs moved
-        by as much lightness where it is one of them made lighter or darker in its own hue, as the legibility check
-        makes them, so that it keeps the palette's gradients; else mixes."""
+    def shades(self, c, mixed = False):
+        """The (dark, mid, light) neighbors of a color: its own hue's shades if it is in the palette, or what lies as
+        far on either side where it is between two of them, or theirs moved by as much lightness where it is one of
+        them made lighter or darker in its own hue, as the legibility check makes them, so that it keeps the palette's
+        gradients; else mixes, which with `mixed` a color between two has too, for the rims of points and ridges that a
+        scale colors. They stay on the palette, as the colors that recede made do, since points take them over and
+        over."""
         rgb = self.color(c)
         if rgb in self._recessions()[1]:
-            return tuple(self.recede(s) for s in self.shades(self._recessions()[1][rgb]))
+            return tuple(self.recede(s) for s in self.shades(self._recessions()[1][rgb], mixed))
+        known = self.__dict__.setdefault('_neighbors', ({}, {}))[bool(mixed)]
+        if rgb in known:
+            return known[rgb]
         for hue in (self.a, self.b):
             for i, s in enumerate(hue):
                 if np.allclose(_hex(s), rgb, atol = 1e-3):
-                    return _hex(hue[max(i - 1, 0)]), _hex(s), _hex(hue[min(i + 1, 3)])
+                    known[rgb] = _hex(hue[max(i - 1, 0)]), _hex(s), _hex(hue[min(i + 1, 3)])
+                    return known[rgb]
+        for hue in () if mixed else (self.a, self.b):
+            way = np.linspace(0.0, 1.0, 601)
+            off = np.abs(ramp(hue, way) - rgb).max(axis = 1)
+            if off.min() < 0.004:
+                dark, light = ramp(hue, np.clip(way[off.argmin()] + np.array([-1, 1]) / 3, 0.0, 1.0)).tolist()
+                known[rgb] = tuple(dark), rgb, tuple(light)
+                return known[rgb]
         L, C, h = _oklch(rgb)
         for hue in (self.a, self.b):
             for i, s in enumerate(hue):
@@ -461,8 +482,10 @@ class Palette:
                 if turned < 0.02 and abs(L - Ls) <= 0.21 and 0.6 * Cs <= C <= Cs + 1e-3:
                     moved = [_oklch(_hex(hue[j])) for j in (max(i - 1, 0), min(i + 1, 3))]
                     dark, light = (_hex(_from_oklch(min(max(Lj + L - Ls, 0.0), 1.0), Cj, hj)) for Lj, Cj, hj in moved)
-                    return dark, rgb, light
-        return mix(rgb, 0.62, (0.0, 0.0, 0.0)), rgb, mix(rgb, 0.55)
+                    known[rgb] = dark, rgb, light
+                    return known[rgb]
+        known[rgb] = mix(rgb, 0.62, (0.0, 0.0, 0.0)), rgb, mix(rgb, 0.55)
+        return known[rgb]
 
     def stand(self, c):
         """A color in focus beside receded context: stepped through the shades of its own hue that stand out more

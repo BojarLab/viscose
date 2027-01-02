@@ -30,6 +30,10 @@ def __getattr__(name):
         from .revision import compare
         globals().update(compare = compare)
         return compare
+    if name == 'from_matplotlib':
+        from .mpl import from_matplotlib
+        globals().update(from_matplotlib = from_matplotlib)
+        return from_matplotlib
     if name == 'source_data':
         from .journal import source_data
         globals().update(source_data = source_data)
@@ -39,7 +43,7 @@ def __getattr__(name):
         globals().update(Picture = Picture)
         return Picture
     # Qt loads only once vc.qt is asked for, and only where it is installed
-    if name in ('drawingml', 'journal', 'motion', 'qt', 'revision'):
+    if name in ('drawingml', 'journal', 'motion', 'mpl', 'qt', 'revision'):
         from importlib import import_module
         return import_module('.' + name, __name__)
     raise AttributeError(f"module 'viscose' has no attribute {name!r}")
@@ -50,6 +54,7 @@ def __dir__():
 
 
 __all__ = ['Axes', 'Figure', 'Medium', 'Palette', 'Picture', 'Press', 'animate', 'clustermap', 'compare', 'compose',
-           'dark_mode', 'deck', 'default_palette', 'facet', 'get_palette', 'jointplot', 'linkage', 'media', 'network',
-           'palette', 'palettes', 'picture', 'register_glyphs', 'register_medium', 'register_palette', 'schematic',
-           'set_palette', 'show_png', 'source_data', 'stars', 'subplot_mosaic', 'subplots', 'upset']
+           'dark_mode', 'deck', 'default_palette', 'facet', 'from_matplotlib', 'get_palette', 'jointplot', 'linkage',
+           'media', 'network', 'palette', 'palettes', 'picture', 'register_glyphs', 'register_medium',
+           'register_palette', 'schematic', 'set_palette', 'show_png', 'source_data', 'stars', 'subplot_mosaic',
+           'subplots', 'upset']

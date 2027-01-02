@@ -79,6 +79,29 @@ The same data and the same labels, with no styling on either side: matplotlib an
 
 <p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/versus.png" alt="A volcano plot from matplotlib and seaborn defaults beside the same plot from viscose in Aura" width="100%"></p>
 
+## Bring the figures you have
+
+One line turns a finished matplotlib figure into a viscose one. It takes whatever draws with matplotlib: your own scripts,
+seaborn, pandas, or a package that hands you its axes.
+
+```python
+ax = sns.boxplot(df, x = 'trait', y = 'share', hue = 'tissue')
+fig = vc.from_matplotlib(ax, 'couture')
+fig.save('traits.pptx')
+```
+
+<p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/matplotlib.png" alt="A page of lines, points, box plots, and a heatmap from matplotlib and seaborn beside the same page from vc.from_matplotlib in Couture" width="100%"></p>
+
+Lines, points, bars, histograms, error bars, bands, box and violin plots, heatmaps, clustermaps, contours, images, text, arrows,
+brackets, legends, and color bars come over as viscose's own, on any grid of panels, with their scales, limits, ticks, and dates.
+Each color becomes one shade of the palette throughout the page, so a group stays the same group in every panel, a color map
+becomes a ramp from light to dark, and a diverging one runs from one hue to the other. `colors = {'tab:red': 'b1'}` chooses
+a shade yourself, and `colors = 'keep'` keeps the originals.
+
+From there it is a figure like any other: it changes palette, opens in the editor, goes to PowerPoint with text you can
+edit, hands you its source data, and `fig.to_code()` writes the viscose script that draws it. A warning names anything that
+stayed behind, and the matplotlib figure is left as it was.
+
 ## Glycans in your plots
 
 viscose shares its renderer with [glycowork](https://github.com/BojarLab/glycowork)'s GlycoDraw, so glycans are glyphs: real
@@ -179,7 +202,7 @@ vc.facet(df, 'lineplot', col = 'glycan', wrap = 4, x = 'day', y = 'amount', erro
 
 <p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/panels.png" alt="Eight milk oligosaccharides over six weeks of lactation, a panel each, titled by their SNFG drawings, with every mother as a point and the mean as a line with its band, in Aura" width="100%"></p>
 
-Every one of these takes a table by its columns or plain arrays, from pandas or a dict. `regplot` fits a line, or a polynomial with `degree`, and draws its exact 95% confidence band, `kdeplot` draws densities along one axis or in the plane, and `ecdfplot` shows every value without a bin or a bandwidth. `vc.jointplot` sets the distribution of each variable along its side. `ax.set_polar(360)` bends x around a circle for what repeats, such as angles, hours, or months, and points, lines, bars, histograms, and densities all follow.
+Every one of these takes a table by its columns or plain arrays, from pandas or a dict. `regplot` fits a line, or a polynomial with `degree`, and draws its exact 95% confidence band, `kdeplot` draws densities along one axis or in the plane, and `ecdfplot` shows every value without a bin or a bandwidth. `vc.jointplot` sets the distribution of each variable along its side. `ax.set_polar(360)` bends x around a circle for what repeats, such as angles, hours, or months, and points, lines, bars, histograms, and densities all follow. Around names instead of numbers, lines and areas run straight from one to the next, which makes a radar chart.
 
 ```python
 vc.jointplot(angles, x = 'φ (°)', y = 'ψ (°)', hue = 'linkage', kind = 'kde')
@@ -302,14 +325,14 @@ fig.save('proof.png', press = True)
 
 | | |
 |---|---|
-| **Plots** | `plot`, `step`, `scatter`, `bar`, `barh`, `stacked_bar`, `hist`, `fill_between`, `errorbar`, `boxplot`, `violinplot`, `stripplot`, `barplot`, `pointplot`, `lineplot`, `regplot`, `kdeplot`, `ecdfplot`, `venn`, `network`, `protein`, `contour`, `stem`, `hlines`, `vlines`, `arrow`, `rectangle`, `heatmap`, `ridgeline`, `dendrogram`, `schematic`, `axhline`, `axvline`, `axline`, `axhspan`, `axvspan`, `image`, and `picture` |
-| **Figures** | `vc.clustermap`, `vc.facet`, `vc.jointplot`, `vc.upset`, `vc.network`, `vc.schematic`, and `vc.picture` make a figure in one call |
+| **Plots** | `plot`, `step`, `scatter`, `bar`, `barh`, `stacked_bar`, `hist`, `fill_between`, `errorbar`, `boxplot`, `violinplot`, `stripplot`, `barplot`, `pointplot`, `lineplot`, `regplot`, `kdeplot`, `ecdfplot`, `venn`, `network`, `protein`, `contour`, `stem`, `hlines`, `vlines`, `arrow`, `rectangle`, `fill`, `heatmap`, `ridgeline`, `dendrogram`, `schematic`, `axhline`, `axvline`, `axline`, `axhspan`, `axvspan`, `image`, and `picture`; `boxplot(stats = ...)` and `violinplot(shapes = ...)` draw boxes and outlines worked out elsewhere |
+| **Figures** | `vc.clustermap`, `vc.facet`, `vc.jointplot`, `vc.upset`, `vc.network`, `vc.schematic`, and `vc.picture` make a figure in one call, and `vc.from_matplotlib` makes one of a finished matplotlib or seaborn figure |
 | **Pictures** | `picture` shows a TIFF, PNG, JPEG, SVG, or array with its pixels as they are, with `crop`, `levels`, `pixel_size`, and a stack's `page`; `scale_bar`, `lanes`, `ladder`, and `bands` label it, and `annotate`, `arrow`, `rectangle`, and `inset` name places on it by its pixels |
 | **Tables** | Every plot of values takes a DataFrame or a dict of columns, first or as `data`, with its columns by name: `x`, `y`, `hue`, `size`, `names`, and the rest; a file keeps only the columns its figure uses |
 | **Markers** | `o`, `s`, `D`, `^`, `v`, `>`, `<`, `X`, `P`, `*`, `h`, and `p`, all with the palette's effects |
-| **Annotation** | `text`, `annotate`, `bracket`, `legend`, and `colorbar`, with `_{sub}` and `^{super}` in any text; `legend()` names every line, group of points, stacked bar, histogram, and reference line where it is, and `annotate(spread = True)` does the same for any text, moving labels apart exactly as little as it takes, with a hairline to each one that moved; `scatter(annotate = names)` names chosen points, such as a volcano's top hits, each right beside its point and clear of every other mark; `width` breaks a text into lines; `number` writes values on bars, or texts of your own, and `vc.stars` turns p-values into stars, which `heatmap(annot = ...)` writes into its cells; `annotate(y_fraction = True)` holds a label or a drawing in a band of the axes through every zoom, such as a fragment over its peak |
-| **Pages** | `vc.Figure(183, 120, unit = 'mm')` is a journal page, `fig.add_axes((x, y, w, h), unit = 'mm')` places a panel from its top left, and `fig.letter(x, y, 'a', 'Heading')` and `fig.text` write panel letters and any other text on the page; on a grid, `fig.panel(axes[0], 'Heading', 'Subtitle')` letters and heads a panel, and `fig.legend('above', of = axes[0])` gives it, or the whole page, one key; `vc.subplot_mosaic('abc;ddd')` lets axes span cells of a grid, `vc.compose` makes finished figures or their files the lettered panels of one page, `fig.for_medium('nature-1')` lays a figure out for a journal's column, a slide, a poster, or a phone, and `fig.add_subplot(2, 1, 1)` lays out a grid cell on any figure, such as one held to a window, where titles, labels, legends, and notes wrap to fit, with `sharex = ax` for panels on one axis, lined up |
-| **Axes** | `set_xscale` takes `linear`, `log`, `sqrt`, or any pair of functions; `set_polar` bends x around a circle; `set_ylim(0, None)` fixes one end and leaves the other to the data and to any brackets; a category or a date stands for its place wherever a position goes, such as `ax.annotate('peak', ('Colon', 4))`; `fmt` on `set_xticks` and `set_yticks` writes the ticks, as `'{:.0%}'` or a function; `tick_params` sets each axis's tick length, pad, label size, and labels, puts x labels on top, or keeps labels exactly as set; `emphasis` sets chosen tick labels bold in a color; `set_spines` shows or hides each axis line |
+| **Annotation** | `text`, `annotate`, `bracket`, `legend`, and `colorbar`, with `_{sub}` and `^{super}` in any text; `legend()` names every line, group of points, stacked bar, histogram, and reference line where it is, and `legend('right', entries = {'Tissue': 'heading', 'Healthy': None, 'Tumor': None})` lists them under headings; `annotate(spread = True)` does the same for any text, moving labels apart exactly as little as it takes, with a hairline to each one that moved; `scatter(annotate = names)` names chosen points, such as a volcano's top hits, each right beside its point and clear of every other mark; `width` breaks a text into lines; `number` writes values on bars, or texts of your own, and `vc.stars` turns p-values into stars, which `heatmap(annot = ...)` and `vc.clustermap(annot = ...)` write into their cells; `arrow(both = True)` measures a distance; `annotate(y_fraction = True)` holds a label or a drawing in a band of the axes through every zoom, such as a fragment over its peak |
+| **Pages** | `vc.Figure(183, 120, unit = 'mm')` is a journal page, `fig.add_axes((x, y, w, h), unit = 'mm')` places a panel from its top left, and `fig.letter(x, y, 'a', 'Heading')` and `fig.text` write panel letters and any other text on the page; on a grid, `fig.panel(axes[0], 'Heading', 'Subtitle')` letters and heads a panel, and `fig.legend('above', of = axes[0])` gives it, or the whole page, one key; `vc.subplot_mosaic('abc;ddd')` lets axes span cells of a grid, `vc.compose` makes finished figures or their files the lettered panels of one page, `fig.for_medium('nature-1')` lays a figure out for a journal's column, a slide, a poster, or a phone, and `fig.add_subplot(2, 1, 1)` lays out a grid cell on any figure, or several as one with `fig.add_subplot(2, 3, (1, 2))`, such as one held to a window, where titles, labels, legends, and notes wrap to fit, with `sharex = ax` for panels on one axis, lined up |
+| **Axes** | `set_xscale` takes `linear`, `log`, `sqrt`, `asinh` for values on both sides of zero that span powers of ten, or any pair of functions; `set_polar` bends x around a circle; `set_aspect('equal')` makes a unit as long on both axes, as in an ROC curve or a map; `set_ylim(0, None)` fixes one end and leaves the other to the data and to any brackets; a category or a date stands for its place wherever a position goes, such as `ax.annotate('peak', ('Colon', 4))`; `fmt` on `set_xticks` and `set_yticks` writes the ticks, as `'{:.0%}'` or a function; `tick_params` sets each axis's tick length, pad, label size, and labels, puts x labels on top, or keeps labels exactly as set; `emphasis` sets chosen tick labels bold in a color; `set_spines` shows or hides each axis line |
 | **Layout** | Numbers and dates that crowd an axis take a coarser step and names turn, thin, or wrap, labels move to the side with room, legends wrap, long names shrink, and the page grows for anything that needs it; `vc.subplots(sharex = True, sharey = 'row')` shares limits, scales, and ticks across all panels, rows, or columns, as in matplotlib |
 | **Output** | `fig.save` writes PNG, PDF, SVG, EPS, TIFF, or PowerPoint from the same geometry, EPS with its text as text and TIFF in LZW for every journal's upload, with marks, gradients, and text as real vectors in PDF and SVG, native shapes and editable text in PowerPoint, and with `press` a CMYK PDF/X-4 for print or a soft proof; `interactive = True` gives an SVG hover text and highlighting linked across panels; `vc.deck` makes a talk whose slides Morph into each other; `scatter(rasterized = True)` makes tens of thousands of points one image there, as 100,000 points take 1.7 MB of SVG in place of 17.6 MB, with axes and text still vector; `fig.to_rgba` gives the pixels and `fig.display_list` the drawing operations, for showing a figure in a window; `viscose.qt`, with `pip install "viscose[qt]"`, is that window: PySide6 widgets that paint a figure about ten times as fast as the rasterizer, with pan, zoom, and mouse targets, a right-click Save and Edit in every format, a figure editor that any app can open on its plots, and a figure builder that makes an app's plots the panels of one figure |
 | **Positions** | `fig.layout` settles the page, and `ax.page` and `ax.data` turn data positions into page points and back, and `ax.boxes()` gives the page boxes of everything drawn, for placing things yourself clear of it or answering a mouse, and `ax.hidden(artist)` which points a density field holds |
@@ -390,8 +413,8 @@ ax.inset(at = 'Changes').scatter(fold_change, log_p, color = shades)
 * **It fits the page you have.** A workflow runs across a wide page and down a narrow column, breaks into rows, and grows
   as tall as its type needs, at any journal's smallest size. Leave the height out, as in `figsize = (183, None)`, and it
   takes the height that suits it. `direction` decides where you want to.
-* **Arrows find their way** around every step. `links` adds the ones out of order, each with its label, and an arrow that
-  leads back is dashed.
+* **Arrows find their way** around every step. `links` adds the ones out of order and labels any of them, as in
+  `{('Lysate', 'Digest'): 'overnight'}`, and an arrow that leads back is dashed.
 * **Glycans keep their linkages**, in SNFG from their IUPAC names, and any SVG works as an icon.
 * **Plots are real plots**, in smaller type, with everything an axes takes.
 * **One step in focus**: `highlight = 'Changes'` fades the others, plots included, and a list of them makes a build-up
@@ -677,7 +700,7 @@ Panel c: heatmap, 10 columns are new: 'T10', 'T12', 'T9', 'T8', 'T11', 'C10', 'C
 
 `vc.set_palette('aura')` changes the default for every figure, and `vc.set_palette(None)` hands the choice back. A library that builds on viscose calls `vc.default_palette('aura')`
 instead, which gives way to the choice of whoever uses it. In any palette, refer to its shades as `a0` to `a3` and `b0` to `b3`, dark
-to pale, or as `ink`, `muted`, `faint`, and `paper`; hex and CSS color names work too. `fig.pal.groups(3, 2)` gives categories grouped by hue,
+to pale, with `a1.5` and the like for shades between two, as `ink`, `muted`, `faint`, and `paper`, or as a place on a color scale from 0 to 1, such as `sequential:0.7` or `diverging:0.2`; hex and CSS color names work too. `fig.pal.groups(3, 2)` gives categories grouped by hue,
 here three shades of one and two of the other, and `fig.pal.contrast(n)` alternates between the hues for categories that have to stand
 apart, as `scatter(hue = ...)` does.
 

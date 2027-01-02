@@ -23,6 +23,8 @@ LETTER = re.compile(r'\(?([A-Za-z])\)?[.:]?')
 NUMERIC = re.compile(r'[-+−]?[\d.,]+\s?(%|[a-zµ]{0,3})?')
 # The plots of groups of values along an axis
 GROUPED = ('boxplot', 'stripplot', 'violinplot', 'barplot', 'pointplot')
+# The plots of how the values along one axis are distributed
+DISTRIBUTED = {'hist', 'kdeplot', 'ecdfplot'}
 # The p-values that stars stand for, as in vc.stars
 STARS = (0.05, 0.01, 0.001)
 # How many groups a legend lists the number of values for, one by one
@@ -130,7 +132,8 @@ def _workbook(data):
         if isinstance(v, (bool, np.bool_)):
             return f'<c r="{at}" t="b"><v>{int(v)}</v></c>'
         if isinstance(v, numbers.Real):
-            # Excel has no cell for what is not a number
+            # Excel has no cell for what is not a number, and numpy's own write themselves with their type
+            v = int(v) if isinstance(v, numbers.Integral) else float(v)
             return f'<c r="{at}"><v>{v!r}</v></c>' if math.isfinite(v) else ''
         kept = ' xml:space="preserve"' if v != v.strip() or '\n' in v else ''
         mark = f' s="{style}"' if style else ''
@@ -280,8 +283,8 @@ def _raw(values):
     days = _days(values)
     if days is not None:
         return _dated(days)
-    return [None if _missing(u) else u if isinstance(u, numbers.Real) else str(u)
-            for u in np.asarray(values, dtype = object).ravel().tolist()]
+    return [None if _missing(u) else str(u) if not isinstance(u, numbers.Real) else u.item() if isinstance(
+        u, np.generic) else u for u in np.asarray(values, dtype = object).ravel().tolist()]
 
 
 def _dated(days):
@@ -295,12 +298,21 @@ def _numbers(values):
     return [u if math.isfinite(u) else None for u in np.ravel(np.asarray(values, dtype = float)).tolist()]
 
 
+def _categories(ax, axis):
+    """The categories of an axis by their places, each by the name that a tick written by hand gives it, or else by its
+    own."""
+    ticks, labels = (ax._xticks, ax._xtl) if axis == 'x' else (ax._yticks, ax._ytl)
+    named = {p: s for s, p in ax._cats[axis].items()}
+    given = zip(ticks, labels) if named and labels and ticks is not None else ()
+    return {**named, **{u: v for u, v in given if u in named and _plain(v)}}
+
+
 def _cells(ax, axis, values):
     """Places along an axis as a reader reads them: a category by its name, a date as one, and any other number as it
     is."""
     if ax._dated(axis):
         return _dated(np.atleast_1d(values))
-    cats = {p: s for s, p in ax._cats[axis].items()}
+    cats = _categories(ax, axis)
     values = np.atleast_1d(np.asarray(values, dtype = float))
     return [_plain(cats[u]) if u in cats else u if math.isfinite(u) else None for u in values.tolist()]
 
@@ -311,14 +323,15 @@ def _again(names):
     return [f' ({seen[v]})' if many[v] > 1 and not seen.update([v]) else '' for v in names]
 
 
-def _near(ax, axis, values):
+def _near(ax, axis, values, line = False):
     """The name of the category nearest to each place along an axis, where its categories were named by hand or points
     are strewn about them, and how far any stands from its own, as a share of their distance; None for an axis of
-    numbers."""
+    numbers, as one with a few names on it still is where marks lie between them, or a `line` passes."""
     values = np.atleast_1d(np.asarray(values, dtype = float))
     ticks, labels = (ax._xticks, ax._xtl) if axis == 'x' else (ax._yticks, ax._ytl)
-    named = {p: s for s, p in ax._cats[axis].items()}
+    named, most = _categories(ax, axis), 0.5
     if not named and labels and ticks is not None and not ax._dated(axis):
+        most = 0.4
         said = list(map(_plain, labels))
         named = {float(u): v + again * bool(v) for u, v, again in zip(ticks, said, _again(said))}
     known = values[np.isfinite(values)]
@@ -329,8 +342,9 @@ def _near(ax, axis, values):
     gap = np.diff(spots).min() if len(spots) > 1 else 1.0
     near = [spots[int(np.argmin(np.abs(spots - u)))] if math.isfinite(u) else None for u in values.tolist()]
     off = np.array([abs(u - v) for u, v in zip(values.tolist(), near) if v is not None])
-    return None if off.max() > 0.5 * gap else ([v if v is None else named[v] for v in near],
-                                               off.max() / gap if off.max() > 1e-9 else 0.0)
+    passed = collections.Counter(v for u, v in {*zip(values.tolist(), near)} if v is not None).most_common(1)[0][1]
+    return None if off.max() > most * gap or line and most < 0.5 and passed > 2 else (
+        [v if v is None else _plain(named[v]) for v in near], off.max() / gap if off.max() > 1e-9 else 0.0)
 
 
 def _head(ax, axis, given = None, other = None):
@@ -340,10 +354,10 @@ def _head(ax, axis, given = None, other = None):
     return label or (given if isinstance(given, str) else other or axis)
 
 
-def _placed(ax, axis, values, given = None, strewn = False):
+def _placed(ax, axis, values, given = None, strewn = False, line = False):
     """The columns that say where marks stand along an axis: its value, or the name of its group, with the place where
-    marks stand side by side in one, unless they are `strewn` about it as points are."""
-    found = _near(ax, axis, values)
+    marks stand side by side in one, unless they are `strewn` about it as points are. `line` is as in _near."""
+    found = _near(ax, axis, values, line)
     if found is None:
         return {_head(ax, axis, given): _cells(ax, axis, values)}
     places = np.round(np.asarray(values, dtype = float), 6)
@@ -358,11 +372,13 @@ def _series(ax):
             for a in own if k < len(ax.legend_items)}
 
 
-def _keyed(fig):
-    """The names that a figure's keys give its colors, those of every legend, which stands for all panels, and those
+def _keyed(ax, chosen):
+    """The names that a figure's keys give the colors of one of its axes: those of its own legend or of one for several
+    axes, those of any panel's for a color that was `chosen` by hand, as the next one in turn says nothing, and those
     written by hand as a dot and the name beside it; a color with two names has none."""
-    found = [(_css(v[1]), _plain(v[0])) for ax in fig.axes for v in [*ax.legend_items, *(ax._legend_given or ())]
-             if v[1] is not None]
+    fig = ax.figure
+    found = [(_css(v[1]), _plain(v[0])) for b in fig.axes if chosen or any(u is ax for u in b._served)
+             for v in [*b.legend_items, *(b._legend_given or ())] if v[1] is not None]
     dots = [t for t in fig._texts if t.get('s') in SWATCHES and t.get('color') is not None]
     for dot in dots:
         wide = 20.0 * 25.4 / 72.0 if dot['unit'] == 'mm' else 20.0 / fig.width
@@ -381,13 +397,15 @@ def _told(ax, a, n, what = None):
     rgb = a.get('rgb')
     shades = ([None if v is None else _css(v) for v in rgb] if isinstance(rgb, list) else
               [_css(rgb or a['edge'][0]) if rgb or a.get('edge') else None] * n)
-    label, keyed = _series(ax).get(id(a)), _keyed(ax.figure)
+    given = _given(ax.figure._calls[a['call']]) if 'call' in a else {}
+    label, keyed = _series(ax).get(id(a)), _keyed(ax, given.get('color') is not None)
     return {**({what: [a['order']] * n} if what else {}),
             'Series': [_plain(label) if label else keyed.get(v) for v in shades], 'Color': shades}
 
 
-def _long(ax, given, keys, other = None):
-    """The columns of long-form data that a call draws, row by row, without the rows that it leaves out."""
+def _long(ax, given, keys, other = None, grouped = False):
+    """The columns of long-form data that a call draws, row by row, without the rows that it leaves out, as those of no
+    group where it draws by group alone (`grouped`), and under its label where no hue tells its groups apart."""
     data, cols, kept = given.get('data'), {}, None
     called = {'hue': 'Group', 'style': 'Shape', 'size': 'Size', 'names': 'Name', 'c': 'Color scale'}
     for k in keys:
@@ -399,23 +417,29 @@ def _long(ax, given, keys, other = None):
         chosen = given.get({'hue': 'hue_order', 'x': 'order'}.get(k))
         if chosen is not None:
             on &= np.isin(np.array([str(u) for u in raw], dtype = object), [str(u) for u in chosen])
-        if k in 'xy' or chosen is not None:
+        if k in 'xy' or chosen is not None or k == 'hue' and grouped:
             kept = on if kept is None else kept & on
         head = (_head(ax, k, v, other) if k in 'xy' else v if isinstance(v, str) else
                 given.get(k + '_label') or called[k])
         while head in cols:
             head += ' '
         cols[head] = raw
+    if cols and grouped and given.get('label') and given.get('hue') is None:
+        cols = {'Series': [_plain(given['label'])] * len(raw), **cols}
     return {k: [u for u, on in zip(v, kept) if on] for k, v in cols.items()}
 
 
 def _groups_of(ax, a, along):
     """The groups of a plot as a reader reads them, as (category, hue level), also where ticks named them by hand."""
-    groups = [(str(c), str(h)) for c, h in a['groups']]
-    if any(h for _, h in groups) or {c for c, _ in groups} <= {*ax._cats[along]}:
-        return [(c + again, h) for (c, h), again in zip(groups, _again(groups))]
+    groups, cats, shown = [(str(c), str(h)) for c, h in a['groups']], ax._cats[along], _categories(ax, along)
+    if any(h for _, h in groups) or {c for c, _ in groups} <= {*cats}:
+        return [(_plain(shown[cats[c]] if c in cats else c) + again, _plain(h)) for (c, h), again in zip(
+            groups, _again(groups))]
     named = (_near(ax, along, a['x']) or [_cells(ax, along, a['x'])])[0]
-    return [(v if isinstance(v, str) else '' if len(named) == 1 else str(v), '') for v in named]
+    if len(set(named)) < len(named) and [c for c, _ in groups] != list(map(str, range(len(groups)))):
+        # Several groups at one tick go by their labels, where they have any but their number
+        return groups
+    return [(v if isinstance(v, str) else '' if len(named) == 1 else f'{v:g}', '') for v in named]
 
 
 def _samples_of(ax, method, given, own):
@@ -431,7 +455,7 @@ def _samples_of(ax, method, given, own):
     hue = given.get('hue')
     groups = _groups_of(ax, a, along)
     group, value = _head(ax, along, given.get(along), 'Group'), _head(ax, up, given.get(up), 'Value')
-    level = hue if isinstance(hue, str) else 'Hue' if group != 'Hue' else 'Level'
+    level = hue if isinstance(hue, str) and hue != group else 'Hue' if group != 'Hue' else 'Level'
     def cut(values, each):
         named = {head: [groups[i][j] for i, n in enumerate(each) for _ in range(n)]
                  for j, head in enumerate((group, level))}
@@ -441,25 +465,34 @@ def _samples_of(ax, method, given, own):
     if a.get('units') is not None and all(t is None for t in tags):
         tags = [[f'{u + 1}' for u in v.tolist()] for v in a['units']]
     name = given['names'] if isinstance(given.get('names'), str) else 'Sample'
-    yield 'Values', cut({name: [None if t is None or _missing(t[j]) else str(t[j]) for t, n in zip(tags, each) for j in
-                                range(n)], value: [u for v in a['values'] for u in v.tolist()]}, each)
-    held = [i for i, n in enumerate(each) if n]
+    # Of groups given by their numbers, only the values beyond the whiskers are known, and not how many there are
+    told = a.get('given')
+    called = [None if t is None or _missing(t[j]) else str(t[j]) for t, n in zip(tags, each) for j in range(n)]
+    yield 'Values beyond the whiskers' if told else 'Values', cut({name: called, value: [
+        u for v in a['values'] for u in v.tolist()]}, each)
+    held = [i for i, n in enumerate(each) if n or told]
     ones = [int(i in held) for i in range(len(each))]
     est = next((b for b in own if b['kind'] == 'interval'), None)
     if est is not None:
         found = _estimates(est['words'], *(np.asarray(est[k])[held] for k in ('est', 'lo', 'hi')))
         yield found[0], cut({'n': [each[i] for i in held], **found[1]}, ones)
-    elif method == 'boxplot' or method == 'violinplot' and a['inner'] == 'box':
+    if told and method == 'violinplot':
+        outlines = a['shapes']
+        yield 'Outlines', cut({value: [u for at, _ in outlines for u in at.tolist()], 'Half width': [
+            u for _, half in outlines for u in half.tolist()]}, [len(at) for at, _ in outlines])
+    if est is None and (method == 'boxplot' or method == 'violinplot' and a['inner'] == 'box'):
         stats = [a['stats'][i] for i in held]
         picked = ((0, 'Lower whisker'), (1, 'First quartile'), (2, 'Median'), (3, 'Third quartile'),
                   (4, 'Upper whisker'))[slice(1, 4) if method == 'violinplot' else slice(None)]
-        yield 'Quartiles', cut({'n': [each[i] for i in held], **{k: [float(s[j]) for s in stats] for j, k in picked}},
+        counts = {} if told else {'n': [each[i] for i in held]}
+        yield 'Quartiles', cut({**counts, **{k: [float(s[j]) for s in stats] for j, k in picked}},
                                ones)
 
 
 def _estimates(words, est, lo, hi):
-    """A table's name and columns for estimates and what lies around them."""
+    """A table's name and columns for estimates and what lies around them, if anything does."""
     what, around = words
+    around = around if np.isfinite(np.asarray(lo, dtype = float)).any() else None
     cols = {what.capitalize(): _numbers(est)}
     if around in ('SD', 'SEM'):
         cols[around] = _numbers(np.asarray(hi) - est)
@@ -477,7 +510,7 @@ def _of_lineplot(ax, method, given, own):
     head, value = _head(ax, 'x', given.get('x')), _head(ax, 'y', y)
     level = hue if isinstance(hue, str) else 'Series'
     if tables is None:
-        found = _long(ax, {level: v for level, v in given.items()}, ('hue', 'x', 'names', 'y'))
+        found = _long(ax, given, ('hue', 'x', 'names', 'y'), grouped = True)
         yield 'Values', {level if k == 'Group' else k: v for k, v in found.items()}
     else:
         rows = []
@@ -490,8 +523,8 @@ def _of_lineplot(ax, method, given, own):
     kind, percent = _error_kind(given.get('estimator', 'mean'), given.get('errorbar', 'ci'))
     around = {'sd': 'SD', 'sem': 'SEM', 'ci': f'{percent:g}% CI', 'iqr': 'quartiles'}.get(kind)
     named = _series(ax)
-    for line in (a for a in own if a['kind'] == 'line' and id(a) in named or a['kind'] == 'line' and not a['names'] and
-                 a['alpha'] == given.get('alpha', 1.0) and a.get('dash') == given.get('dash') and len(own) < 6):
+    # The line of each sample, where they are paired, lies under the one through the means
+    for line in (a for a in own if a['kind'] == 'line' and a['z'] == given.get('z', 4)):
         mates = [a for k, v in ax._members.items() if any(b is line for b in v) for a in v] or own
         lo, hi = np.full((2, len(line['x'])), np.nan)
         for a in mates:
@@ -545,8 +578,8 @@ def _of_lines(ax, method, given, own):
             yield 'Steps', {**_told(ax, a, len(x), 'Line'), **named, _head(ax, 'x', given['x']): _cells(ax, 'x', x),
                             _head(ax, 'y', given['y']): _cells(ax, 'y', y)}
             continue
-        yield 'Lines', {**_told(ax, a, n, 'Line'), **named, **_placed(ax, 'x', a['x'], given.get('x')),
-                        **_placed(ax, 'y', a['y'], given.get('y'))}
+        yield 'Lines', {**_told(ax, a, n, 'Line'), **named, **_placed(ax, 'x', a['x'], given.get('x'), line = True),
+                        **_placed(ax, 'y', a['y'], given.get('y'), line = True)}
 
 
 def _of_bars(ax, method, given, own):
@@ -577,8 +610,9 @@ def _of_bars(ax, method, given, own):
 def _of_hist(ax, method, given, own):
     axis = 'x' if given.get('x') is not None else 'y'
     head, hue = _head(ax, axis, given[axis], 'Value'), given.get('hue')
-    yield 'Values', _long(ax, given, ('hue', axis), 'Value')
-    counted = _head(ax, 'y' if axis == 'x' else 'x', None, 'Density' if given.get('density') else 'Count')
+    yield 'Values', _long(ax, given, ('hue', axis), 'Value', True)
+    counted = _head(ax, 'y' if axis == 'x' else 'x', None, 'Density' if given.get('density') else
+                    'Count per unit' if given.get('frequency') else 'Count')
     for a in own:
         if a['kind'] == 'bars':
             half = np.asarray(a['w']) / 0.94 / 2
@@ -591,7 +625,7 @@ def _of_hist(ax, method, given, own):
 def _of_density(ax, method, given, own):
     data, x, y, hue = (given.get(k) for k in ('data', 'x', 'y', 'hue'))
     if x is not None and y is not None:
-        yield 'Values', _long(ax, given, ('hue', 'x', 'y'))
+        yield 'Values', _long(ax, given, ('hue', 'x', 'y'), grouped = True)
         return
     names, samples, upright = ax._samples(method, data, x, y, hue, given.get('hue_order'))
     axis = 'y' if upright else 'x'
@@ -607,7 +641,7 @@ def _of_density(ax, method, given, own):
 
 
 def _of_fit(ax, method, given, own):
-    yield 'Points', _long(ax, given, ('names', 'hue', 'x', 'y'))
+    yield 'Points', _long(ax, given, ('names', 'hue', 'x', 'y'), grouped = True)
     hue, x, y = given.get('hue'), _head(ax, 'x', given['x']), _head(ax, 'y', given['y'])
     for k, a in enumerate(own):
         if a['kind'] == 'line':
@@ -692,14 +726,26 @@ def _of_protein(ax, method, given, own):
 
 def _of_others(ax, method, given, own):
     """Bands, error bars, sticks, and lines across, each as what it holds."""
+    errors = [a for a in own if a['kind'] == 'errors']
+    if len(errors) > 1:
+        at = {k: ax._at(_column(given.get('data'), given[k]), k) for k in 'xy'}
+        cols = {_head(ax, k, given.get(k)): _cells(ax, k, at[k]) for k in 'xy'}
+        for a in errors:
+            k = 'x' if a['across'] else 'y'
+            cols.update({f'{_head(ax, k, given.get(k))}, {end}er': _cells(ax, k, a[v]) for end, v in (('low', 'lo'), (
+                'upp', 'hi'))})
+        yield 'Error bars', cols
     for a in own:
         k = a['kind']
-        if k == 'band':
+        if k == 'shape':
+            yield 'Outlines', {**_told(ax, a, len(a['x']), 'Outline'), _head(ax, 'x', given.get('x')): _cells(
+                ax, 'x', a['x']), _head(ax, 'y', given.get('y')): _cells(ax, 'y', a['y'])}
+        elif k == 'band':
             yield 'Bands', {**_told(ax, a, len(a['x']), 'Band'),
                             _head(ax, 'x', given.get('x')): _cells(ax, 'x', a['x']),
                             'Lower': _numbers(np.minimum(a['y1'], a['y2'])),
                             'Upper': _numbers(np.maximum(a['y1'], a['y2']))}
-        elif k == 'errors':
+        elif k == 'errors' and len(errors) == 1:
             along, up = 'yx' if a['across'] else 'xy'
             middle = ax._at(_column(given.get('data'), given[up]), up)
             yield 'Error bars', {**_placed(ax, along, a['x'], given.get(along)), _head(ax, up, given.get(up)): _cells(
@@ -751,7 +797,7 @@ DRAWN = {**dict.fromkeys(GROUPED, _samples_of), 'lineplot': _of_lineplot, 'scatt
          'ridgeline': _of_ridges, 'picture': _of_picture,
          # A schematic shows no data, which its plots bring along
          'schematic': lambda *_: (),
-         **dict.fromkeys(('fill_between', 'errorbar', 'stem', 'vlines', 'hlines'), _of_others)}
+         **dict.fromkeys(('fill_between', 'fill', 'errorbar', 'stem', 'vlines', 'hlines'), _of_others)}
 
 
 def _compared(ax, given):
@@ -763,7 +809,7 @@ def _compared(ax, given):
         return _plain(str((_near(ax, 'x', at) or [_cells(ax, 'x', at)])[0][0]))
     said = given.get('text', '')
     return {'Group 1': [end(given['x0'])], 'Group 2': [end(given['x1'])],
-            'p': [said if isinstance(said, numbers.Real) else None],
+            'p': [float(said) if isinstance(said, numbers.Real) else None],
             'Written': [None if isinstance(said, numbers.Real) else _plain(said)]}
 
 
@@ -786,9 +832,9 @@ def _joined(found, name, cols):
 def _settled(tables):
     """A panel's tables without what says nothing: columns that are empty, a color where there is but one or another
     column says what has it, and values that another table lists with more about them."""
-    out = {}
+    out, kept = {}, []
     for name, cols in tables:
-        mark = next((k for k in ('Line', 'Band') if k in cols), None)
+        mark = next((k for k in ('Line', 'Band', 'Outline') if k in cols), None)
         if mark:
             # Each by its number, where neither its name nor its color tells it
             looks = [dict(zip(cols[mark], cols[k])) for k in ('Series', 'Color')]
@@ -800,10 +846,12 @@ def _settled(tables):
                 for k, v in cols.items() if k != 'Color')):
             cols = {k: v for k, v in cols.items() if k != 'Color'}
         cols = {k.strip(): v for k, v in cols.items() if any(u is not None and u != '' for u in v)}
-        last = sorted(map(str, [*cols.values()][-1])) if cols else []
-        if not cols or name == 'Values' and len(cols) <= 2 and any(
+        kept += [(name, cols)] if cols else []
+    for name, cols in kept:
+        last = sorted(map(str, [*cols.values()][-1]))
+        if name == 'Values' and len(cols) <= 2 and any(
                 k in ('Points', 'Values') and len(w) > len(cols) and last in [sorted(map(str, v)) for v in w.values()]
-                for k, w in tables):
+                for k, w in kept):
             continue
         k = name
         while k in out:
@@ -831,7 +879,7 @@ def tables(fig, name = ''):
                             fig._calls[a['call']][1] == 'scatter' for v in at[a['order']]}, _series(ax)
             joins = [a['order'] for a in ax.artists if a['kind'] == 'line' and not (a['frac'] or a['names'] or id(
                 a) in named) and {*at[a['order']]} <= spots]
-            joined = {v: n for n, o in enumerate(joins, 1) for v in at[o]}
+            joined, listed = {v: n for n, o in enumerate(joins, 1) for v in at[o]}, []
             for c, (b, method, args, kwargs) in enumerate(fig._calls):
                 if b is not ax:
                     continue
@@ -842,9 +890,16 @@ def tables(fig, name = ''):
                 if method not in DRAWN or not drawn or maker == 'upset' and (k == 1 or method not in ('bar', 'barh')):
                     continue
                 for what, cols in DRAWN[method](ax, method, held, drawn):
-                    if maker == 'facet' and cols:
+                    rows = collections.Counter(zip(*cols.values()))
+                    if what == 'Values' and any(m != method and heads == {*cols} and rows <= v
+                                                for m, heads, v in listed):
+                        # Another plot of the same values, such as the points over boxes
+                        continue
+                    listed += [(method, {*cols}, rows)] if what == 'Values' else []
+                    parted = _part(fig, own, i, maker, given, k)
+                    if parted and cols:
                         n = max(map(len, cols.values()))
-                        cols = {**{u: [v] * n for u, v in _part(given, k).items()}, **cols}
+                        cols = {**{u: [v] * n for u, v in parted.items()}, **cols}
                     elif maker == 'upset':
                         # How many members each combination of sets has, or each set
                         sets, sizes = [*cols.values()][-2:]
@@ -861,8 +916,12 @@ def tables(fig, name = ''):
     return SourceData(out, about)
 
 
-def _part(given, k):
-    """The part of a table that one panel of a facet shows, by the columns that split it."""
+def _part(fig, own, i, maker, given, k):
+    """What tells one of a panel's axes, at the place `i`, from its others, as {column: value}: the part of a table that
+    a facet shows there, by the columns that split it, or the title of each where all have one."""
+    titles = {j: _plain(fig.axes[j]._title_raw) for j in own if not fig.axes[j]._inset}
+    if maker != 'facet':
+        return {'Plot': titles[i]} if i in titles and len({*titles.values()} - {''}) == len(titles) > 1 else {}
     sides = [(given.get(v), given[v + '_order']) for v in ('row', 'col')]
     levels = list(itertools.product(*(order for _, order in sides)))[k]
     return {str(of): level for (of, _), level in zip(sides, levels) if of is not None}
@@ -900,6 +959,9 @@ def _by_group(counts, unit, added):
     groups = {k: (min(v), max(v)) for k, v in groups.items() if v}
     unit, several = f' {unit}' if unit else '', len(groups) > 1
     said = lambda lo, hi: f'{lo:,}' if lo == hi else f'{lo:,}–{hi:,}'
+    if len(groups) == 1 and '' not in groups:
+        (name, ends), = groups.items()
+        return f"n = {said(*ends)}{unit} {'[%s]' if '(' in name else '(%s)'}" % name
     if several and (len({*groups.values()}) == 1 or len(groups) > COUNTED):
         ends = said(min(lo for lo, _ in groups.values()), max(hi for _, hi in groups.values()))
         return f'n = {ends}{unit} per group' + ', listed in the source data' * (len({*groups.values()}) > 1)
@@ -949,9 +1011,11 @@ def _averages(ax, a):
 
 
 def _overlaid(ax):
-    """Whether the points drawn over boxes by hand are all the values that the boxes are of."""
+    """Whether the points drawn over boxes, by hand or by stripplot, are all the values that the boxes are of."""
     boxes = [a for a in ax.artists if a['kind'] == 'box' and a['box']]
-    dots = [np.ravel(a['x' if boxes and boxes[0]['horizontal'] else 'y']) for a in ax.artists if a['kind'] == 'points']
+    along = 'x' if boxes and boxes[0]['horizontal'] else 'y'
+    dots = [np.ravel(a[along]) for a in ax.artists if a['kind'] == 'points']
+    dots += [v for a in ax.artists if a['kind'] == 'box' and not a['box'] for v in a['values']]
     held = [v for a in boxes for v in a['values']]
     return bool(held and dots) and np.array_equal(*(np.sort(np.round(np.concatenate(v).astype(float), 9)) for v in (
         held, dots)))
@@ -968,31 +1032,44 @@ def _on_groups(ax, method, given, own, words):
     found = next(a for a in own if 'values' in a or 'n' in a)
     sizes = list(map(len, found['values'])) if 'values' in found else found['n']
     counts = [(', '.join(filter(None, k)), n) for k, n in zip(
-        _groups_of(ax, found, 'y' if found.get('horizontal') else 'x'), sizes)]
+        _groups_of(ax, found, 'y' if found.get('horizontal') else 'x'), sizes) if not found.get('given')]
     dots = ['points, every value'] * bool(given.get('points', True))
     dots += ['lines join the values of one sample'] * bool(given.get('paired'))
     estimator = given.get('estimator', 'mean')
-    if method == 'boxplot':
+    if method == 'boxplot' and found.get('given'):
+        yield 'Box plots', ['center line, median', 'box, first and third quartiles', *(
+            ['points, values beyond the whiskers'] * any(sizes))], counts, None
+    elif method == 'boxplot':
         dots = dots or (['points, every value'] if _overlaid(ax) else ['points, values beyond the whiskers'] * bool(
             given.get('fliers', True)))
-        yield 'Box plots', ['center line, median', 'box, first and third quartiles', 'whiskers, farthest values within '
-                            f"{given.get('whis', 1.5):g} times the interquartile range", *dots], counts, None
+        whis = given.get('whis', 1.5)
+        yield 'Box plots', ['center line, median', 'box, first and third quartiles', 'whiskers, ' + (
+            'lowest and highest values' if math.isinf(whis) else f'farthest values within {whis:g} times the '
+            'interquartile range'), *dots], counts, None
     elif method == 'stripplot':
-        yield 'Points', ['every value', *dots[1:]], counts, None
+        if dots[1:] or not _overlaid(ax):
+            yield 'Points', ['every value', *dots[1:]], counts, None
     elif method == 'violinplot':
         wide = {'area': 'all of the same area', 'count': 'areas in proportion to n', 'width': 'all of the same width'}
-        inner = {'box': ['inside, median and first and third quartiles'], None: []}.get(
-            given.get('inner', 'box'), ['points, every value'])
-        yield 'Violins', [_kernel(given), wide[given.get('density_norm', 'area')], *inner], counts, None
+        # Densities worked out elsewhere say nothing of how
+        told = found.get('given')
+        inner = {'box': ['inside, median and first and third quartiles'], None: []}.get(found['inner'], [
+            'points, every value'])
+        drawn = ['density of the values'] if told else [_kernel(given), wide[given.get('density_norm', 'area')]]
+        yield 'Violins', drawn + inner, counts, None
     else:
-        what = 'Bars' if method == 'barplot' else 'Horizontal lines' if given.get('points', True) else 'Dots'
-        yield what, [estimator, *_bounds(given, words, 'error bars'), *dots], counts, None
+        what = 'Bars' if method == 'barplot' else 'Dots' if not given.get('points', True) else (
+            'Vertical lines' if found.get('horizontal') else 'Horizontal lines')
+        yield what, [estimator, *_bounds(own, given, words, 'error bars'), *dots], counts, None
 
 
-def _bounds(given, words, what):
-    """What lies around an estimate, as a part of what its marks mean."""
+def _bounds(own, given, words, what):
+    """What lies around an estimate, as a part of what its marks mean, unless no group has the values for it."""
     kind, percent = _error_kind(given.get('estimator', 'mean'), given.get('errorbar', 'ci'))
-    return [] if kind is None else [f"{what}, {words.get(kind) or f'{percent:g}% confidence interval'}"]
+    around = [a['lo'] if a['kind'] == 'interval' else a['y1'] for a in own if a['kind'] in ('interval', 'band')]
+    if kind is None or not any(np.isfinite(v).any() for v in around):
+        return []
+    return [f"{what}, {words.get(kind) or f'{percent:g}% confidence interval'}"]
 
 
 def _on_lineplot(ax, method, given, own, words):
@@ -1003,9 +1080,9 @@ def _on_lineplot(ax, method, given, own, words):
         # A single value at each place, which the line joins
         return
     around = 'shaded bands' if any(a['kind'] == 'band' for a in own) else 'error bars'
-    yield 'Lines', [given.get('estimator', 'mean'), *_bounds(given, words, around), *['points, every value'] * bool(
-        given.get('points', True))], [(k[0] or '' if len(k) > 1 else '', spots.count(k)) for k in
-                                      dict.fromkeys(spots)], None
+    yield 'Lines', [given.get('estimator', 'mean'), *_bounds(own, given, words, around), *[
+        'points, every value'] * bool(given.get('points', True))], [
+            (k[0] or '' if len(k) > 1 else '', spots.count(k)) for k in dict.fromkeys(spots)], None
 
 
 def _on_scatter(ax, method, given, own, words):
@@ -1039,8 +1116,8 @@ def _on_bars(ax, method, given, own, words):
 
 def _on_hist(ax, method, given, own, words):
     axis = 'x' if given.get('x') is not None else 'y'
-    held = list(_long(ax, given, ('hue', axis)).values())
-    groups = held[0] if len(held) > 1 else [given.get('label') or ''] * len(held[0])
+    held = list(_long(ax, given, ('hue', axis), grouped = True).values())
+    groups = held[0] if len(held) > 1 else [''] * len(held[0])
     yield 'Histogram', [f"{len(own[0]['x'])} bins", *['scaled to an area of one'] * bool(given.get('density'))], [
         (k, groups.count(k)) for k in dict.fromkeys(groups) if k is not None], 'values'
 
@@ -1060,11 +1137,11 @@ def _on_density(ax, method, given, own, words):
 
 
 def _on_fit(ax, method, given, own, words):
-    found, hue = _long(ax, given, ('hue', 'x', 'y')), given.get('hue')
-    groups = found[hue if isinstance(hue, str) else 'Group'] if hue is not None else [''] * len([*found.values()][0])
+    *groups, x, _ = _long(ax, given, ('hue', 'x', 'y'), grouped = True).values()
+    groups = groups[0] if groups else [''] * len(x)
     shape = 'linear' if given.get('degree', 1) == 1 else f"polynomial (degree {given['degree']})"
     logs = ' of the logarithms' * ('log' in (ax._xscale, ax._yscale))
-    band = _bounds(given, words, 'shaded band') if any(a['kind'] == 'band' for a in own) else []
+    band = _bounds(own, given, words, 'shaded band')
     yield 'Lines' if len({*groups}) > 1 else 'Line', [f'{shape} least-squares fit{logs}', *band], [
         (k, groups.count(k)) for k in dict.fromkeys(groups) if k is not None], 'points'
 
@@ -1101,7 +1178,8 @@ def _on_protein(ax, method, given, own, words):
     track = own[0]['track']
     yield 'Protein' + 's' * (len(track['names']) > 1), [said for k, said in (
         ('blocks', 'boxes, domains'), ('pins', 'pins, sites'), ('spans', 'bars beneath, spans'),
-        ('marked', f"ticks, {_listed([v[1] for v in track['marked']])}")) if track[k]], (), None
+        ('marked', ('ticks, ' if len(track['kinds']) < 2 else 'marks, ') + _listed(track['kinds']))) if track[k]], (
+            ), None
 
 
 MEANT = {**dict.fromkeys(GROUPED, _on_groups), 'lineplot': _on_lineplot, 'scatter': _on_scatter, 'hist': _on_hist,
@@ -1132,13 +1210,14 @@ def _definitions(fig, test = None, unit = None, drawn = None):
         tested, meant = ((v or {}).get(letter, (v or {}).get(None)) for v in (test, drawn))
         own_unit, units = (unit or {}).get(letter), (unit or {}).get(None)
         words['drawn'] = meant and words.get(str(meant).lower(), str(meant))
-        clauses, lines, last, stars, tests, kinds, columns = {}, {}, [], set(), False, set(), {}
+        clauses, lines, last, stars, tests, kinds, columns, turned = {}, {}, [], set(), False, set(), {}, False
         for i in own:
             ax = fig.axes[i]
             maker, call, k = origins.get(i, ('', {}, 0))
-            part = ', '.join(map(str, _part(call, k).values())) if maker == 'facet' else ''
+            part = ', '.join(map(str, _part(fig, own, i, maker, call, k).values()))
             if maker == 'upset' and k == 0:
-                clauses['Bars', ('top, members that only the marked sets share', 'left, members of each set')] = [[], 1]
+                clauses['Bars', ('top, members that only the marked sets share', 'left, members of each set')] = [
+                    [], None]
             for c, (b, method, args, kwargs) in enumerate(fig._calls):
                 a = [a for a in ax.artists if a.get('call') == c]
                 if b is not ax or not a or maker == 'upset':
@@ -1146,6 +1225,7 @@ def _definitions(fig, test = None, unit = None, drawn = None):
                 given = _given((b, method, args, kwargs))
                 kinds |= {method} & DRAWN.keys()
                 columns = {k: given[k] for k in 'xy' if i == own[0] and isinstance(given.get(k), str)} | columns
+                turned |= method in DISTRIBUTED and given.get('x') is None and given.get('y') is not None
                 for what, parts, counts, of in MEANT[method](ax, method, given, a, words) if method in MEANT else ():
                     if maker == 'clustermap' and method == 'heatmap':
                         parts = [*parts, *_clustering(call)]
@@ -1210,9 +1290,9 @@ def _definitions(fig, test = None, unit = None, drawn = None):
         told = re.sub(r'\s*\*+$', '', heading)
         under = next((t['subtitle'] for t in fig._texts if t.get('subtitle') and letter and (
             found := LETTER.fullmatch(t['s'].strip())) and found[1] == letter), '')
-        if not told and x and kinds & {'hist', 'kdeplot', 'ecdfplot'} and not (
+        if not told and (y if turned else x) and kinds & DISTRIBUTED and not (
                 kinds & {'scatter', 'regplot'} or {'x', 'y'} <= {*columns}):
-            told = f'Distribution of {x}'
+            told = f'Distribution of {y if turned else x}'
         elif not told and x and y and kinds and not kinds & {'heatmap', 'network'}:
             told = f"{y} {'by' if grouped else 'against'} {x}"
         split = [str(call[k]) for k in ('col', 'row') if maker == 'facet' and call.get(k) is not None]

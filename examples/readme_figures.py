@@ -281,6 +281,51 @@ def milk():
     return by_day, list(by_day.mean().sort_values().index[-7:]), dict(zip(*np.unique(day, return_counts = True)))
 
 
+def brought_over(palette = 'couture', figsize = (11, 9)):
+    """A page of real data as matplotlib and seaborn draw it, and what vc.from_matplotlib makes of it: human milk
+    oligosaccharides over lactation, and the O- and N-glycans of colorectal carcinomas and healthy tissue."""
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    import pandas as pd
+    import seaborn as sns
+    from glycowork.glycan_data.loader import glycomics_data_loader
+    by_day, top, _ = milk()
+    n_glycans = glycomics_data_loader.human_colorectal_N_PMID26085185.iloc[:, 1:].astype(float)
+    n_glycans = n_glycans / n_glycans.sum() * 100
+    z = n_glycans.iloc[np.argsort(n_glycans.mean(axis = 1).values)[-12:]]
+    z = z.sub(z.mean(axis = 1), axis = 0).div(z.std(axis = 1), axis = 0)
+    z = z.set_axis([f'Glycan {i + 1}' for i in range(len(z))]).set_axis([c.replace('Avg_RA_', '') for c in z.columns],
+                                                                         axis = 1)
+    table = glycomics_data_loader.human_colorectal_O_PMC9254241
+    shares = table.filter(regex = r'^[CT]\d+$').astype(float)
+    shares = shares / shares.sum() * 100
+    traits = pd.DataFrame({trait: shares[table['glycan'].str.contains(pattern)].sum() for trait, pattern in {
+        'Fucosylated': 'Fuc', 'Sulfated': r'(?:Gal|GlcNAc)(?:\d|O)S', 'Core 3': r'GlcNAc\(b1-3\)\]?GalNAc$'}.items()})
+    traits['Tissue'] = np.where(traits.index.str[0] == 'C', 'Healthy', 'Tumor')
+    long = traits.melt('Tissue', var_name = 'Trait', value_name = 'Share')
+    with matplotlib.rc_context(matplotlib.rcParamsDefault):
+        matplotlib.use('Agg')
+        fig, axes = plt.subplots(2, 2, figsize = figsize, layout = 'constrained')
+        for i, g in enumerate(top[::-1][:4]):
+            axes[0, 0].plot(by_day.index, by_day[g], marker = 'o', label = f'HMO {i + 1}')
+        axes[0, 0].set(xlabel = 'Day of lactation', ylabel = 'Share of measured HMOs (%)', xscale = 'log')
+        axes[0, 0].legend()
+        sns.scatterplot(traits, x = 'Fucosylated', y = 'Sulfated', hue = 'Tissue', s = 60, ax = axes[0, 1])
+        axes[0, 1].set(xlabel = 'Fucosylated O-glycans (%)', ylabel = 'Sulfated O-glycans (%)')
+        sns.boxplot(long, x = 'Trait', y = 'Share', hue = 'Tissue', ax = axes[1, 0])
+        axes[1, 0].set(xlabel = '', ylabel = 'Share of all O-glycans (%)')
+        sns.heatmap(z, cmap = 'vlag', center = 0, ax = axes[1, 1], cbar_kws = {'label': 'z-score'})
+        for ax, title in zip(axes.flat, ('Milk oligosaccharides', 'Colorectal carcinomas', 'O-glycan traits',
+                                         'Colorectal N-glycans')):
+            ax.set_title(title)
+        buf = BytesIO()
+        fig.savefig(buf, dpi = 200, format = 'png')
+        out = vc.from_matplotlib(fig, palette)
+        plt.close(fig)
+    return Image.open(buf).convert('RGB'), out
+
+
 def milk_lines(palette = 'aura', figsize = (8, 4.6)):
     """The five most abundant human milk oligosaccharides over lactation, each a line named by its glycan's drawing, to
     reveal a series at a time."""
@@ -400,8 +445,8 @@ def torsions(palette = 'ember'):
                                  bond['psi_angle'], sugar.get('flexibility')))
     angles = pd.DataFrame(rows, columns = ['linkage', 'φ (°)', 'ψ (°)', 'flexibility'])
     left, _ = vc.jointplot(angles[angles.linkage.isin(['Gal(b1-3)', 'Gal(b1-4)'])], 'φ (°)', 'ψ (°)', hue = 'linkage',
-                           kind = 'kde', figsize = (6.6, 6), palette = palette, title = 'Galactose, by both angles')
-    right, ax = vc.subplots(figsize = (6.6, 6), palette = palette)
+                           kind = 'kde', figsize = (6.6, 7.8), palette = palette, title = 'Galactose, by both angles')
+    right, ax = vc.subplots(figsize = (6.6, 7.8), palette = palette)
     right.suptitle('ψ around the circle, flexibility outward')
     ax.set_polar(360)
     # Structures without a simulation have a flexibility of 0
@@ -1183,6 +1228,8 @@ if __name__ == '__main__':
     for p in names:
         arrange([[tile(figures[k](p), 640) for k in STRIPS[p]]], f'{p}.png')
     arrange([[fit(seaborn_volcano(), 900, 900), tile(gallery.volcano('aura'), 900)]], 'versus.png')
+    arrange([[fit(before, 1200, 1000), fit(Image.open(BytesIO(after.to_png(200))).convert('RGB'), 1200, 1000)]
+             for before, after in [brought_over()]], 'matplotlib.png')
     arrange([[tile(glycan_volcano(), 900), tile(glycan_bars(), 900)]], 'glycans.png')
     arrange([[fit(Image.open(BytesIO(composed().to_png(200))).convert('RGB'), 1100, 1580)]], 'composed.png')
     arrange([[fit(Image.open(BytesIO(markers().to_png(200))).convert('RGB'), 1400, 1000)]], 'hue_style_size.png')

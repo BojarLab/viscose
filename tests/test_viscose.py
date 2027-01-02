@@ -28,6 +28,16 @@ from glycorender.pdfwrite import pdfmetrics
 NAMES = list(vc.palettes)
 
 
+@pytest.fixture(autouse = True)
+def _as_imported():
+    """Gives the next test the palette that figures take by themselves, which some tests and importing glycowork set."""
+    held = sys.modules['viscose.palettes']
+    before = {k: getattr(held, k) for k in ('_default', '_library', '_dark') if hasattr(held, k)}
+    yield
+    for k, v in before.items():
+        setattr(held, k, v)
+
+
 def pixels(fig, dpi = 72):
     """The figure as an (h, w, 3) array, with the page white."""
     op = fig._shadow_op(dpi)
@@ -397,8 +407,8 @@ def test_importing_viscose_does_not_load_qt():
     subprocess.run([sys.executable, '-c', code], check = True)
     # decks and animations, with the xml and urllib modules behind them, load when first asked for
     code = ("import sys, viscose; assert not {'viscose.drawingml', 'viscose.motion', 'viscose.revision', "
-            "'viscose.pictures', 'viscose.journal', 'xml.sax'} & set(sys.modules); "
-            "assert {'deck', 'animate', 'compare', 'Picture', 'source_data'} <= set(dir(viscose)); "
+            "'viscose.pictures', 'viscose.journal', 'viscose.mpl', 'matplotlib', 'xml.sax'} & set(sys.modules); "
+            "assert {'deck', 'animate', 'compare', 'from_matplotlib', 'Picture', 'source_data'} <= set(dir(viscose)); "
             "assert callable(viscose.deck) and callable(viscose.animate) and 'viscose.motion' in sys.modules; "
             "assert isinstance(viscose.__version__, str)")
     subprocess.run([sys.executable, '-c', code], check = True)
@@ -8548,21 +8558,21 @@ def test_heatmap_cells_take_a_table_of_labels_and_outlines(tmp_path):
 def test_bars_take_a_text_each_for_their_number():
     import pandas as pd
     said = lambda ax: [a['s'] for a in ax.artists if a['kind'] == 'numbers']
-    fig, ax = vc.subplots()
+    _, ax = vc.subplots()
     ax.bar(['a', 'b', 'c'], [3, 1, 2], bottom = [0, 3, 0], number = ['3', '+1', None])
     assert said(ax) == [['3', '+1', '']]
     # From a table's column, each text with its bar, whatever the order
     table = pd.DataFrame({'x': ['a', 'b', 'a', 'b'], 'y': [1.0, 2, 3, 4], 'h': ['u', 'u', 'v', 'v'], 'n': list('pqrs')})
-    ax = fig.add_subplot(1, 1, 1)
+    _, ax = vc.subplots()
     ax.bar(table[:2], 'x', 'y', order = ['b', 'a'], number = 'n')
     assert said(ax) == [['q', 'p']]
-    ax = fig.add_subplot(1, 1, 1)
+    _, ax = vc.subplots()
     ax.bar(table, 'x', 'y', hue = 'h', number = 'n')
     assert said(ax) == [['p', 'r', 'q', 's']]
-    ax = fig.add_subplot(1, 1, 1)
+    _, ax = vc.subplots()
     ax.barh(table, 'x', 'y', hue = 'h', stacked = True, number = 'n')
     assert said(ax) == [['p', 'q'], ['r', 's']]
-    ax = fig.add_subplot(1, 1, 1)
+    _, ax = vc.subplots()
     ax.stacked_bar(['a', 'b'], [[1, 2], [3, 4]], number = [['p', 'q'], ['r', '']])
     assert said(ax) == [['p', 'r'], ['q', '']]
     with pytest.raises(ValueError, match = 'one text per bar'):
@@ -9332,7 +9342,7 @@ def test_a_figure_drawn_again_from_the_same_data_is_the_same(name, tmp_path):
             assert again.to_svg() == drawn and not said
         assert vc.compare(fig, tmp_path / 'f.svg') == []
     page = vc.compose([[figs[0][0], figs[5][0]], [figs[7][0], figs[1][0]]], palette = name)
-    assert page.with_data(data, data, wide).to_svg() == page.to_svg() == page.with_data(a = data, c = wide).to_svg()
+    assert page.with_data(data, wide).to_svg() == page.to_svg() == page.with_data(a = data, c = wide).to_svg()
 
 
 def test_groups_keep_their_order_and_colors_in_new_data():
@@ -9553,10 +9563,11 @@ def test_panels_of_a_page_take_new_data_by_their_letters(tmp_path):
         assert tops(again)[0] == new.y.max() and tops(again)[-1] == old.y.max()
         line = next(a for a in again.axes[1].artists if a['kind'] == 'line')
         assert line['y'][0] == 9 and again.axes[1]._title_raw == 'My line'
-        # One table for the two plots that share one, and the facet's own
-        assert tops(_quiet(lambda: f.with_data(new, old))[0])[0::len(tops(page)) - 1] == [new.y.max()] * 2
-    with pytest.raises(ValueError, match = 'draws from 2 tables'):
-        page.with_data(new)
+        # One table for all plots that share it, in which the facet's hold some of its rows each
+        again = _quiet(lambda: f.with_data(new))[0]
+        assert tops(again)[0::len(tops(page)) - 1] == [new.y.max()] * 2 and len(again.axes) == 5
+    with pytest.raises(ValueError, match = 'draws from 1 table'):
+        page.with_data(new, old)
     with pytest.raises(ValueError, match = "no panel 'z'"):
         page.with_data(z = new)
     with pytest.raises(ValueError, match = 'not both'):
@@ -9579,11 +9590,11 @@ def test_edits_stay_with_their_panels_however_often_the_data_change():
     page = page.edit(part(page, 'title', 3), text = 'Box').edit(part(page, 'text', said = 'Secret note'), text = 'Note')
     # A text changed on the page was to go from its panel's own edits too
     assert 'Secret' not in repr(page._edits) + repr(page._made) + repr(page._source())
-    again, said = _quiet(lambda: page.with_data(old, old))
+    again, said = _quiet(lambda: page.with_data(old))
     assert again.to_svg() == page.to_svg() and not said
     # The panel renamed is the first one now, and the axis name at the edge stays there
     for data, titles in ((new, ['Knockout', 'New', 'Box']), (old, ['Knockout', 'WT', 'Rescue', 'Box'])):
-        again = _quiet(lambda: again.with_data(data, None))[0]
+        again = _quiet(lambda: again.with_data(a = data))[0]
         assert [ax._title_raw for ax in again.axes] == titles and again.axes[0].ylabel == 'Value'
         assert [t['s'] for t in again._texts if not t.get('lead')] == ['Note']
     # On a page within a page, a text changes at every level, also in its code
@@ -9592,7 +9603,7 @@ def test_edits_stay_with_their_panels_however_often_the_data_change():
     edited = edited.drag(part(edited, 'text', said = 'Outer note'), 5, 5)
     script = {}
     exec(edited.to_code(), script)
-    assert script['fig'].to_svg() == edited.to_svg() == _quiet(lambda: edited.with_data(old, old))[0].to_svg()
+    assert script['fig'].to_svg() == edited.to_svg() == _quiet(lambda: edited.with_data(old))[0].to_svg()
 
 
 def test_new_data_warn_of_what_was_about_the_old_and_wrong_data_raise():
@@ -10988,3 +10999,1101 @@ def test_steps_and_arrows_are_named_shapes_in_powerpoint(tmp_path):
     names, said = [s.name for s in shapes], [s.text_frame.text for s in shapes if s.has_text_frame]
     assert any(n.endswith('steps 0 PNGase F') for n in names) and any('PNGase F → PGC' in n for n in names)
     assert {'Serum', 'Lab', 'PNGase F', 'PGC'} <= set(said)
+
+
+def test_fill_draws_an_area_with_holes_in_every_format(tmp_path):
+    fig = vc.Figure(3, 3)
+    ax = fig.add_subplot()
+    x = np.array([0, 4, 4, 0, np.nan, 1, 3, 3, 1, np.nan, 6, 8, 7])
+    y = np.array([0, 0, 4, 4, np.nan, 1, 1, 3, 3, np.nan, 0, 0, 2])
+    ax.fill(x, y, 'a1', alpha = 1.0, label = 'Area')
+    for inside in ((0.5, 2), (3.5, 2), (7, 0.7)):
+        np.testing.assert_allclose(_pixel(fig, ax, *inside), 255 * np.array(ax.pal.color('a1')), atol = 3)
+    assert min(_pixel(fig, ax, 2, 2).min(), _pixel(fig, ax, 5, 2).min()) > 225
+    for name in ('f.svg', 'f.pdf', 'f.pptx'):
+        fig.save(tmp_path / name)
+    assert vc.open(tmp_path / 'f.svg').to_svg() == fig.to_svg()
+    assert list(fig.source_data()['Figure']) == ['Outlines']
+    with pytest.raises(ValueError):
+        ax.fill([0, 1], [0, 1, 2])
+
+
+def test_an_outline_once_around_a_polar_plot_holds_its_middle():
+    fig = vc.Figure(3, 3)
+    ax = fig.add_subplot()
+    ax.set_polar(period = 360)
+    turn = np.linspace(0, 360, 73)
+    ax.fill(turn, np.full(73, 2.0), 'a1', alpha = 1.0)
+    ax.set_ylim(0, 3)
+    np.testing.assert_allclose(_pixel(fig, ax, 50, 0.3), 255 * np.array(ax.pal.color('a1')), atol = 3)
+    assert _pixel(fig, ax, 50, 2.6).min() > 200
+
+
+@pytest.mark.parametrize('name', NAMES)
+def test_a_shade_between_two_is_named_by_its_place(name):
+    pal = get_palette(name)
+    np.testing.assert_allclose(pal.color('a1.5'), (np.array(pal.color('a1')) + pal.color('a2')) / 2, atol = 1e-9)
+    np.testing.assert_allclose(pal.color('b2.0'), pal.color('b2'), atol = 1e-9)
+    dark, mid, light = (_oklch(c)[0] for c in pal.shades('b1.5'))
+    assert dark < mid < light and pal.shades('b1.5') is pal.shades('b1.5')
+    # Points and ridges on a scale keep the rims that they have had
+    assert _oklch(pal.shades('b1.5', mixed = True)[0])[0] < mid
+    for wrong in ('a3.5', 'c1.5', 'a1.'):
+        with pytest.raises(ValueError, match = 'between two'):
+            pal.color(wrong)
+
+
+def test_boxes_and_violins_of_known_numbers_equal_those_of_their_values():
+    rng = np.random.default_rng(0)
+    values = [rng.normal(k, 1, 60) for k in range(3)]
+    fig, axes = vc.subplots(1, 4)
+    axes[0].boxplot(values)
+    boxes = axes[0].artists[0]
+    stats = [(*s[:5], v[(v < s[0]) | (v > s[4])]) for s, v in zip(boxes['stats'], values)]
+    axes[1].boxplot(stats = stats)
+    assert [list(map(float, s[:5])) for s in axes[1].artists[0]['stats']] == [
+        list(map(float, s[:5])) for s in boxes['stats']]
+    assert [len(v) for v in axes[1].artists[0]['values']] == [len(s[5]) for s in stats]
+    axes[2].violinplot(values)
+    shapes = axes[2].artists[0]['shapes']
+    axes[3].violinplot(shapes = shapes, stats = [s[:5] for s in stats])
+    for known, drawn in zip(shapes, axes[3].artists[0]['shapes']):
+        np.testing.assert_allclose(known, drawn)
+    # Nothing is claimed of how they were worked out
+    said = fig.legend_text()
+    assert said.count('1.5 times the interquartile range') == 1 and said.count("Scott's bandwidth") == 1
+    tables = fig.source_data()
+    assert list(tables['d']) == ['Outlines', 'Quartiles'] and 'n' not in tables['b']['Quartiles']
+    for wrong in (dict(stats = [(1, 2, 3, 2, 5)]), dict(stats = [(0, 1, 2, 3, 4)], data = values)):
+        with pytest.raises(ValueError):
+            axes[0].boxplot(**wrong)
+    with pytest.raises(ValueError):
+        axes[0].violinplot(shapes = [([0, 1, 2], [1, 1])])
+
+
+def test_clustermap_writes_into_its_cells_in_their_own_order():
+    m = np.random.default_rng(0).normal(size = (5, 4))
+    said = np.array([[f'{r}{c}' for c in range(4)] for r in range(5)])
+    fig, heat = vc.clustermap(m, annot = said)
+    drawn = next(a for a in heat.artists if a['kind'] == 'heat')
+    np.testing.assert_allclose(drawn['m'], m[fig.row_order][:, fig.col_order])
+    svg = fig.to_svg()
+    found = list(dict.fromkeys(s for s in _texts(fig._canvas()) if s in said))
+    assert sorted(found) == sorted(said.ravel())
+    rows = list(dict.fromkeys(int(s[0]) for s in found))
+    assert list(fig.row_order) in (rows, rows[::-1])
+    plain, _ = vc.clustermap(m, annot = True, fmt = '.3f')
+    plain.to_svg()
+    assert f'{m[0, 0]:.3f}'.lstrip('-') in ' '.join(_texts(plain._canvas()))
+    space = {}
+    exec(fig.to_code(), space)
+    assert space['fig'].to_svg() == svg
+    with pytest.raises(ValueError, match = 'annot'):
+        vc.clustermap(m, annot = said[:2])
+
+
+def test_add_subplot_spans_cells_and_comes_back_from_code():
+    fig = vc.Figure(8, 5)
+    wide = fig.add_subplot(2, 3, (1, 2), width_ratios = [1, 1, 2])
+    tall = fig.add_subplot(2, 3, (3, 6))
+    low = fig.add_subplot(2, 3, 4, sharex = wide)
+    for ax in (wide, tall, low):
+        ax.plot([1, 2, 3], [1, 3, 2])
+    svg = fig.to_svg()
+    assert wide._span == (1, 2) and tall._span == (2, 1) and wide.rect[2] > 1.5 * low.rect[2]
+    assert tall.rect[3] > 1.8 * low.rect[3]
+    space = {}
+    exec(fig.to_code(), space)
+    assert space['fig'].to_svg() == svg
+    for wrong in ((3, 4), (2, 1), (1, 7)):
+        with pytest.raises(ValueError):
+            vc.Figure(8, 5).add_subplot(2, 3, wrong)
+
+
+def test_an_asinh_scale_runs_over_decades_on_both_sides_of_zero(tmp_path):
+    fig, axes = vc.subplots(1, 3, figsize = (12, 4))
+    values = np.r_[-10.0 ** np.arange(5), 0, 10.0 ** np.arange(7)]
+    axes[0].plot(np.arange(13), np.sort(values))
+    axes[0].set_yscale('asinh')
+    axes[1].plot([0, 1], [-1e-3, 1e-3])
+    axes[1].set_yscale('asinh', width = 1e-5)
+    axes[2].plot([0, 1], [-0.4, 0.5])
+    axes[2].set_yscale('asinh')
+    svg = fig.to_svg()
+    ticks = axes[0].yticks
+    assert 0.0 in ticks and min(ticks) < -10 and max(ticks) > 1e4 and len(ticks) <= 8
+    gaps = np.diff([float(axes[0]._ty(v)) for v in (1e3, 1e4, 1e5)])
+    np.testing.assert_allclose(*gaps, rtol = 1e-3)
+    assert {-1e-3, 0.0, 1e-3} <= set(np.round(axes[1].yticks, 12)) and len(axes[2].yticks) > 3
+    fig.save(tmp_path / 'f.svg')
+    assert vc.open(tmp_path / 'f.svg').to_svg() == svg
+    for wrong in (('asinh', None, 0), ('log', None, 2.0), ('asinh', (np.sqrt, np.square))):
+        with pytest.raises(ValueError):
+            axes[0].set_yscale(*wrong)
+
+
+@pytest.mark.parametrize('name', NAMES)
+def test_points_apart_from_one_another_take_one_pass_and_the_same_pixels(name):
+    fig = vc.Figure(4, 3, name)
+    x, y = np.meshgrid(np.arange(8), np.arange(5))
+    fig.add_subplot().scatter(x.ravel(), y.ravel(), c = np.arange(40), s = 20)
+    fig.to_svg()
+    apart, one = fig._canvas().ops, fig._canvas(stamp_dpi = 72).ops
+    assert len(one) < len(apart) if fig.axes[0].pal.point in ('sphere', 'crust') else len(one) == len(apart)
+    page = [raster.render(ops, fig.width, fig.height, 1.0, 1.0, (1.0, 1.0, 1.0)) for ops in (apart, one)]
+    assert np.array_equal(*page)
+
+
+@pytest.fixture
+def plt():
+    pytest.importorskip('matplotlib').use('Agg')
+    from matplotlib import pyplot
+    yield pyplot
+    pyplot.close('all')
+    pyplot.rcdefaults()
+
+
+def of(ax, kind):
+    return [a for a in ax.artists if a['kind'] == kind]
+
+
+def written(fig):
+    """Every text on the page, as one string."""
+    fig.to_svg()
+    return '|' + '|'.join(_texts(fig._canvas())) + '|'
+
+
+def shade(ax, a, i = 0):
+    """The name of the palette's shade that an artist has."""
+    rgb = a['rgb'][i] if isinstance(a['rgb'], list) else a['rgb']
+    return next((k for k in ('a0', 'a1', 'a2', 'a3', 'b0', 'b1', 'b2', 'b3', 'ink', 'muted', 'paper') if np.allclose(
+        ax.pal.color(k), rgb, atol = 2e-3)), rgb)
+
+
+def test_lines_of_matplotlib_keep_their_numbers_names_and_dashes(plt):
+    fig, ax = plt.subplots(figsize = (5, 4))
+    x = np.linspace(0, 10, 40)
+    ax.plot(x, np.sin(x), 'r--', label = 'sine')
+    ax.plot(x, np.cos(x), color = 'navy', marker = 's', label = 'cosine')
+    ax.axhline(0, color = 'k', ls = ':')
+    ax.axvspan(2, 3, color = 'gray', alpha = 0.2)
+    ax.set(xlabel = 'Time (h)', ylabel = r'Signal $\alpha_2$', ylim = (-2, 2), title = 'Two waves')
+    ax.legend()
+    out = vc.from_matplotlib(fig)
+    v, = out.axes
+    sine, cosine = (a for a in of(v, 'line') if len(a['x']) == 40)
+    np.testing.assert_allclose(sine['y'], np.sin(x))
+    np.testing.assert_allclose(cosine['x'], x)
+    assert sine['dash'] and not cosine['dash'] and (shade(v, sine), shade(v, cosine)) == ('b1', 'a1')
+    said = written(out)
+    assert v.ylim == (-2.0, 2.0) and out.width / out.height == pytest.approx(5 / 4)
+    assert all(s in said for s in ('Time (h)', 'Two waves', 'sine', 'cosine', 'α'))
+
+
+def test_bars_of_matplotlib_keep_their_errors_numbers_and_stacks(plt):
+    fig, axes = plt.subplots(1, 3)
+    bars = axes[0].bar(['x', 'y', 'z'], [3, 5, 4], yerr = [0.3, 0.4, 0.2], capsize = 3)
+    axes[0].bar_label(bars, fmt = '%.1f')
+    axes[1].bar([0, 1], [1, 2], label = 'low')
+    axes[1].bar([0, 1], [2, 1], bottom = [1, 2], label = 'high')
+    axes[1].legend()
+    axes[2].hist(np.random.default_rng(0).normal(size = 300), bins = 12, color = 'teal')
+    out = vc.from_matplotlib(fig)
+    first, second, third = out.axes
+    np.testing.assert_allclose(of(first, 'bars')[0]['h'], [3, 5, 4])
+    np.testing.assert_allclose(of(first, 'interval')[0]['hi'], [3.3, 5.4, 4.2])
+    assert all(f'|{s}|' in written(out) for s in ('3.0', '5.0', '4.0', 'low', 'high'))
+    assert first.xlabels == ['x', 'y', 'z']
+    bottom, top = of(second, 'bars')
+    np.testing.assert_allclose(top['b'], [1, 2])
+    assert shade(second, bottom) != shade(second, top)
+    assert np.sum(of(third, 'bars')[0]['h']) == 300
+
+
+def test_points_of_seaborn_bring_their_legend(plt):
+    sns, pd = pytest.importorskip('seaborn'), pytest.importorskip('pandas')
+    rng = np.random.default_rng(0)
+    data = pd.DataFrame(dict(dose = rng.random(60), value = rng.random(60), stage = ['Healthy', 'Early', 'Late'] * 20,
+                             sex = ['F', 'M'] * 30))
+    v, = vc.from_matplotlib(sns.scatterplot(data, x = 'dose', y = 'value', hue = 'stage', style = 'sex')).axes
+    said = written(v.figure)
+    assert all(f'|{s}|' in said for s in ('Healthy', 'Early', 'Late', 'F', 'M', 'stage', 'sex', 'dose', 'value'))
+    found = np.concatenate([np.ravel(a['x']) for a in of(v, 'points')])
+    np.testing.assert_allclose(np.sort(found), np.sort(data['dose']))
+    table = next(iter(v.figure.source_data()['Figure'].values()))
+    assert [table['stage'][table['dose'].index(u)] for u in data['dose'][:6]] == list(data['stage'][:6])
+
+
+@pytest.mark.parametrize('kind', ('matplotlib', 'seaborn', 'pandas', 'patches', 'flat'))
+def test_boxes_of_every_library_keep_their_quartiles(plt, kind):
+    rng = np.random.default_rng(1)
+    values = [np.r_[rng.normal(k, 1, 50), 9.0] for k in range(3)]
+    if kind in ('seaborn', 'pandas'):
+        sns, pd = pytest.importorskip('seaborn'), pytest.importorskip('pandas')
+        data = pd.DataFrame({'group': np.repeat(list('abc'), 51), 'value': np.concatenate(values)})
+        ax = sns.boxplot(data, x = 'group', y = 'value') if kind == 'seaborn' else data.boxplot('value', by = 'group')
+    else:
+        _, ax = plt.subplots()
+        ax.boxplot(values, patch_artist = kind == 'patches', **({'orientation': 'horizontal'} if kind == 'flat' else
+                                                                         {}))
+    v = vc.from_matplotlib(ax).axes[0]
+    box, = of(v, 'box')
+    assert box['horizontal'] == (kind == 'flat')
+    for s, own, beyond in zip(box['stats'], values, box['values']):
+        np.testing.assert_allclose(s[1:4], np.percentile(own, [25, 50, 75]))
+        assert 9.0 in beyond
+
+
+def test_violins_of_matplotlib_and_seaborn_keep_their_outlines(plt):
+    sns = pytest.importorskip('seaborn')
+    rng = np.random.default_rng(1)
+    values = [rng.normal(k, 1, 80) for k in range(2)]
+    fig, axes = plt.subplots(1, 2)
+    axes[0].violinplot(values)
+    sns.violinplot(values, ax = axes[1])
+    first, second = vc.from_matplotlib(fig).axes
+    for v in (first, second):
+        found, = of(v, 'violin')
+        assert len(found['shapes']) == 2
+        for (at, half), own in zip(found['shapes'], values):
+            assert at.min() <= own.min() and at.max() >= own.max()
+            assert 0.15 < half.max() < 0.45 and abs(at[half.argmax()] - own.mean()) < 0.7
+    np.testing.assert_allclose(of(second, 'violin')[0]['stats'][0][1:4], np.percentile(values[0], [25, 50, 75]))
+
+
+def test_heatmaps_of_matplotlib_keep_their_cells_texts_and_names(plt):
+    sns, pd = pytest.importorskip('seaborn'), pytest.importorskip('pandas')
+    m = pd.DataFrame(np.random.default_rng(0).normal(size = (4, 3)), index = list('pqrs'), columns = list('xyz'))
+    fig, axes = plt.subplots(1, 3, figsize = (12, 4))
+    sns.heatmap(m, annot = True, cmap = 'vlag', center = 0, ax = axes[0], cbar_kws = {'label': 'z-score'})
+    axes[1].imshow(m.to_numpy(), cmap = 'viridis', origin = 'lower')
+    axes[2].pcolormesh(np.arange(4), [1, 10, 100, 1000, 10000], m.to_numpy(), cmap = 'Blues')
+    first, second, third = vc.from_matplotlib(fig).axes
+    np.testing.assert_allclose(of(first, 'heat')[0]['m'], m)
+    np.testing.assert_allclose(of(second, 'heat')[0]['m'], m.to_numpy()[::-1])
+    np.testing.assert_allclose(of(third, 'heat')[0]['m'], m.to_numpy()[::-1])
+    said = written(first.figure)
+    assert all(f'|{s}|' in said for s in (*'pqrsxyz', 'z-score', f'{m.iloc[0, 0]:.2g}'))
+
+
+def test_areas_of_matplotlib_become_fills_with_their_scale(plt):
+    rng = np.random.default_rng(0)
+    u, w = np.meshgrid(np.linspace(-2, 2, 30), np.linspace(-2, 2, 30))
+    fig, axes = plt.subplots(1, 3, figsize = (12, 4))
+    fig.colorbar(axes[0].contourf(u, w, np.exp(-u ** 2 - w ** 2)), ax = axes[0], label = 'height')
+    axes[1].hexbin(rng.normal(size = 500), rng.normal(size = 500), gridsize = 10)
+    axes[2].fill_between([0, 1, 2], [1, 2, 1], [2, 3, 2], alpha = 0.3)
+    axes[2].fill([0, 1, 1], [0, 0, 0.5])
+    first, second, third = vc.from_matplotlib(fig).axes
+    assert len(of(first, 'shape')) >= 5 and 'height' in written(first.figure) and of(second, 'shape')
+    band, = of(third, 'band')
+    np.testing.assert_allclose(np.sort([band['y1'], band['y2']], axis = 0), [[1, 2, 1], [2, 3, 2]])
+    assert len(of(third, 'shape')) == 1
+
+
+def test_panels_of_matplotlib_keep_their_grid_shared_axes_and_heading(plt):
+    fig = plt.figure(figsize = (9, 6))
+    grid = fig.add_gridspec(2, 3)
+    wide, tall = fig.add_subplot(grid[0, :2]), fig.add_subplot(grid[:, 2])
+    low = fig.add_subplot(grid[1, 0], sharex = wide)
+    for ax, letter in ((wide, 'a'), (tall, 'b'), (low, 'c')):
+        ax.plot([1, 2, 3], [2, 1, 3])
+        ax.text(-0.1, 1.05, letter, transform = ax.transAxes, weight = 'bold')
+    fig.suptitle('Heading\nand what it says')
+    inner = tall.inset_axes([0.6, 0.6, 0.3, 0.3])
+    inner.bar([0, 1], [1, 2])
+    out = vc.from_matplotlib(fig)
+    a, b, c, inset = out.axes
+    assert [v._span for v in (a, b, c)] == [(1, 2), (2, 1), (1, 1)] and c._share['x'][0] is a
+    said = written(out)
+    assert all(f'|{s}|' in said for s in ('Heading', 'and what it says', 'a', 'b', 'c'))
+    assert inset._inset is not None and of(inset, 'bars')
+
+
+def test_a_second_y_axis_of_matplotlib_becomes_a_plot_under_the_first(plt):
+    fig, ax = plt.subplots()
+    ax.plot([1, 2, 3], [1, 2, 3], 'b')
+    ax.set(xlabel = 'Day', ylabel = 'Left')
+    other = ax.twinx()
+    other.plot([1, 2, 3], [300, 200, 100], 'r')
+    other.set_ylabel('Right')
+    first, second = vc.from_matplotlib(fig).axes
+    said = written(first.figure)
+    assert first.rect[1] > second.rect[1] + second.rect[3] and first._share['x'][0] is second._share['x'][0]
+    assert said.count('Day') == said.count('Left') == said.count('Right') > 0
+    assert shade(first, of(first, 'line')[0]) != shade(second, of(second, 'line')[0])
+
+
+def test_scales_dates_and_directions_of_matplotlib_stay(plt):
+    fig, axes = plt.subplots(2, 3, figsize = (12, 8))
+    (log, sym, turned), (dated, flat, other) = axes
+    log.loglog([1, 10, 1000], [1e-3, 1, 10])
+    sym.plot([-1000, 0, 1e4], [1, 2, 3])
+    sym.set_xscale('symlog', linthresh = 10)
+    turned.plot([1, 2], [1, 2])
+    turned.invert_yaxis()
+    days = np.arange('2026-01-01', '2026-03-01', dtype = 'datetime64[D]')
+    dated.plot(days, np.arange(59))
+    flat.scatter([1, 2, 3], [1, 2, 3])
+    flat.set_xticks([1, 2, 3], ['low', 'mid', 'high'])
+    other.plot([0, 1], [0.1, 0.9])
+    other.set_yscale('logit')
+    with pytest.warns(UserWarning, match = 'a logit scale'):
+        out = vc.from_matplotlib(fig)
+    log, sym, turned, dated, flat, _ = out.axes
+    said = written(out)
+    assert (log._xscale, log._yscale, sym._xscale) == ('log', 'log', 'asinh')
+    assert float(sym._xwarp[0](10.0)) == pytest.approx(math.asinh(1)) and turned._ty(1) > turned._ty(2)
+    assert dated._dates['x'] and flat.xlabels == ['low', 'mid', 'high'] and '|mid|' in said
+
+
+def test_polar_plots_of_matplotlib_stay_round(plt):
+    _, ax = plt.subplots(subplot_kw = {'projection': 'polar'})
+    ax.set_theta_zero_location('N')
+    ax.set_theta_direction(-1)
+    turn = np.linspace(0, 2 * np.pi, 9)
+    ax.plot(turn, np.arange(9))
+    ax.fill(turn, np.arange(9), alpha = 0.2)
+    v, = vc.from_matplotlib(ax).axes
+    v.figure.to_svg()
+    assert v._polar and of(v, 'shape') and v.xlim[1] - v.xlim[0] == pytest.approx(2 * np.pi)
+
+
+def test_texts_arrows_and_brackets_of_matplotlib_stay(plt):
+    fig, ax = plt.subplots()
+    ax.bar([0, 1, 2], [3, 5, 4])
+    ax.plot([0, 0, 1, 1], [5.5, 5.7, 5.7, 5.5], c = 'k')
+    ax.text(0.5, 5.75, '**', ha = 'center')
+    ax.annotate('peak', (1, 5), (1.9, 5.4), arrowprops = dict(arrowstyle = '->'))
+    ax.text(0.02, 0.9, 'n = 12', transform = ax.transAxes)
+    fig.text(0.9, 0.02, 'preliminary', ha = 'right')
+    v = vc.from_matplotlib(ax).axes[0]
+    said = written(v.figure)
+    assert all(s in said for s in ('**', 'peak', 'n = 12', 'preliminary'))
+    assert list(v.figure.source_data()['Figure']['Comparisons']['Written']) == ['**']
+
+
+def test_a_legend_keeps_its_headings(plt, tmp_path):
+    fig, ax = vc.subplots()
+    for k, s in enumerate(('Healthy', 'Tumor')):
+        ax.scatter([k, k + 1], [1, 2], label = s)
+    ax.legend('right', entries = {'Tissue': 'heading', 'Healthy': None, 'Tumor': None, 'Seen': 'heading', 'Yes': 'b2'})
+    said = written(fig)
+    assert said.index('Tissue') < said.index('Healthy') < said.index('Tumor') < said.index('Seen') < said.index('Yes')
+    fig.save(tmp_path / 'f.svg')
+    assert vc.open(tmp_path / 'f.svg').to_svg() == fig.to_svg()
+    space = {}
+    exec(fig.to_code(), space)
+    assert space['fig'].to_svg() == fig.to_svg() and 'Tissue' in written(fig.in_palette('couture')).title()
+    # Those of matplotlib and seaborn, over points, lines, and bars, and on the figure
+    page, axes = plt.subplots(1, 3)
+    axes[0].plot([1, 2], [1, 2], label = 'one')
+    axes[0].legend(title = 'Series')
+    kinds = axes[1].scatter([1, 2, 3], [1, 2, 3], c = [0, 1, 2], cmap = 'tab10')
+    axes[1].legend(*kinds.legend_elements(), title = 'Cluster')
+    axes[2].bar([0, 1], [1, 2], color = 'r', label = 'F')
+    page.legend(*axes[2].get_legend_handles_labels(), title = 'Sex')
+    said = written(vc.from_matplotlib(page))
+    assert all(f'|{s}|' in said for s in ('Series', 'one', 'Cluster', '0', '1', '2', 'Sex', 'F'))
+
+
+def test_a_dark_page_and_a_shared_color_bar_come_over(plt):
+    with plt.style.context('dark_background'):
+        fig, axes = plt.subplots(1, 2)
+        axes[0].plot([1, 2], [1, 2], color = 'tab:blue')
+        axes[1].bar([0, 1], [1, 2], color = 'w')
+        axes[1].text(0, 1, 'faint', color = '0.5')
+    v = vc.from_matplotlib(fig)
+    assert np.allclose(of(v.axes[1], 'bars')[0]['rgb'], v.pal.color('ink'))
+    with plt.style.context('dark_background'):
+        fig, ax = plt.subplots()
+        ax.bar([0, 1], [1, 2], color = 'w')
+    v = vc.from_matplotlib(fig)
+    assert shade(v.axes[0], of(v.axes[0], 'bars')[0]) == 'a1'
+    fig, axes = plt.subplots(2, 2)
+    for ax in axes.flat:
+        drawn = ax.imshow(np.eye(3), vmin = 0, vmax = 1)
+    fig.colorbar(drawn, ax = axes, label = 'Signal')
+    v = vc.from_matplotlib(fig)
+    assert [ax._cbar is not None for ax in v.axes] == [False, True, False, False] and '|Signal|' in written(v)
+    # Cells are counted in whole numbers, also where matplotlib's ticks fall between them
+    assert all(f'|{s}|' in written(v) for s in '012') and '0.5' not in written(v)
+    # One of a scale that no plot shows is named as left out
+    fig, ax = plt.subplots()
+    ax.plot([1, 2], [1, 2])
+    fig.colorbar(plt.cm.ScalarMappable(), ax = ax)
+    with pytest.warns(UserWarning, match = 'a color bar'):
+        vc.from_matplotlib(fig)
+
+
+def test_groups_of_imported_boxes_keep_their_names(plt):
+    sns, pd = pytest.importorskip('seaborn'), pytest.importorskip('pandas')
+    def made(seed, draw = sns.boxplot):
+        r = np.random.default_rng(seed)
+        data = pd.DataFrame(dict(trait = np.repeat(['Fuc', 'Sia'], 20), share = r.normal(30, 8, 40),
+                                 tissue = np.tile(['Healthy', 'Tumor'], 20)))
+        plt.close('all')
+        return vc.from_matplotlib(draw(data, x = 'trait', y = 'share', hue = 'tissue'))
+    names = [f'{a}, {b}' for a in ('Fuc', 'Sia') for b in ('Healthy', 'Tumor')]
+    old, new = made(0), made(1)
+    assert [str(c) for c, _ in of(old.axes[0], 'box')[0]['groups']] == names
+    assert all(f'|{s}|' in written(old) for s in ('Fuc', 'Sia', 'Healthy')) and 'Fuc, Healthy' not in written(old)
+    tables = next(iter(old.source_data().values()))
+    assert tables['Quartiles']['trait'] == names
+    told = vc.compare(old, new)
+    assert len(told) == 4 and all(any(n in s and 'median' in s for s in told) for n in names)
+    assert not vc.compare(old, made(0))
+    # Outlines without a median have none to compare
+    assert of(made(0, sns.violinplot).axes[0], 'violin')[0]['groups'][1][0] == names[1]
+    fig, ax = plt.subplots()
+    ax.violinplot([[1.0, 2, 3, 4], [2.0, 3, 5]])
+    assert not vc.compare(vc.from_matplotlib(fig), vc.from_matplotlib(fig))
+    # Each by its category alone, where the color says the same, and by its place on an axis of numbers
+    fig, axes = plt.subplots(1, 2)
+    axes[0].boxplot([[1, 2, 3], [2, 3, 4]], tick_labels = ['a', 'b'])
+    axes[1].boxplot([[1, 2, 3], [2, 3, 4]], positions = [1, 5])
+    v = vc.from_matplotlib(fig).axes
+    assert [[c for c, _ in of(ax, 'box')[0]['groups']] for ax in v] == [['a', 'b'], ['0', '1']]
+
+
+def test_numbers_as_colors_in_seaborn_become_a_scale_with_its_bar(plt):
+    sns, pd = pytest.importorskip('seaborn'), pytest.importorskip('pandas')
+    data = pd.DataFrame(dict(x = np.arange(40.0), y = np.arange(40.0), dose = np.linspace(0, 10, 40)))
+    v = vc.from_matplotlib(sns.scatterplot(data, x = 'x', y = 'y', hue = 'dose')).axes[0]
+    assert v._cbar['label'] == 'dose' and 'dose' in written(v.figure) and not v.legend_items
+    rgb = np.concatenate([np.atleast_2d(a['rgb']) for a in of(v, 'points')])
+    assert len(np.unique(np.round(rgb, 2), axis = 0)) > 10
+
+
+def test_colors_of_matplotlib_become_shades_that_hold_throughout_the_figure(plt):
+    fig, axes = plt.subplots(1, 2)
+    for ax in axes:
+        for k, c in enumerate(('tab:red', 'tab:blue', 'gray')):
+            ax.plot([0, 1], [k, k + 1], c = c, lw = 3)
+    axes[1].plot([0, 1], [5, 5], c = 'tab:green')
+    first, second = vc.from_matplotlib(fig).axes
+    told = [shade(first, a) for a in of(first, 'line')]
+    assert told == [shade(second, a) for a in of(second, 'line')][:3] and len(set(told)) == 3 and told[2] == 'muted'
+    given = vc.from_matplotlib(fig, 'poster', colors = {'tab:red': 'a2'}).axes[0]
+    assert shade(given, of(given, 'line')[0]) == 'a2'
+    kept = vc.from_matplotlib(fig, colors = 'keep').axes[0]
+    np.testing.assert_allclose(of(kept, 'line')[0]['rgb'], (0.839, 0.153, 0.157), atol = 0.01)
+
+
+def test_color_maps_of_matplotlib_stay_ramps_and_categories_stay_apart(plt):
+    fig, axes = plt.subplots(1, 3, figsize = (12, 4))
+    for i in range(12):
+        axes[0].plot([0, 1], [i, i + 1], c = plt.cm.viridis(i / 11))
+    drawn = axes[1].scatter(np.arange(9), np.arange(9), c = np.arange(9) % 3, cmap = 'tab10')
+    axes[1].legend(*drawn.legend_elements())
+    axes[2].scatter(np.arange(9), np.arange(9), c = np.arange(9), cmap = 'coolwarm')
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        ramps, kinds, scale = vc.from_matplotlib(fig, 'aura').axes
+    light = [_oklch(a['rgb'])[0] for a in of(ramps, 'line')]
+    assert len(light) == 12 and np.all(np.diff(light) > 0)
+    assert len({tuple(np.round(c, 3)) for a in of(kinds, 'points') for c in np.atleast_2d(a['rgb'])}) == 3
+    ends = _oklch(np.atleast_2d(of(scale, 'points')[0]['rgb'])[0]), _oklch(np.atleast_2d(of(scale, 'points')[-1][
+        'rgb'])[-1])
+    assert abs(math.remainder(ends[0][2] - ends[1][2], 2 * math.pi)) > 0.5
+
+
+def test_a_clustermap_of_seaborn_keeps_its_trees(plt):
+    sns = pytest.importorskip('seaborn')
+    m = np.random.default_rng(0).normal(size = (8, 6))
+    grid = sns.clustermap(m, figsize = (6, 6))
+    out = vc.from_matplotlib(grid)
+    heat = next(v for v in out.axes if of(v, 'heat'))
+    np.testing.assert_allclose(of(heat, 'heat')[0]['m'], grid.data2d)
+    heights = sorted(round(float(max(v)), 9) for ax in out.axes for a in of(ax, 'dendro') for v in a['dc'])
+    assert heights == sorted(np.round(np.r_[grid.dendrogram_row.linkage[:, 2], grid.dendrogram_col.linkage[:, 2]], 9))
+
+
+def test_a_figure_of_matplotlib_is_left_as_it_was_and_the_new_one_is_any_other(plt, tmp_path):
+    rng = np.random.default_rng(0)
+    fig, axes = plt.subplots(2, 2, figsize = (8, 7), sharex = 'col')
+    axes[0, 0].scatter(rng.random(30), rng.random(30), c = rng.random(30), s = 60 * rng.random(30))
+    axes[0, 1].errorbar([1, 2, 3], [1, 3, 2], yerr = 0.3, fmt = 'o-', label = 'one')
+    axes[0, 1].legend(title = 'Series')
+    axes[1, 0].stackplot(np.linspace(0, 1, 5), rng.random((3, 5)))
+    axes[1, 1].stem([1, 2, 3], [3, 1, 2])
+    def drawn():
+        held = BytesIO()
+        fig.savefig(held, format = 'png', metadata = {'Software': None})
+        return held.getvalue()
+    drawn()
+    before = drawn()
+    out = vc.from_matplotlib(fig)
+    assert drawn() == before
+    svg = out.to_svg()
+    assert svg == out.to_svg() == vc.from_matplotlib(fig).to_svg()
+    out.save(tmp_path / 'f.svg')
+    assert vc.open(tmp_path / 'f.svg').to_svg() == svg
+    space = {}
+    exec(out.to_code(), space)
+    assert space['fig'].to_svg() == svg
+    assert out.in_palette('ember-dark').axes[0].pal.is_dark and len(out.to_pptx()) > 1000 and out.source_data()
+
+
+def test_what_of_matplotlib_is_left_out_is_named(plt):
+    fig, axes = plt.subplots(1, 2)
+    axes[0].plot([1, 2], [1, 2])
+    axes[0].quiver([1], [1], [1], [1])
+    axes[1].set_title('Second')
+    axes[1].plot([1, 2], [1, 2])
+    axes[1].table([['1']])
+    with pytest.warns(UserWarning, match = 'left out in axes 1: arrows of a quiver plot; in Second: a table'):
+        vc.from_matplotlib(fig)
+    _, ax = plt.subplots()
+    ax.pie([1, 2, 3])
+    with pytest.raises(ValueError, match = 'a pie chart'):
+        vc.from_matplotlib(ax)
+    for wrong, kwargs in ((3, {}), (fig, {'colors': 'all'})):
+        with pytest.raises(ValueError):
+            vc.from_matplotlib(wrong, **kwargs)
+
+
+def test_the_page_of_a_matplotlib_figure_takes_a_size_and_the_current_figure(plt):
+    plt.figure(figsize = (6, 3))
+    plt.plot([1, 2, 3])
+    assert vc.from_matplotlib(figsize = (180, 90), unit = 'mm').width == pytest.approx(180 * 72 / 25.4)
+    large = vc.from_matplotlib()
+    assert large.width > 6 * 72 and large.width / large.height == pytest.approx(2)
+
+
+def test_lines_with_guides_censored_marks_and_light_repeats_of_matplotlib(plt):
+    fig, axes = plt.subplots(1, 3)
+    t, s = np.arange(6.0), np.linspace(1, 0.2, 6)
+    axes[0].step(t, s, where = 'post', color = 'C0', label = 'low')
+    axes[0].plot(t[::2], s[::2], '|', color = 'C0')
+    for k in range(4):
+        axes[1].plot(t, s + k, color = 'lightgray')
+    axes[1].plot(t, s + 1.5, color = 'C3', label = 'mean')
+    axes[2].plot(t, s, color = 'C0')
+    axes[2].axhline(0.5, color = '0.9')
+    survival, repeats, guide = vc.from_matplotlib(fig).axes
+    sticks, = of(survival, 'vsegs')
+    np.testing.assert_allclose(sticks['x'], t[::2])
+    assert not of(survival, 'points') and np.ptp(sticks['y1'] - sticks['y0']) < 1e-9
+    assert [shade(repeats, a) for a in of(repeats, 'line')] == ['a3'] * 4 + ['b1']
+    assert np.allclose(of(guide, 'hline')[0]['rgb'], guide.pal.color('faint'))
+
+
+def test_arrows_of_matplotlib_keep_their_heads_bends_and_ends(plt):
+    _, ax = plt.subplots()
+    ax.plot([0, 10], [0, 10])
+    ax.annotate('', xy = (5, 2), xytext = (3, 2), arrowprops = dict(arrowstyle = '<->'))
+    ax.annotate('', xy = (5, 4), xytext = (3, 4), arrowprops = dict(arrowstyle = '<-'))
+    ax.annotate('', xy = (5, 6), xytext = (3, 6), arrowprops = dict(arrowstyle = '-', connectionstyle = 'arc3,rad=0.2'))
+    ax.annotate('peak', xy = (5, 8), xytext = (3, 8), arrowprops = dict(arrowstyle = '->'))
+    v = vc.from_matplotlib(ax).axes[0]
+    both, back, plain = (c[2:] for c in v.figure._calls if c[1] == 'arrow')
+    assert both[1]['both'] and 'both' not in back[1] and plain[1]['head'] == 0.0 and plain[1]['bend']
+    assert (back[0][0], back[0][2]) == (5.0, 3.0)
+    (said, end), given = next(c[2:] for c in v.figure._calls if c[1] == 'annotate')
+    assert (said, end) == ('peak', (5.0, 8.0)) and given['offset'][0] < -40
+
+
+def test_an_aspect_of_matplotlib_stays(plt):
+    fig, axes = plt.subplots(1, 3, figsize = (12, 4))
+    x = np.linspace(0, 1, 20)
+    for ax in axes:
+        ax.plot(x, x ** 0.3)
+    axes[0].set(xlim = (0, 1), ylim = (0, 1), aspect = 'equal')
+    axes[1].set_box_aspect(1)
+    roc, square, free = vc.from_matplotlib(fig).axes
+    roc.figure.to_svg()
+    for ax in (roc, square):
+        assert ax.rect[2] == pytest.approx(ax.rect[3])
+    assert free.rect[2] != pytest.approx(free.rect[3])
+
+
+def test_scales_of_matplotlib_keep_their_middle_and_colors_of_lines(plt):
+    from matplotlib.collections import LineCollection
+    fig, axes = plt.subplots(1, 3)
+    for ax, kwargs in zip(axes, (dict(cmap = 'viridis'), dict(cmap = 'coolwarm', vmin = -1, vmax = 3))):
+        drawn = ax.imshow(np.linspace(-1, 3, 12).reshape(3, 4), **kwargs)
+        fig.colorbar(drawn, ax = ax)
+    path = np.column_stack([np.arange(5), np.arange(5)]).astype(float)
+    lines = LineCollection(np.stack([path[:-1], path[1:]], axis = 1), array = np.array([0, 1, np.nan, 3.0]),
+                           cmap = 'viridis', lw = 3)
+    axes[2].add_collection(lines)
+    axes[2].set(xlim = (0, 4), ylim = (0, 4))
+    one, two, third = vc.from_matplotlib(fig).axes[:3]
+    assert one._scale['cmap'] in ('sequential', 'sequential_r') and two._scale['cmap'] == 'diverging'
+    given = [c[3] for c in two.figure._calls if c[1] == 'heatmap'][1]
+    assert given['center'] == pytest.approx(1.0, abs = 0.05)
+    # The piece without a value is left out, and every other has the color that its value has on the scale
+    assert len(of(third, 'line')) == 3 and len({tuple(a['rgb']) for a in of(third, 'line')}) == 3
+
+
+def test_what_stands_on_points_of_matplotlib_is_readable_and_names_stay_beside_theirs(plt):
+    _, axes = plt.subplots(1, 2)
+    axes[0].scatter([0, 1, 2], [0, 1, 0], s = 900, color = ['navy', 'lightblue', 'navy'])
+    for x, y, s in ((0, 0, 'A'), (1, 1, 'B'), (2, 0, 'C')):
+        axes[0].text(x, y, s, ha = 'center', va = 'center')
+    axes[1].scatter([0, 1, 2], [0, 1, 0])
+    for x, y, s in ((0, 0, 'TP53'), (1, 1, 'MYC'), (2, 0, 'KRAS')):
+        axes[1].text(x + 0.02, y + 0.02, s)
+    nodes, names = vc.from_matplotlib(axes[0].figure).axes
+    assert [a['s'] for a in of(nodes, 'text')] == ['A', 'B', 'C']
+    light = [_oklch(a['rgb'])[0] for a in of(nodes, 'text')]
+    assert light[0] == light[2] and abs(light[0] - light[1]) > 0.3
+    beside = [c for c in names.figure._calls if c[0] is names and c[1] == 'annotate']
+    assert [c[2] for c in beside] == [('TP53', (0.0, 0.0)), ('MYC', (1.0, 1.0)), ('KRAS', (2.0, 0.0))]
+    assert all(c[3]['spread'] == 'free' for c in beside)
+
+
+def test_notes_on_dates_and_categories_of_matplotlib_keep_their_place(plt):
+    pd = pytest.importorskip('pandas')
+    _, axes = plt.subplots(1, 2)
+    days = pd.date_range('2024-01-01', periods = 30)
+    axes[0].plot(days, np.arange(30))
+    axes[0].text(days[10], 20, 'low')
+    axes[0].annotate('event', (days[20], 20), xytext = (days[5], 25), arrowprops = dict(arrowstyle = '->'))
+    axes[1].bar(['a', 'b', 'c'], [1, 2, 3])
+    axes[1].text('b', 2.6, '**', ha = 'center')
+    dated, named = vc.from_matplotlib(axes[0].figure).axes
+    note = next(a for a in of(dated, 'text') if a['s'] == 'low')
+    day = of(dated, 'line')[0]['x']
+    assert note['x'] == pytest.approx(day[10]) and of(dated, 'arrow')[0]['x1'] == pytest.approx(day[20])
+    assert next(a for a in of(named, 'text') if '**' in a['s'])['x'] == 1.0
+
+
+def test_open_markers_beside_filled_ones_of_matplotlib_are_lighter(plt):
+    _, ax = plt.subplots()
+    ax.scatter([1, 2], [1, 2], color = 'C0', label = 'treated')
+    ax.scatter([1, 2], [2, 1], facecolors = 'none', edgecolors = 'C0', label = 'control')
+    v = vc.from_matplotlib(ax).axes[0]
+    filled, hollow = (_oklch(np.ravel(a['rgb'])[:3])[0] for a in of(v, 'points'))
+    assert hollow > filled + 0.05
+
+
+def test_sizes_of_matplotlib_bring_a_legend_of_sizes_with_their_unit(plt):
+    _, ax = plt.subplots()
+    drawn = ax.scatter(np.arange(20), np.arange(20), s = np.linspace(10, 200, 20), color = 'C0')
+    shown = [plt.scatter([], [], s = s, color = 'gray') for s in (20, 100, 200)]
+    ax.legend(shown, ['10%', '50%', '100%'], title = 'fraction')
+    said = written(vc.from_matplotlib(ax))
+    assert drawn is not None and 'fraction (%)' in said and '10%' not in said
+
+
+def test_one_band_is_an_area_and_one_violin_a_violin(plt):
+    _, axes = plt.subplots(1, 2)
+    x = np.linspace(1, 50, 40)
+    axes[0].fill_between(x, -5 / np.sqrt(x), 5 / np.sqrt(x), color = 'lightgray')
+    axes[0].scatter(x, np.sin(x))
+    axes[1].violinplot(np.random.default_rng(0).normal(size = 100))
+    funnel, violin = vc.from_matplotlib(axes[0].figure).axes
+    assert of(violin, 'violin') and not of(funnel, 'violin')
+    # In light gray, it lies behind the points as a band does
+    assert of(funnel, 'band')[0]['alpha'] <= 0.22
+
+
+def test_spaces_in_polar_plots_close_and_go_the_short_way():
+    fig, axes = vc.subplots(1, 3, figsize = (9, 3))
+    for ax in axes:
+        ax.set_polar(360)
+    axes[0].plot([330, 350, 10, 30], [2, 3, 4, 5])
+    axes[1].fill([0, 120, 240], [1, 1, 1])
+    axes[2].plot(list(range(0, 360, 60)) + [0], [1, 2, 3, 1, 2, 3, 1])
+    page = np.abs(pixels(fig, 144).astype(int) - 255).max(axis = 2)
+    def dark(ax, angle, radius):
+        """How dark the page gets around a place of polar axes, which start at their top and run clockwise."""
+        x, y, w, h = ax.rect
+        turn = math.radians(angle)
+        at = x + w / 2 + radius * w / 2 * math.sin(turn), y + h / 2 + radius * w / 2 * math.cos(turn)
+        col, row = (int(2 * v) for v in (at[0], fig.height - at[1]))
+        return page[row - 3:row + 4, col - 3:col + 4].max()
+    top = [ax.ylim[1] for ax in axes]
+    # Over the top from 350 to 10 degrees, not back around through 180, and a triangle closed between its corners
+    assert dark(axes[0], 0, 3.5 / top[0]) > 120 > dark(axes[0], 180, 3.5 / top[0])
+    assert min(dark(axes[1], v, 0.9 / top[1] if v % 120 == 0 else 0.4 / top[1]) for v in range(0, 360, 60)) > 60
+    assert dark(axes[2], 330, 2.0 / top[2]) > 120
+
+
+def test_a_radar_chart_runs_straight_from_name_to_name(tmp_path):
+    def radar(straight = None):
+        fig, ax = vc.subplots(figsize = (4, 4))
+        names = ['speed', 'power', 'range', 'cost', 'mass']
+        ax.plot(names, [3, 4, 5, 2, 3], label = 'A', marker = True)
+        ax.set_polar(straight = straight)
+        return fig
+    fig = radar()
+    assert fig.to_svg() == radar(True).to_svg() != radar(False).to_svg()
+    assert all(s in written(fig) for s in ('speed', 'power', 'range', 'cost', 'mass'))
+    space = {}
+    exec(radar(False).to_code(), space)
+    assert space['fig'].to_svg() == radar(False).to_svg() == vc.open(radar(False).save(tmp_path / 'r.svg')).to_svg()
+
+
+def test_an_arrow_points_both_ways():
+    fig, ax = vc.subplots(figsize = (4, 3))
+    ax.arrow(0, 0, 1, 1)
+    once = pixels(fig)
+    ax.arrow(0, 0, 1, 1, both = True)
+    assert not np.array_equal(once, pixels(fig))
+    fig, ax = vc.subplots(figsize = (4, 3))
+    ax.arrow(0, 0, 1, 0, both = True)
+    ax.set(xlim = (-0.5, 1.5), ylim = (-1, 1), xticks = [], yticks = [])
+    page = np.abs(pixels(fig, 144).astype(int) - 255).sum(axis = 2) > 90
+    rows = np.flatnonzero(page.any(axis = 1))
+    wide = page[rows.min():rows.max() + 1]
+    # As tall at its start as at its end
+    cols = np.flatnonzero(wide.any(axis = 0))
+    ends = [wide[:, c].sum(axis = 0).max() for c in (cols[:12], cols[-12:])]
+    assert ends[0] == pytest.approx(ends[1], abs = 1)
+
+
+@pytest.mark.parametrize('name', NAMES)
+def test_a_place_on_a_scale_is_a_color_and_follows_the_palette(name):
+    pal = get_palette(name)
+    assert np.allclose(pal.color('sequential:0.7'), pal.sequential(0.7))
+    assert np.allclose(pal.color('sequential_r:0.25'), pal.sequential_r(0.25))
+    assert np.allclose(pal.color('diverging:1'), pal.diverging(1.0))
+    for wrong in ('sequential:1.2', 'diverging:', 'sequential:x'):
+        with pytest.raises(ValueError, match = 'a place on a scale'):
+            pal.color(wrong)
+
+
+def test_an_aspect_makes_units_as_long_on_both_axes(tmp_path):
+    def drawn(aspect, **given):
+        fig, ax = vc.subplots(figsize = (6, 3))
+        ax.scatter([0, 1, 2, 3], [0, 1, 0, 1])
+        ax.set(xlim = (0, 4), ylim = (0, 1), **given)
+        ax.set_aspect(aspect)
+        return fig
+    fig = drawn('equal')
+    fig.to_svg()
+    x, y, w, h = fig.axes[0].rect
+    assert w / 4 == pytest.approx(h) and fig.to_svg() == fig.to_svg()
+    twice = drawn(2)
+    twice.to_svg()
+    assert twice.axes[0].rect[3] == pytest.approx(twice.axes[0].rect[2] / 4 * 2)
+    space = {}
+    exec(fig.to_code(), space)
+    assert space['fig'].to_svg() == fig.to_svg() == vc.open(fig.save(tmp_path / 'a.svg')).to_svg()
+    assert drawn('auto').to_svg() != fig.to_svg()
+    for wrong in ('square', 0, -1, np.nan):
+        with pytest.raises(ValueError, match = 'aspect'):
+            drawn(wrong)
+
+
+def frame(rows = 90):
+    pd = pytest.importorskip('pandas')
+    rng = np.random.default_rng(0)
+    return pd.DataFrame(dict(group = np.repeat(['A', 'B', 'C'], rows // 3), site = np.tile(['P', 'Q'], rows // 2),
+                             x = rng.normal(5, 1, rows), y = rng.normal(9, 2, rows), v = rng.gamma(3, 1, rows)))
+
+
+def test_an_order_names_its_groups_by_value_or_date_and_has_to_match_one():
+    pd = pytest.importorskip('pandas')
+    data = pd.DataFrame(dict(k = [1.0, 2.0, 2.0], day = pd.to_datetime(['2024-01-01', '2024-02-01', '2024-02-01']),
+                             v = [5.0, 6.0, 7.0]))
+    for x, order in (('k', [2, 1]), ('day', ['2024-02-01', '2024-01-01'])):
+        _, ax = vc.subplots()
+        ax.boxplot(data, x = x, y = 'v', order = order)
+        assert [len(v) for v in of(ax, 'box')[0]['values']] == [2, 1]
+    _, ax = vc.subplots()
+    with pytest.raises(ValueError, match = 'order'):
+        ax.boxplot(data, x = 'k', y = 'v', order = ['a', 'b'])
+
+
+def test_an_order_takes_every_list_given_for_the_bars_along():
+    fig, ax = vc.subplots()
+    ax.bar(['a', 'b', 'c'], [1, 2, 3], width = [0.2, 0.4, 0.6], bottom = [10, 20, 30], order = ['c', 'a', 'b'])
+    bars, = of(ax, 'bars')
+    for key, known in (('h', [3, 1, 2]), ('w', [0.6, 0.2, 0.4]), ('b', [30, 10, 20])):
+        np.testing.assert_allclose(bars[key], known)
+
+
+@pytest.mark.parametrize('kind', ('boxplot', 'stripplot', 'violinplot', 'barplot', 'pointplot', 'scatter'))
+def test_a_facet_lists_its_hue_groups_once(kind):
+    data = frame()
+    fig, _ = vc.facet(data, kind, col = 'site', x = 'x' if kind == 'scatter' else 'group', y = 'v', hue = 'group' if (
+        kind == 'scatter') else 'site')
+    said = written(fig)
+    # Once for the legend, and where the panels are of the same groups, once more for a panel's title
+    assert said.count('|C|' if kind == 'scatter' else '|Q|') == said.count('|v|') * (1 if kind == 'scatter' else 2)
+
+
+def test_links_of_a_schematic_take_their_labels_from_a_dict():
+    links = {('Cells', 'Lysis'): 'buffer', ('Lysis', 'MS'): 'inject'}
+    fig, _ = vc.schematic(['Cells', 'Lysis', 'MS'], links = links)
+    assert all(f'|{s}|' in written(fig) for s in ('buffer', 'inject'))
+    assert fig.to_svg() == vc.schematic(['Cells', 'Lysis', 'MS'], links = [(*k, v) for k, v in links.items()])[
+        0].to_svg()
+
+
+def test_counts_get_no_tick_at_a_half():
+    def ticks(values, **given):
+        fig, ax = vc.subplots(figsize = (5, 4))
+        ax.bar(['a', 'b', 'c'], values, **given)
+        fig.to_svg()
+        return ax.yticks
+    assert all(v == int(v) for v in ticks([1, 2, 3]))
+    assert any(v != int(v) for v in ticks([1, 2.5, 3])) and any(v != int(v) for v in ticks([1, 2, 3], yerr = 0.2))
+    fig, _ = vc.upset({'A': [1, 2, 3], 'B': [2, 3, 4], 'C': [1, 2]})
+    fig.to_svg()
+    assert all(v == int(v) for ax in fig.axes for v in ax.yticks)
+
+
+def test_source_data_is_told_by_what_the_reader_sees():
+    data = frame()
+    fig, ax = vc.subplots()
+    ax.boxplot({'a': [1, 2, 3.0], 'b': [2, 3, 4.0]})
+    ax.set_xticks([0, 1], ['Ctrl', 'KO'])
+    assert any('Ctrl' in [*t, *(v for column in t.values() for v in column)] for t in fig.source_data()[
+        'Figure'].values())
+    fig, axes = vc.subplots(ncols = 2)
+    axes[0].hist(y = data.v)
+    axes[1].kdeplot(y = data.v)
+    for ax in axes:
+        ax.set_ylabel('Mass')
+    assert all(any('Mass' in head for table in tables.values() for head in table) for tables in
+               fig.source_data().values())
+
+
+def test_numbers_of_numpy_are_numbers_in_a_workbook(tmp_path):
+    fig, ax = vc.subplots()
+    ax.scatter(np.array([1, 2], np.int64), np.array([1.5, 2.5], np.float32))
+    ax.bracket(1, 2, np.float64(0.03))
+    fig.source_data().save(tmp_path / 's.xlsx')
+    sheet = zipfile.ZipFile(tmp_path / 's.xlsx').read('xl/worksheets/sheet1.xml').decode()
+    assert 'np.' not in sheet and '<v>1.5</v>' in sheet
+
+
+def test_every_page_of_a_tiff_is_read_with_its_scale():
+    image = pytest.importorskip('PIL.Image')
+    held = BytesIO()
+    pages = [image.fromarray(np.full((40, 60, 3), v, np.uint8)) for v in (10, 120, 240)]
+    pages[0].save(held, 'TIFF', save_all = True, append_images = pages[1:], compression = 'jpeg',
+                  description = 'ImageJ=1.53\nunit=micron\nimages=3\n', resolution = (2.0, 2.0))
+    for i, v in enumerate((10, 120, 240)):
+        read = pictures.read(held.getvalue(), page = i)
+        assert abs(int(read.pixels[5, 5, 0]) - v) < 6
+        assert read.pixel_size == pytest.approx((0.5, 'µm')) if isinstance(read.pixel_size, (int, float)) else (
+            read.pixel_size)
+
+
+def test_a_color_that_a_png_leaves_out_is_clear():
+    image = pytest.importorskip('PIL.Image')
+    pixels = np.zeros((5, 5, 3), np.uint8)
+    pixels[2, 2] = 200
+    for drawn, key in ((pixels, (0, 0, 0)), (pixels[:, :, 0], 0)):
+        held = BytesIO()
+        image.fromarray(drawn).save(held, 'PNG', transparency = key)
+        read = pictures.read(held.getvalue()).pixels
+        assert read[0, 0, -1] == 0 and read[2, 2, -1] == 255 and read[2, 2, 0] == 200
+
+
+def test_damaged_files_and_numbers_out_of_range_say_what_is_wrong(tmp_path):
+    image = pytest.importorskip('PIL.Image')
+    noise = image.fromarray(np.random.default_rng(0).integers(0, 255, (60, 60, 3), np.uint8))
+    for kind, kept in (('PNG', 2000), ('JPEG', 200), ('TIFF', 200)):
+        held = BytesIO()
+        noise.save(held, kind)
+        path = tmp_path / f'cut.{kind.lower()}'
+        path.write_bytes(held.getvalue()[:kept])
+        with pytest.raises(ValueError, match = 'damaged or cut short'):
+            vc.picture(path)
+    for wrong in (np.full((4, 4, 3), 150.0), np.full((4, 4, 3), 300)):
+        with pytest.raises(ValueError):
+            vc.picture(wrong)
+    _, ax = vc.picture(np.zeros((9, 9), np.uint8), pixel_size = 1.0)
+    with pytest.raises(ValueError, match = 'A scale bar is as long as'):
+        ax.scale_bar('20 µm')
+    with pytest.raises(ValueError, match = 'scale'):
+        ax.set_yscale('log')
+
+
+def test_an_svg_of_another_program_keeps_its_font_percents_and_inherited_colors():
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><style>.t{font: bold 20px Georgia}</style>'
+           '<rect x="5" y="5" width="40" height="40" fill="red" opacity="50%"/><g fill="#00f" stroke="green">'
+           '<rect x="55" y="5" width="40" height="40" fill="inherit" stroke-width="0"/></g>'
+           '<text x="50%" y="80%" class="t" text-anchor="middle">Centered</text></svg>')
+    fig, ax = vc.subplots(figsize = (4, 2))
+    ax.picture(svg)
+    page = pixels(fig)
+    flat = page.reshape(-1, 3).astype(int)
+    assert (np.abs(flat - [255, 127, 127]).max(axis = 1) < 6).sum() > 100
+    assert (np.abs(flat - [0, 0, 255]).max(axis = 1) < 6).sum() > 100
+    # No outline is as wide as 0, and the text stands in the middle of the lower half
+    assert not (np.abs(flat - [0, 128, 0]).max(axis = 1) < 30).any()
+    assert (page[int(page.shape[0] * 0.6):, :].sum(axis = 2) < 200).any()
+
+
+def test_headings_take_their_room_from_the_page_and_not_from_a_thin_row():
+    pd = pytest.importorskip('pandas')
+    rng = np.random.default_rng(0)
+    heat = pd.DataFrame(rng.normal(0, 1, (9, 6)), [f'gene {i}' for i in range(9)], [f's{i}' for i in range(6)])
+    plain, _ = vc.subplots()
+    plain.axes[0].scatter([1, 2, 3], [1, 3, 2])
+    for height in (80, 110):
+        page = vc.compose([plain, vc.clustermap(heat)[0]], unit = 'mm', figsize = (183, height))
+        page.to_svg()
+        assert page.height == pytest.approx(height * 72 / 25.4)
+    fig, axes = vc.subplots(2, 1, figsize = (5, 6), height_ratios = [1, 9])
+    for ax in axes:
+        ax.plot([1, 2], [1, 2])
+    fig.to_svg()
+    before = fig.height
+    fig.panel(axes, 'Head', 'sub')
+    fig.to_svg()
+    assert fig.height < 1.15 * before
+
+
+def test_every_set_of_an_upset_plot_keeps_its_name_on_a_narrow_page():
+    sets = {f'Method {i}': np.random.default_rng(i).choice(60, 30, False) for i in range(6)}
+    for medium in ('nature-1', 'phone'):
+        fig = vc.upset(sets)[0].for_medium(medium)
+        assert all(f'|{s}|' in written(fig) for s in sets)
+
+
+def test_a_page_without_room_for_its_plots_says_so():
+    def small():
+        fig, ax = vc.subplots(figsize = (4, 3))
+        ax.scatter([1, 2, 3], [1, 3, 2])
+        ax.set(xlabel = 'x', ylabel = 'y', title = 'T')
+        return fig
+    page = vc.compose([[small(), small()] for _ in range(3)], medium = 'slide')
+    assert any('No room for the plot in panel c' in s for s in page.check())
+    assert not any('No room' in s for s in vc.compose([small(), small()], medium = 'slide').check())
+
+
+def test_a_medium_keeps_the_proportions_from_before_any_other(tmp_path):
+    fig, ax = vc.subplots(figsize = (4, 4))
+    ax.scatter([1, 2, 3], [1, 3, 2])
+    for path in (('slide', 'nature-1'), ('phone', 'slide', 'nature-1')):
+        page = fig
+        for medium in path:
+            page = page.for_medium(medium)
+        assert page._base == fig.for_medium('nature-1')._base
+    again = vc.open(page.save(tmp_path / 'm.svg'))
+    assert again.for_medium('slide')._base == fig.for_medium('slide')._base
+    assert page.for_medium('nature-1')._base == page._base and page.for_medium('nature-1').to_svg() == page.to_svg()
+
+
+def test_an_axis_of_numbers_keeps_two_of_them_on_a_narrow_page():
+    fig, axes = vc.facet(frame(), 'scatter', col = 'group', x = 'x', y = 'y', title = 'Facets', subtitle = 'by group')
+    page = fig.for_medium('nature-1')
+    page.to_svg()
+    assert len(page.axes[0].yticks) > 1
+
+
+@pytest.mark.parametrize('name', NAMES)
+def test_a_schematic_on_a_page_of_its_own_size_has_it_in_any_palette(name, tmp_path):
+    def drawn(palette):
+        return vc.schematic(['Collect', 'Digest', 'Measure', 'Analyze'], palette = palette)[0]
+    own = drawn(name)
+    assert drawn('lumen').in_palette(name).to_svg() == own.to_svg()
+    assert vc.open(drawn('lumen').save(tmp_path / 's.svg')).in_palette(name).to_svg() == own.to_svg()
+
+
+def test_compare_tells_of_headings_texts_sizes_and_shared_axes():
+    def drawn(heading = 'H', sub = '', at = 0.5, tint = 'ink', size = None, emphasis = None, **given):
+        fig, axes = vc.subplots(1, 2, figsize = (6, 3), **given)
+        axes[0].bar(['a', 'b'], [1, 2])
+        axes[1].plot([1, 2], [3, 4])
+        axes[0].set_xlabel('x', size = size)
+        axes[0].set_xticks(emphasis = emphasis)
+        fig.panel(axes[0], heading, sub)
+        fig.text(at, 0.5, 'hey', color = tint)
+        return fig
+    assert vc.compare(drawn(), drawn()) == []
+    for given, said in ((dict(heading = 'Z'), 'heading'), (dict(sub = 's'), 'subtitle'), (dict(at = 0.7), 'placed'),
+                        (dict(tint = 'b1'), 'color'), (dict(size = 20), "x axis's name"), (
+                            dict(emphasis = {'a': 'b1'}), 'bold x tick labels'), (dict(sharey = True), 'shared now'), (
+                                dict(width_ratios = [1, 3]), 'widths of the columns')):
+        found = vc.compare(drawn(), drawn(**given))
+        assert found and said in ' '.join(found), (given, found)
+
+
+def test_one_table_serves_a_facet_beside_a_plot_of_the_whole():
+    data = frame()
+    fig, ax = vc.subplots(figsize = (4, 3))
+    ax.boxplot(data, x = 'group', y = 'v')
+    page = vc.compose([fig, vc.facet(data, 'boxplot', col = 'site', x = 'group', y = 'v')[0]])
+    new = page.with_data(data.assign(v = data.v + 1))
+    assert len(new.axes) == 3
+    for ax, was in zip(new.axes, page.axes):
+        for a, b in zip(of(ax, 'box')[0]['values'], of(was, 'box')[0]['values']):
+            np.testing.assert_allclose(a, np.array(b) + 1)
+
+
+def test_letters_go_on_past_z():
+    figs = [vc.subplots(figsize = (1, 1))[0] for _ in range(28)]
+    for fig in figs:
+        fig.axes[0].plot([1, 2], [1, 2])
+    page = vc.compose([figs[i:i + 7] for i in range(0, 28, 7)])
+    assert [t['s'] for t in page._texts][-3:] == ['z', 'aa', 'ab']
+
+
+def test_a_subtitle_needs_no_title():
+    fig, ax = vc.subplots(figsize = (4, 3))
+    ax.scatter([1, 2], [1, 2])
+    fig.suptitle('', 'Only a subtitle')
+    assert '|Only a subtitle|' in written(fig)
+
+
+def test_wrong_kinds_of_arguments_of_a_figure_raise_at_the_call():
+    data = frame()
+    fig, ax = vc.subplots()
+    ax.scatter([1, 2], [1, 2])
+    for call in (lambda: fig.text(0.5, 0.5, 'x', rotation = 'vertical'), lambda: fig.text(0.5, 0.5, 'x', size = '9'),
+                 lambda: fig.text(np.nan, 0.5, 'x'), lambda: fig.text(0.5, 0.5, 'x', size = -1),
+                 lambda: ax.text(1, 1, 'x', size = '9'), lambda: ax.annotate('x', (1, 1), rotation = 'vertical'),
+                 lambda: fig.add_subplot(2, 2, 2.0), lambda: fig.add_subplot(1, 1, 1),
+                 lambda: vc.facet(None, 'scatter', col = 'a'), lambda: vc.facet(data[:0], 'scatter', col = 'group',
+                                                                                x = 'x', y = 'y'),
+                 lambda: vc.jointplot(data, 'group', 'v'), lambda: vc.subplots(figsize = 5)):
+        with pytest.raises(ValueError):
+            call()
+
+
+def part_of(fig, **given):
+    return next(e for e in fig.elements() if all(getattr(e, k) == v for k, v in given.items()))
+
+
+def test_changes_of_one_tick_label_add_up_in_any_order():
+    fig, ax = vc.subplots(figsize = (4, 3))
+    ax.bar(['a', 'b', 'c'], [1, 2, 3])
+    e = part_of(fig, kind = 'xtick', key = 'b')
+    for changes in (dict(rotation = 30, text = 'B'), dict(text = 'B', rotation = 30)):
+        new = fig.edit(e, **changes)
+        assert new.axes[0]._xrot == 30 and '|B|' in written(new)
+        assert new.with_data(fig).axes[0]._xrot == 30 and '|B|' in written(new.with_data(fig))
+
+
+def test_entries_of_a_legend_for_two_plots_change_their_own():
+    fig, axes = vc.subplots(1, 2, figsize = (6, 3))
+    axes[0].plot([1, 2], [1, 2], label = 'alpha')
+    axes[1].plot([1, 2], [2, 1], label = 'beta')
+    fig.legend('right')
+    e = part_of(fig, kind = 'legend', key = 'alpha')
+    new = fig.edit(e, text = 'ALPHA')
+    assert [i[0] for i in new.axes[0].legend_items] == ['ALPHA'] and '|beta|' in written(new)
+    assert '|ALPHA|' in written(new.with_data(fig))
+
+
+def test_what_the_editor_offers_has_an_effect():
+    circles, ax = vc.subplots()
+    ax.venn({'A': range(9), 'B': range(5, 14)})
+    from viscose.figure import Element
+    assert not {'xlim', 'xscale', 'grid'} & {*circles.properties(Element('axes', 0))}
+    plain, ax = vc.subplots()
+    ax.plot([1, 2], [1, 2])
+    assert {'xlim', 'xscale', 'grid'} <= {*plain.properties(Element('axes', 0))}
+    flow, _ = vc.schematic(['A', 'B', 'C'])
+    with pytest.raises(ValueError, match = 'already'):
+        flow.edit(part_of(flow, kind = 'step', key = 'A'), text = 'B')
+
+
+def test_a_drawing_over_anothers_point_counts_as_tangled():
+    from viscose.axes import _spread_glyphs
+    wall = [(60, y, 1000.0) for y in range(2, 40, 4)]
+    first, second = (2, 2, 40, 36, 0, 20), (46, 15, 10, 10, 40, 20)
+    corners, leaders, tangles = _spread_glyphs([first, second], (100, 40), wall)
+    # The first drawing has room only over the second's point, which no leader tells
+    assert corners[0][0] < 40 < corners[0][0] + 40 and leaders == [None, None] and tangles == 1
+    assert _spread_glyphs([(2, 2, 30, 36, 0, 20), second], (100, 40), wall)[2] == 0

@@ -31,9 +31,10 @@ import numpy as np
 from glycorender import pdfwrite, raster
 from glycorender.ttf import TTF, subset_web
 from . import marks, text
-from .axes import (Axes, DASHES, LABEL_MIN, MONTHS, PLOT_SHARE_MARGINS, UNITS, _check_length, _check_place, _column,
-                   _dashed, _date, _date_text, _days, _extra_lines, _floats, _kde, _keyset, _levels, _listed,
-                   _numeric, _overlaps, _plain, _renamed, _tally, _unit, _unknown, _worded, _wrap_even, _wrap_words)
+from .axes import (Axes, DASHES, DIAGRAMS, LABEL_MIN, MONTHS, PLOT_SHARE_MARGINS, UNITS, _check_length, _check_place,
+                   _check_type, _column, _dashed, _date, _date_text, _days, _extra_lines, _floats, _kde, _keyset,
+                   _levels, _listed, _numeric, _overlaps, _plain, _renamed, _tally, _unit, _unknown, _worded,
+                   _wrap_even, _wrap_words)
 from .palettes import (AURA, COUTURE, CVD_MIN, EMBER, LC_LARGE, LC_MARK, LC_TEXT, LUMEN, POSTER, RELIEF, Palette,
                        _darks, _from_oklch, _hex, _light, _named, _oklab, _oklch, _selector, _srgb, apart, apca, cielab,
                        delta_e, get_palette, legible, press as _press, seen)
@@ -1140,6 +1141,21 @@ def _remade(made):
             *made[4:])
 
 
+def _without(made, i):
+    """What compose kept of its call once call `i` of the figure's log is gone: one call less there, and in the panel
+    that brought it, which can be composed itself."""
+    if not made or made[0] != 'compose' or i >= made[2]:
+        return made
+    for panel in made[3]:
+        if i < panel['calls']:
+            panel['calls'], panel['made'] = panel['calls'] - 1, _without(panel['made'], i)
+            if panel.get('maker') and i < panel['maker'][2]:
+                panel['maker'] = (*panel['maker'][:2], panel['maker'][2] - 1)
+            break
+        i -= panel['calls']
+    return (*made[:2], made[2] - 1, *made[3:])
+
+
 def _brought(made, texts, key):
     """Where a composed figure keeps page text `key` that a panel brought, from which to_code writes it: the panel's
     place, what compose kept of it, and the text's place among its own, then the same within a panel that is composed
@@ -1244,6 +1260,9 @@ class Figure:
         self._draft = False
         # Alt text set by hand, or None for what the figure says of itself (see alt_text)
         self._alt = None
+        # The page's size before for_medium, whose proportions it keeps for another medium, and for a schematic on a
+        # page as large as it needs, which of its two sides are
+        self._shaped = self._flowed = None
         self._texts = []
         # How far below its region's top each composed panel's letter sits, under its holder's, its heading's lines
         # (see _leads), and whether the page is composed of panels, which line up and show a legend repeated among
@@ -1281,6 +1300,7 @@ class Figure:
         fig._title, fig._subtitle, fig._grid, fig._held = self._title, self._subtitle, self._grid, self._held
         fig.legible, fig._panels, fig._zoom, fig._medium = self.legible, self._panels, self._zoom, self._medium
         fig._alt, fig._made, fig._edits, fig._maker = self._alt, self._made, list(self._edits), self._maker
+        fig._shaped, fig._flowed = self._shaped, self._flowed
         twins, shade = self._replay(fig)
         # A composed panel's texts go with its axes
         fig._texts = [{k: [twins[id(a)] for a in v] if k == 'panel' else shade(v) if k == 'color' else v
@@ -1289,6 +1309,12 @@ class Figure:
             fig.row_order, fig.col_order = self.row_order, self.col_order
         if self._medium and fig.pal.tick_size != self.pal.tick_size:
             return fig.for_medium(self._medium)
+        if self._flowed and any(getattr(fig.pal, k) != getattr(self.pal, k) for k in ('font', 'tick_size', 'spacing')):
+            # A page as large as its schematic needs is so in the other palette's type
+            fig._base = fig.width, fig.height = [720.0 if free else v for free, v in zip(self._flowed, self._base)]
+            fig._base = fig.width, fig.height = [u if free else v for free, u, v in zip(self._flowed, fig._flow_page(
+                *self._flowed), self._base)]
+            fig._rescale(*(u / v for u, v in zip(fig._base, self._base)))
         return fig if fig.pal.name == self.pal.name else fig._restepped()
 
     def _rescale(self, sx, sy):
@@ -1339,21 +1365,42 @@ class Figure:
             fig = self.in_palette(_asked(self.pal))
         zoom = found.type / fig.pal.tick_size
         w = found.width * UNITS['mm'] / zoom
-        if height is None:
-            h = self._base[1] * w / self._base[0]
+        # Its proportions are those it had before any medium, or that a height gave it, so that a slide tried first
+        # leaves a journal's column as tall as it would be
+        shape = self._shaped or self._base
+        if height is None and found == self._medium and abs(w - self._base[0]) < 1e-6:
+            w, h = self._base
+        elif height is None:
+            h = self._base[1] * w / self._base[0] if found == self._medium else shape[1] * w / shape[0]
             # A figure already for this medium keeps the height it was given, whatever that is
             h = min(h, found.height * UNITS['mm'] / zoom) if found.height and found != self._medium else h
         else:
             h = height * UNITS[_unit(unit, ('in', 'mm'))] / zoom
+            shape = w, h
         fig.width, fig.height, fig._held, fig._zoom, fig._medium = w, h, 'width', zoom, found
-        fig._base = w, h
+        fig._base, fig._shaped, fig._flowed = (w, h), shape, None
         if height is None and found != self._medium and fig._cramped():
             # A schematic alone on its page makes it as tall as its type needs
             h = fig._flow_page(False, True)[1]
             h = min(h, found.height * UNITS['mm'] / zoom) if found.height else h
             fig.height, fig._base = h, (w, h)
+        elif height is None and found != self._medium:
+            # An axis of numbers needs a second one to be read, for which the page grows by up to half
+            most = min(1.5 * h, found.height * UNITS['mm'] / zoom if found.height else math.inf)
+            for tall in (h, 1.25 * h, most):
+                fig.height, fig._base = tall, (w, tall)
+                if tall > most or not fig._single():
+                    break
+            tall = h if tall > most or fig._single() else tall
+            h, fig.height, fig._base = tall, tall, (w, tall)
         fig._rescale(w / self._base[0], h / self._base[1])
         return fig._restepped()
+
+    def _single(self):
+        """Whether an axis of y on the page has room for no more than one of its numbers."""
+        self._layout()
+        return any(len(ax.yticks) == 1 and ax._yticks is None and ax.ylabels and ax._numbers['y'] and
+                   ax.ylim[0] != ax.ylim[1] for ax in self.axes if ax._cell)
 
     def _cramped(self):
         """Whether this is a schematic alone on a page that holds it only with type below what its medium takes."""
@@ -1465,7 +1512,8 @@ class Figure:
             axes, at = self.axes[at:at + panel['axes']], at + panel['axes']
             if panel['alt']:
                 own.update({id(ax): (panel['alt'], axes) if ax is axes[0] else None for ax in axes})
-        said = [_plain(self._title) + (', ' + _plain(self._subtitle) if self._subtitle else '')] if self._title else []
+        said = [_plain(v) for v in (self._title, self._subtitle) if v]
+        said = [', '.join(said)] if said else []
         named = set()
         # A clustermap's trees belong to its heatmap, and a highlight every panel shares is said once, at the end
         trees = any(a['kind'] == 'dendro' for ax in self.axes for a in ax.artists)
@@ -1566,10 +1614,10 @@ class Figure:
     def check(self, medium = None):
         """Whether the figure meets where it is seen, as a journal's production checks it: its type against the
         smallest and largest the medium takes (panel letters apart, as journals set them larger), its lines against
-        the thinnest, its images against the medium's resolution, its
-        height against the tallest it may be, and for a medium in CMYK, the colors its press cannot print as they are.
-        A figure made for a medium (see for_medium) is checked as it is, and any other as it would be laid out for
-        `medium`. Gives what falls short, one sentence per kind of thing, smallest first; an empty list means the
+        the thinnest, its images against the medium's resolution, its plots against the room that their labels leave
+        them, its height against the tallest it may be, and for a medium in CMYK, the colors its press cannot print as
+        they are. A figure made for a medium (see for_medium) is checked as it is, and any other as it would be laid out
+        for `medium`. Gives what falls short, one sentence per kind of thing, smallest first; an empty list means the
         figure meets the medium."""
         if medium is None and self._medium is None:
             raise ValueError("check needs a medium, such as 'nature-1' (see vc.media), or a figure from for_medium")
@@ -1622,6 +1670,13 @@ class Figure:
         short += [(dpi, f'Images under {found.dpi:g} dpi: {key} at {dpi:.0f} dpi') for key, dpi in coarse.items()]
         short += [(dpi, f'Pictures under {found.dpi:g} dpi: {key} at {dpi:.0f} dpi, enough for a width of '
                         f'{width:.0f} mm') for key, (dpi, width) in short_of.items()]
+        for i, ax in enumerate(fig.axes):
+            # What its labels, titles, and keys leave of its cell
+            w, h = ax.rect[2:]
+            if not ax._inset and min(w, h) <= 10.0 and not any(a['kind'] == 'dendro' for a in ax.artists):
+                where = importlib.import_module('.revision', __package__)._where(fig, i)[:-2]
+                short.append((0.0, f'No room for the plot{where and " in " + where}: its labels leave '
+                                   f'{w * z / UNITS["mm"]:.0f} x {h * z / UNITS["mm"]:.0f} mm'))
         tall = fig.height * z / UNITS['mm']
         if found.height and tall > found.height + 0.05:
             short.append((0.0, f'Height {tall:.0f} mm, over the {found.height:g} mm that {found.name} takes'))
@@ -1740,6 +1795,7 @@ class Figure:
             head['figure']['edits'] = enc(self._edits)
         if self._medium:
             head['figure']['medium'] = [{f.name: getattr(self._medium, f.name) for f in fields(Medium)}, self._zoom]
+        head['figure'].update({k: enc(v) for k, v in (('shaped', self._shaped), ('flowed', self._flowed)) if v})
         if hasattr(self, 'row_order'):
             head['figure']['order'] = enc([list(map(int, self.row_order)), list(map(int, self.col_order))])
         head['arrays'] = ctx['arrays']
@@ -2139,8 +2195,8 @@ class Figure:
                         [f'height_ratios = {lit(hr, 0)}'] if any(v != 1 for v in hr) else [])
                     full = [ax._cell for ax in grid] == [(r, c) for r in range(nrows) for c in range(ncols)] and all(
                         tuple(ax._span) == (1, 1) for ax in grid)
+                    share = []
                     if full:
-                        share = []
                         for axis in 'xy':
                             kinds = {False: lambda i: [i], True: lambda i: range(len(grid)),
                                      'row': lambda i: range(i - i % ncols, i - i % ncols + ncols),
@@ -2148,9 +2204,8 @@ class Figure:
                             kind = next((k for k, group in kinds.items() if all(
                                 [id(a) for a in ax._share[axis]] == [id(grid[j]) for j in group(i)]
                                 for i, ax in enumerate(grid))), None)
-                            if kind is None:
-                                raise ValueError(f'to_code writes axes that share {axis} as subplots shares it')
-                            share += [f'share{axis} = {kind!r}'] if kind else []
+                            share += [] if kind is False else [None if kind is None else f'share{axis} = {kind!r}']
+                    if full and None not in share:
                         many = nrows * ncols > 1
                         head = 'fig, axes = vc.subplots(' if many else 'fig, ax = vc.subplots('
                         out.append(pack(head, ([f'{nrows}', f'{ncols}'] if many else []) + tail[:-1] + ratios + share
@@ -2159,16 +2214,17 @@ class Figure:
                                                f'axes[{i // ncols}, {i % ncols}]') for i, ax in enumerate(grid)})
                     elif shared or [ax._cell for ax in grid] != sorted(tuple(ax._cell) for ax in grid):
                         # One by one, as facet leaves cells empty among axes that share, and jointplot starts below
-                        if any(tuple(ax._span) != (1, 1) for ax in grid):
-                            raise ValueError('to_code writes axes on a grid as subplots or subplot_mosaic makes them')
                         w, h = text[1:-1].split(', ')
                         out.append(pack('fig = vc.Figure(', [w, h, tail[-1]] + tail[1:-1], ')', col))
                         for i, ax in enumerate(grid):
                             names[id(ax)] = f'fig.axes[{i}]'
                             mates = [f'share{k} = {names[id(ax._share[k][0])]}' for k in 'xy' if
                                      ax._share[k][0] is not ax]
+                            (r, j), (rs, cs) = ax._cell, ax._span
+                            first, last = r * ncols + j + 1, (r + rs - 1) * ncols + j + cs
                             out.append(pack('fig.add_subplot(', [str(nrows), str(ncols), str(
-                                ax._cell[0] * ncols + ax._cell[1] + 1)] + mates + (ratios if not i else []), ')', col))
+                                first if first == last else (first, last))] + mates + (ratios if not i else []), ')',
+                                            col))
                     else:
                         cells = [['.'] * ncols for _ in range(nrows)]
                         for i, ax in enumerate(grid):
@@ -2335,11 +2391,12 @@ class Figure:
         for i, ax in enumerate(self.axes):
             x0, y0, w, h = ax.rect
             found[('axes', i, None, None)] = [(x0, y0, x0 + w, y0 + h), 'axes %d' % (i + 1)]
-            # The call that drew what each legend entry names, whose label it is
-            for j, item in enumerate(ax.legend_items):
-                drawn = [a for a in ax._members.get(j) or () if a.get('call') is not None]
-                if drawn:
-                    sources[(i, item[0])] = drawn[0]['call']
+            # The call that drew what each legend entry names, whose label it is, also one that stands for other axes
+            for own in (ax, *(v for v in ax._served if v is not ax)):
+                for j, item in enumerate(own.legend_items):
+                    drawn = [a for a in own._members.get(j) or () if a.get('call') is not None]
+                    if drawn:
+                        sources.setdefault((i, item[0]), drawn[0]['call'])
         named = {'xname': 'x axis name', 'yname': 'y axis name', 'title': 'title', 'xticks': 'x tick labels',
                  'yticks': 'y tick labels', 'colorbar': 'color bar', 'suptitle': 'title', 'subtitle': 'subtitle'}
         for op in ops:
@@ -2461,7 +2518,9 @@ class Figure:
             heads = {} if t['title'] is None else {'title': t['title'], 'subtitle': t.get('subtitle', '')}
             return {'text': t['s'], **heads, 'size': t['size'], **({'color': t['color']} if 'color' in t else {}),
                     **({'shown': True} if not made or e.key >= made[6] else {})}
-        ax = self.axes[e.axes]
+        host = self.axes[e.axes]
+        # What an entry of a legend that stands for several axes names may be on another of them
+        ax = host if e.kind != 'legend' or e.call is None else self._calls[e.call][0]
         # What a highlight in force on the axes holds: the axes' own and those that plot calls set for their marks
         focus = set().union(*(f for f in [ax._focus, *(a.get('focus') for a in ax.artists)] if f is not None))
         keys = e.part or ((e.key, ) if e.kind in (
@@ -2469,8 +2528,18 @@ class Figure:
         highlit = {'highlit': all(k in focus for k in keys)} if keys and not (
             e.kind in ('xtick', 'ytick') and ax._numbers[e.kind[0]]) else {}
         if e.kind == 'axes':
-            return {'xlim': ax._xlim, 'ylim': ax._ylim, 'xscale': ax._xscale, 'yscale': ax._yscale,
-                    'grid': ax.grid_on, 'spines': tuple(s in ax._spines() for s in ('left', 'bottom')),
+            # Only what shows: a diagram lays itself out, a picture has no scale, polar axes go around once, and axes
+            # without lines, or without a tick of y for a grid, show neither
+            self._layout()
+            kinds = {a['kind'] for a in ax.artists}
+            bare, drawn = 'ticks' in ax._hidden, kinds & {*DIAGRAMS}
+            sides = '' if drawn - {'picture'} or not kinds and bare else 'y' if ax._polar else 'xy'
+            return {**{f'{k}lim': getattr(ax, f'_{k}lim') for k in sides},
+                    **{f'{k}scale': getattr(ax, f'_{k}scale') for k in sides if not drawn and (
+                        k == 'x' or 'track' not in kinds)},
+                    **({} if 'grid' in ax._hidden or 'track' in kinds or not len(ax.yticks) else {'grid': ax.grid_on}),
+                    **({} if 'spines' in ax._hidden else {'spines': tuple(
+                        s in ax._spines() for s in ('left', 'bottom'))}),
                     'highlight': None if ax._focus is None else sorted(ax._focus)}
         if e.kind in ('xname', 'yname'):
             return {'text': ax.xlabel if e.kind == 'xname' else ax.ylabel, 'size': ax._label_size[e.kind[0]]}
@@ -2481,9 +2550,10 @@ class Figure:
             one = {'text': e.key, 'color': (ax._xemph if axis == 'x' else ax._yemph).get(e.key), **highlit,
                    'shown': True} if e.key is not None else {}
             return {**{k: v for k, v in one.items() if k != 'shown'}, 'size': ax._tick_opts[axis].get('labelsize'),
-                    **({'rotation': ax._xrot} if axis == 'x' else {}), **{k: v for k, v in one.items() if k == 'shown'}}
+                    **({'rotation': ax._xrot} if axis == 'x' and not ax._polar else {}),
+                    **{k: v for k, v in one.items() if k == 'shown'}}
         if e.kind == 'legend':
-            return {'place': ax._legend_opts, **({'text': e.key} if self._naming(e) else {}), **highlit}
+            return {'place': host._legend_opts, **({'text': e.key} if self._naming(e) else {}), **highlit}
         if e.kind == 'label':
             return {**({'text': e.key} if self._naming(e) else {}), **highlit}
         if e.kind == 'colorbar':
@@ -2504,6 +2574,10 @@ class Figure:
             return {**({} if plotted else {'text': e.key}), 'note': notes.get(e.key, ''), 'color': colors.get(e.key),
                     **highlit}
         size = next((p for p in SIZES if p in params), None)
+        if method == 'scatter' and value('size') is not None or method == 'kdeplot' and None not in (
+                value('x'), value('y')):
+            # A column sizes the points, and a density in the plane has no lines
+            size = None
         own = _keyset(value('highlight')) if 'highlight' in params else None
         # Groups in shades of their own are named by the data, and each has its color, not all of them one
         hued = 'hue_order' in params and value('hue') is not None or bool(self._shaded(e.call))
@@ -2551,9 +2625,10 @@ class Figure:
     def _deletable(self, i):
         """Whether call `i` can leave the figure's log, as no call can that a clustermap made, nor one of a composed
         panel that a clustermap or compose made, since to_code writes those as that call, nor a picture, on which the
-        rest of its axes lies."""
-        made = self._made
-        if self._calls[i][1] == 'picture':
+        rest of its axes lies, nor a schematic with plots in its steps."""
+        made, call = self._made, self._calls[i]
+        if call[1] == 'picture' or call[1] == 'schematic' and any(ax._inset and ax._inset[0] is call[0] and ax._inset[
+                2:] for ax in self.axes):
             return False
         if not made:
             return True
@@ -2586,7 +2661,9 @@ class Figure:
         clustered = list(_clustered(made))
         locked = {j for first, past, _ in clustered for j in range(first, past)}
         setting = lambda *args, **kwargs: _setting(calls, *args, locked = locked, **kwargs)
-        ax = None if e.axes is None else self.axes[e.axes]
+        host = None if e.axes is None else self.axes[e.axes]
+        # An entry of a legend that stands for several axes can name what is on another of them
+        ax = host if e.kind != 'legend' or e.call is None else self._calls[e.call][0]
         # A clustermap's own highlight is its argument, and a composed panel's own text is its panel's, which to_code
         # writes, so a change to either goes there too
         def highlit(j, keys):
@@ -2619,7 +2696,8 @@ class Figure:
             if new and old in ax._nudge:
                 setting(ax, 'legend', nudge = {str(new) if k == old else k: v for k, v in ax._nudge.items()})
             for host in self.axes:
-                if not new or host._legend_call is None or not any(a is ax for a in host._served):
+                if not new or host._legend_call is None or not any(a is ax for a in host._served) or (
+                        calls[host._legend_call][1] != 'legend'):
                     continue
                 # What the legend that stands for these axes names of it, beside the old name where other axes keep that
                 _, _, args, kwargs = calls[host._legend_call]
@@ -2650,7 +2728,8 @@ class Figure:
                 heads[e.kind == 'subtitle'] = value or ''
             elif e.kind == 'text':
                 if prop != 'shown':
-                    value = value or '' if prop in ('title', 'subtitle') else value
+                    value = _check_length(prop, value) if prop == 'size' else value or '' if prop in (
+                        'title', 'subtitle') else value
                     texts[e.key][{'text': 's'}.get(prop, prop)] = value
                     for _, p, k in _brought(made, self._texts, e.key):
                         p['texts'][k][{'text': 's'}.get(prop, prop)] = value
@@ -2669,6 +2748,9 @@ class Figure:
                 given = inspect.signature(Axes.schematic).bind_partial(ax, *args, **kwargs).arguments
                 if prop == 'text':
                     new = str(value)
+                    if new != e.key and new in {p.name for a in ax.artists if a['kind'] == 'steps' for p in (
+                            *a['flow']['steps'], *a['flow']['groups'])}:
+                        raise ValueError(f'The schematic has a step {new!r} already')
                     swap = lambda v: new if str(v) == e.key else v
                     # Whatever names the step goes on naming it
                     _rebind(calls, e.call, steps = _renamed(given['steps'], e.key, new), **{
@@ -2698,29 +2780,33 @@ class Figure:
                 setting(ax, method, method[4:], base = {'s': offered['text'] or ''},
                         **{{'text': 's'}.get(prop, prop): value or '' if prop == 'text' else value})
             elif e.kind in ('xtick', 'ytick') and prop in ('text', 'color', 'shown'):
-                # One label among its axis's: its emphasis, or every tick written out with it renamed or left out
-                axis, turn = e.kind[0], {'rotation': ax._xrot} if e.kind == 'xtick' else {}
+                # One label among its axis's: its emphasis, or every tick written out with it renamed or left out, in
+                # one call for all that changes of it
+                axis = e.kind[0]
+                turn = {'rotation': changes.get('rotation', ax._xrot) or 0.0} if e.kind == 'xtick' else {}
                 emphasis = dict(ax._xemph if axis == 'x' else ax._yemph)
                 hand, labels = (ax._xticks, ax._xtl) if axis == 'x' else (ax._yticks, ax._ytl)
                 cats = ax._cats[axis]
                 pairs = (sorted((v, str(k)) for k, v in cats.items()) if hand is None and cats else
                          list(zip(hand, labels)) if hand is not None and labels is not None else
                          list(zip(*ax._full[axis])))
-                if prop == 'color':
+                if 'color' in changes:
+                    emphasis = {**{k: v for k, v in emphasis.items() if k != e.key},
+                                **({e.key: changes['color']} if changes['color'] else {})}
+                if not {'text', 'shown'} & {*changes}:
                     # Ticks set by hand, or by a heatmap from its labels, are written out, as set_xticks without them
                     # would make them automatic
-                    emphasis = {**{k: v for k, v in emphasis.items() if k != e.key},
-                                **({e.key: value} if value else {})}
                     held = {} if hand is None else {'ticks': [float(v) for v, _ in pairs],
                                                     'labels': [k for _, k in pairs]}
                     setting(ax, 'set_%sticks' % axis, emphasis = emphasis or None, **held, **turn)
                     continue
-                if prop == 'text':
-                    pairs = [(v, value if k == e.key else k) for v, k in pairs]
-                    emphasis = {value if k == e.key else k: v for k, v in emphasis.items()}
-                elif not value:
+                if not changes.get('shown', True):
                     pairs = [(v, k) for v, k in pairs if k != e.key]
                     emphasis = {k: v for k, v in emphasis.items() if k != e.key}
+                elif 'text' in changes:
+                    new = changes['text'] or ''
+                    pairs = [(v, new if k == e.key else k) for v, k in pairs]
+                    emphasis = {new if k == e.key else k: v for k, v in emphasis.items()}
                 setting(ax, 'set_%sticks' % axis, ticks = [float(v) for v, _ in pairs], labels = [k for _, k in pairs],
                         emphasis = emphasis or None, **turn)
             elif e.kind in ('xticks', 'yticks', 'xtick', 'ytick') and prop == 'size':
@@ -2731,7 +2817,7 @@ class Figure:
                 setting(ax, 'tick_params', base = {'axis': 'x'}, labelrotation = value or 0.0,
                         where = lambda args, kwargs: kwargs.get('axis', args[0] if args else 'both') == 'x')
             elif e.kind == 'legend' and prop == 'place':
-                setting(ax, 'legend', loc = value or 'direct')
+                setting(host, 'legend', loc = value or 'direct')
             elif e.kind in ('legend', 'label'):
                 param, place = self._naming(e)
                 renamed(e.key, value)
@@ -2775,24 +2861,21 @@ class Figure:
                 if value is None:
                     value = '' if params[param].default is params[param].empty else params[param].default
                 _rebind(calls, e.call, **{param: value})
-        held = {i for i, call in enumerate(calls) if call[1] == 'bracket' and call[0] is calls[e.call][0]} - drop if (
-            drop and e.kind == 'marks') else set()
-        if held:
-            # Brackets over groups that only these marks gave leave with them
+        held = [i for i, call in enumerate(calls) if call[1] in ('bracket', 'annotate', 'text') and call[0] is calls[
+            e.call][0] and i not in drop] if drop and e.kind == 'marks' else []
+        # Brackets and notes over groups that only these marks gave leave with them, each that the figure fails on
+        for taken in ([], *([i] for i in held)):
             try:
-                self._rebuilt([v for i, v in enumerate(calls) if i not in drop], texts, heads, legible, made)
+                self._rebuilt([v for i, v in enumerate(calls) if i not in drop and (not taken or i not in held or (
+                    i in taken))], texts, heads, legible, made)
             except ValueError:
-                drop |= held
+                drop |= {*taken}
+            else:
+                if not taken:
+                    break
         for i in sorted((i for i in drop if isinstance(i, int)), reverse = True):
             calls.pop(i)
-            if made and made[0] == 'compose' and i < made[2]:
-                start = 0
-                for panel in made[3]:
-                    if start <= i < start + panel['calls']:
-                        panel['calls'] -= 1
-                        break
-                    start += panel['calls']
-                made = (*made[:2], made[2] - 1, *made[3:])
+            made = _without(made, i)
         texts = [t for k, t in enumerate(texts) if ('text', k) not in drop]
         fig = self._rebuilt(calls, texts, heads, legible, made, palette, medium, size)
         fig._edits = importlib.import_module('.revision', __package__).noted(self, e, changes, now = fig)
@@ -2811,6 +2894,7 @@ class Figure:
         stand.legible, stand._made = legible, made
         if size:
             stand._base, stand._held = (float(size[0]) * 72.0, float(size[1]) * 72.0), False
+            stand._shaped = stand._flowed = None
         with _light():
             fig = stand.in_palette(palette or _asked(self.pal))
         rooms = lambda ax: [k for a in ax.artists if a['kind'] == 'steps' for k in a['flow']['rooms']]
@@ -3002,7 +3086,7 @@ class Figure:
                 _stretched(stub._calls, *(1.0 / v for v in p['scale']))
             stub._base, stub._grid, stub._held, stub.legible = p['size'], p['grid'], p['held'], p['legible']
             stub._title, stub._subtitle, stub._alt, stub._made = p['title'], p['subtitle'], p['alt'], p['made']
-            stub._edits, stub._maker = p.get('edits', []), p.get('maker')
+            stub._edits, stub._maker, stub._shaped, stub._flowed = p.get('edits', []), p.get('maker'), None, None
             stub._texts = [{u: [axes[i] for i in v] if u == 'panel' else v for u, v in t.items()} for t in p['texts']]
             if p['order']:
                 stub.row_order, stub.col_order = p['order']
@@ -3029,19 +3113,32 @@ class Figure:
         and the plot keeps the rest. Every call on one figure names the same grid, whose columns and rows take the
         width and height ratios given last. `sharex` and `sharey` are axes of the page whose limits, scale, ticks,
         and categories these share, as in subplots: the plot areas line up, and only the lowest of a column shows
-        x's tick labels and name, only the first of a row y's. One number of three digits reads as matplotlib's:
-        add_subplot(121) is add_subplot(1, 2, 1)."""
-        if ncols == index == 1 and 111 <= nrows <= 999:
+        x's tick labels and name, only the first of a row y's. Axes that span cells take the first and the last of
+        them, as add_subplot(2, 3, (1, 2)) does for two of the upper row. One number of three digits reads as
+        matplotlib's: add_subplot(121) is add_subplot(1, 2, 1)."""
+        if (ncols, index) == (1, 1) and 111 <= nrows <= 999:
             nrows, ncols, index = map(int, str(nrows))
+        cells = index if isinstance(index, (tuple, list)) else [index]
+        if not all(isinstance(v, (int, np.integer)) for v in (nrows, ncols, *cells)) or len(cells) not in (1, 2):
+            raise ValueError('add_subplot takes whole numbers of rows and columns, and a cell or the first and the '
+                             f'last of several, such as (1, 2), got {nrows!r}, {ncols!r}, and {index!r}')
         if self._grid is not None and tuple(self._grid[:2]) != (nrows, ncols):
             raise ValueError(f'This figure is a {self._grid[0]} x {self._grid[1]} grid, not {nrows} x {ncols}')
-        if not 1 <= index <= nrows * ncols:
+        first, last = cells[0], cells[-1]
+        if not 1 <= first <= last <= nrows * ncols:
             raise ValueError(f'A {nrows} x {ncols} grid has cells 1 to {nrows * ncols}, got {index}')
         grid = self._grid or (nrows, ncols, [1] * ncols, [1] * nrows)
         self._grid = (nrows, ncols, _ratios(width_ratios, grid[2], 'width_ratios'),
                       _ratios(height_ratios, grid[3], 'height_ratios'))
         ax = Axes(self, self.pal)
-        ax._cell = divmod(index - 1, ncols)
+        ax._cell, end = divmod(first - 1, ncols), divmod(last - 1, ncols)
+        ax._span = end[0] - ax._cell[0] + 1, end[1] - ax._cell[1] + 1
+        if min(ax._span) < 1:
+            raise ValueError(f'Cell {last} of a {nrows} x {ncols} grid does not lie below and to the right of {first}')
+        for other in (v for v in self.axes if v._cell):
+            if all(a < b + n and b < a + m for a, m, b, n in zip(ax._cell, ax._span, other._cell, other._span)):
+                raise ValueError(f'Cell {other._cell[0] * ncols + other._cell[1] + 1} of this grid has axes already, '
+                                 'which new ones would lie over')
         self.axes.append(ax)
         for axis, other in (('x', sharex), ('y', sharey)):
             if other is None:
@@ -3125,7 +3222,9 @@ class Figure:
         # Only a color the palette knows and a place text can take, which would otherwise fail once saved
         self.pal.color(color)
         _check_place(ha, va)
-        self._texts.append(dict(x = float(x), y = float(y), s = str(s), size = size, color = color, bold = bold,
+        _check_type(size, rotation)
+        x, y = _spotted(x, y)
+        self._texts.append(dict(x = x, y = y, s = str(s), size = size, color = color, bold = bold,
                                 ha = ha, va = va, rotation = rotation, unit = _unit(unit, ('fraction', 'mm')),
                                 title = None, linespacing = linespacing,
                                 **({} if width is None else {'width': _check_length('width', width)})))
@@ -3142,18 +3241,20 @@ class Figure:
         finds the place and makes the room."""
         more = dict(subtitle = str(subtitle), title_size = _check_length('title_size', title_size),
                     width = _check_length('width', width))
-        self._texts.append(dict(x = float(x), y = float(y), s = str(char), size = size, unit = _unit(unit, ('fraction',
-                                'mm')), title = str(title), **{k: v for k, v in more.items() if v}))
+        x, y = _spotted(x, y)
+        self._texts.append(dict(x = x, y = y, s = str(char), size = _check_length('size', size),
+                                unit = _unit(unit, ('fraction', 'mm')), title = str(title),
+                                **{k: v for k, v in more.items() if v}))
         return self
 
-    def panel(self, axes, title = '', subtitle = '', letter = None):
+    def panel(self, axes, title = '', subtitle = '', letter = None, size = None):
         """Makes axes of the figure's grid one panel: its letter, its heading, and its subtitle stand at its top left,
         over the plots, which make room for them, as compose sets those of the figures it takes. `axes` is one or a
         list, such as axes[0] of subplots(2, 3) for its first row. Panels take the letters a, b, c, ... as they are
         made, unless `letter` names one or is empty for none. Heading and subtitle break at their words where the panel
         ends, and a legend above the same axes goes under them: fig.panel(axes[0], 'Transcriptomics', 'Two groups, six
         samples each') and fig.legend('above', of = axes[0]). Made again for the same axes, a panel takes the new
-        heading."""
+        heading. `size` sets the letter, as in `letter`."""
         axes = self._own(axes)
         if any(not ax._cell for ax in axes):
             raise ValueError('A panel takes axes on a grid, which make room for its heading; over axes placed by '
@@ -3162,10 +3263,9 @@ class Figure:
         if letter is None:
             # The one it has, or the next that no other has
             used = {t['s'] for t in self._texts if t.get('lead')}
-            letter = found['s'] if found else next(v for v in [*'abcdefghijklmnopqrstuvwxyz', *map(str, range(27, 999))]
-                                                   if v not in used)
-        made = dict(x = 0.0, y = 0.0, s = str(letter), size = None, unit = 'mm', title = str(title),
-                    subtitle = str(subtitle), panel = axes, lead = True, under = True)
+            letter = found['s'] if found else next(v for v in map(_lettered, itertools.count()) if v not in used)
+        made = dict(x = 0.0, y = 0.0, s = str(letter), size = _check_length('size', size), unit = 'mm',
+                    title = str(title), subtitle = str(subtitle), panel = axes, lead = True, under = True)
         if found:
             found.update(made)
         else:
@@ -3190,6 +3290,9 @@ class Figure:
                                     1 + max((most - 66.0) / line, 0), track)
         under = 20.0 + line * subtitle.count('\n') if subtitle else 0.0
         title, size, first, down = self._title, pal.title_size, 38.0, 0.0
+        if not title:
+            # A subtitle alone stands as high as a title would
+            first = 18.0 - text.CAP_HEIGHT * (pal.title_size - pal.subtitle_size)
         if text.width(title, size, pal.title_bold) > room:
             least = min(size, max(pal.label_size, 9.0 * pal.spacing)) if self._held is True else size
             for size in np.linspace(size, least, 9):
@@ -3211,7 +3314,7 @@ class Figure:
         """A new size in inches, for a figure that follows a window: the page keeps exactly this size from now on, and
         labels that would otherwise widen it turn, thin out, or squeeze the plot."""
         self._base = self.width, self.height = width * 72.0, height * 72.0
-        self._held = True
+        self._held, self._shaped, self._flowed = True, None, None
         return self
 
     def layout(self):
@@ -3491,9 +3594,10 @@ class Figure:
     def _place(self):
         """Rectangles for all axes. Labels that would take most of a cell, or run off the page, widen the figure instead
         of squeezing the plot, as matplotlib's bbox_inches = 'tight' does."""
-        pad, gap, head = 16.0, 10.0, self._titles()[5] if self._title else 10.0
+        titled = bool(self._title or self._subtitle)
+        pad, gap, head = 16.0, 10.0, self._titles()[5] if titled else 10.0
         self.width, self.height = self._base
-        if self._title and not self._held:
+        if titled and not self._held:
             self.width = max(self.width, 32.0 + pad + self._titles()[-1])
         # Each axes' margins; on a composed page, plots whose cells start at one column or row, or end at one row,
         # take the widest of their margins there, so that their left edges, tops, and bottoms line up while every
@@ -3526,11 +3630,17 @@ class Figure:
         if self._grid is not None:
             nrows, ncols, wr, hr = self._grid
             extra = np.zeros((ncols, 2))
-            # The rows of pictures alone, each as tall as they are at their full width, which leaves no strip of the
-            # page empty; a page held to both its sides, as in a responsive SVG, fits them into it
+            aligned = any(len(group) > 1 for ax in self.axes for group in [*ax._share.values(), ax._served])
+            # Letters, headings, and a legend above take their room from the page, not from their row's share of it,
+            # which can be as thin as a clustermap's branches
+            leads = np.array([max([ax._lead for ax in celled if ax._cell[0] == i], default = 0.0) for i in range(
+                nrows)])
+            # The rows of pictures alone, or of plots that keep their proportions, each as tall as they are at their
+            # full width, which leaves no strip of the page empty; a page held to both its sides, as in a responsive
+            # SVG, fits them into it
             inside = [[ax for ax in celled if ax._cell[0] <= i < ax._cell[0] + ax._span[0]] for i in range(nrows)]
             alone = [i for i, found in enumerate(inside) if self._held is not True and found and all(
-                ax._pictured() and ax._span[0] == 1 for ax in found)]
+                ax._shape() and ax._span[0] == 1 for ax in found)]
             for ax in self.axes:
                 # A page held to its width, as a medium's column is, grows only taller, as far as the medium allows
                 if ax._fixed is None and self._held is not True:
@@ -3541,11 +3651,14 @@ class Figure:
                                                              max(extra[col + cs - 1, 1], ax._over[1]))
                     share_w, share_h = sum(wr[col:col + cs]) / sum(wr), sum(hr[row:row + rs]) / sum(hr)
                     grow_w = (l + r) / PLOT_SHARE_MARGINS / share_w + 2 * pad + gap * (ncols - 1)
-                    grow_h = (b + t) / PLOT_SHARE_MARGINS / share_h + pad + head + gap * (nrows - 1)
+                    around = pad + head + gap * (nrows - 1) + leads.sum()
+                    # Of which a cell over several rows holds those of all of them
+                    t -= leads[row:row + rs].sum()
+                    grow_h = (b + t) / PLOT_SHARE_MARGINS / share_h + around
                     # Axis names that would still not fit at their smallest
                     name_w, name_h = ax._axis_name_widths(LABEL_MIN)
                     grow_w = max(grow_w, (name_w + l + r) / share_w + 2 * pad + gap * (ncols - 1))
-                    grow_h = max(grow_h, (name_h + b + t) / share_h + pad + head + gap * (nrows - 1))
+                    grow_h = max(grow_h, (name_h + b + t) / share_h + around)
                     tall = (self._medium.height * UNITS['mm'] / self._zoom if self._medium and self._medium.height else
                             self._base[1] * 3)
                     if not self._held:
@@ -3559,14 +3672,21 @@ class Figure:
                         need = (ax._tick_need('x') + l + r) / share_w + 2 * pad + gap * (ncols - 1)
                         self.width = max(self.width, need if ax.show_all[0] else min(need, self._base[0] * 3))
                     if ax.show_all[1] or glyphs[1]:
-                        need = (ax._tick_need('y') + b + t) / share_h + pad + head + gap * (nrows - 1)
+                        need = (ax._tick_need('y') + b + t) / share_h + around
                         self.height = max(self.height, need if ax.show_all[1] else min(need, tall))
+                    elif not ax._tick_opts['y'].get('fit', True):
+                        # Names that all stay, which margins shared by rows leave their share of the rest
+                        need = ax._tick_need('y') / share_h + around + (sum(max([margins[id(v)][2] for v in celled if (
+                            v._cell[0] + v._span[0] - 1 == i)], default = 0.0) + max([margins[id(v)][3] - leads[
+                                i] for v in celled if v._cell[0] == i], default = 0.0) for i in range(
+                                    nrows)) if aligned else (b + t) / share_h)
+                        self.height = max(self.height, min(need, tall))
             total_w = self.width - 2 * pad - gap * (ncols - 1)
             total_h = self.height - pad - head - gap * (nrows - 1)
-            cw, ch = np.asarray(wr, float) / sum(wr) * total_w, np.asarray(hr, float) / sum(hr) * total_h
+            cw = np.asarray(wr, float) / sum(wr) * total_w
+            ch = np.asarray(hr, float) / sum(hr) * (total_h - leads.sum()) + leads
             # Axes that share an axis line up: each column takes its widest margins, each row its tallest, and the plot
             # areas divide what is left by the ratios
-            aligned = any(len(group) > 1 for ax in self.axes for group in [*ax._share.values(), ax._served])
             if aligned:
                 sides, levels = np.zeros((ncols, 2)), np.zeros((nrows, 2))
                 for ax in self.axes:
@@ -3591,8 +3711,11 @@ class Figure:
                                                 - extra[col, 0] - extra[col + cs - 1, 1])
             if alone:
                 for i in alone:
-                    ch[i] = max(ax._proportioned(max(across(ax) - sum(margins[id(ax)][:2]), 10.0), math.inf)[1] + sum(
-                        margins[id(ax)][2:]) for ax in inside[i])
+                    # A plot, unlike a picture, makes its row no taller than its share of the page's longer side
+                    most = max(self._base) * hr[i] / sum(hr) - pad - head
+                    ch[i] = max(min(ax._proportioned(max(across(ax) - l - r, 10.0), math.inf)[1], math.inf if (
+                        ax._pictured()) else max(most - b - t, 10.0)) + b + t for ax, (l, r, b, t) in (
+                            (ax, margins[id(ax)]) for ax in inside[i]))
                 most = self._medium.height * UNITS['mm'] / self._zoom if self._medium and self._medium.height else (
                     3 * max(self._base))
                 rest = pad + head + gap * (nrows - 1)
@@ -3620,16 +3743,10 @@ class Figure:
                 ax.rect = (cx + l, cy + b, max(wide - l - r, 10.0), max(tall - b - t, 10.0))
                 ax._room = (cx, cy, wide, tall)
                 ax._legend_y = cy + 10.0
-        # Dendrograms share their matrix's rows or columns, whatever room its labels took
-        for ax in self.axes:
-            for axis, other in ax._align.items():
-                x, y, w, h = ax.rect
-                ox, oy, ow, oh = other.rect
-                ax.rect = (ox, y, ow, h) if axis == 'x' else (x, oy, w, oh)
-        # A picture keeps its proportions, from the top left of its room, and one right under another moves up to it
-        # where no plot beside them starts there
+        # A picture or a plot with an aspect keeps its proportions, from the top left of its room, and one right under
+        # another moves up to it where no plot beside them starts there
         risen = {}
-        for ax in sorted((v for v in self.axes if v._pictured() and not v._inset), key = lambda v: v._cell or (0, 0)):
+        for ax in sorted((v for v in self.axes if v._shape() and not v._inset), key = lambda v: v._cell or (0, 0)):
             x, y, w, h = ax.rect
             pw, ph = ax._proportioned(w, h)
             up = 0.0
@@ -3640,9 +3757,19 @@ class Figure:
                 risen[row + rs, col, cs] = up + h - ph
                 ax._room = (ax._room[0], ax._room[1] + up, *ax._room[2:])
             ax.rect = (x, y + up + h - ph, pw, ph)
+        # Dendrograms share their matrix's rows or columns, whatever room its labels took
+        for ax in self.axes:
+            for axis, other in ax._align.items():
+                x, y, w, h = ax.rect
+                ox, oy, ow, oh = other.rect
+                ax.rect = (ox, y, ow, h) if axis == 'x' else (x, oy, w, oh)
         for ax in self.axes:
             if ax._inset:
                 ax.rect = ax._inset_rect(margins[id(ax)])
+                if ax._shape() and not ax._pictured():
+                    x, y, w, h = ax.rect
+                    pw, ph = ax._proportioned(w, h)
+                    ax.rect = (x + (w - pw) / 2, y + (h - ph) / 2, pw, ph)
             if ax._polar:
                 # Its circle takes the largest square there, in the middle
                 x, y, w, h = ax.rect
@@ -3696,7 +3823,7 @@ class Figure:
             n = len(c.ops)
             ax._draw_axes(c, False)
             marks.tag(c, n, scope = ('a%d' % i, 'frame'))
-        if self._title:
+        if self._title or self._subtitle:
             title, subtitle, size, first, second, _, _ = self._titles()
             n = len(c.ops)
             text.draw(c, 30.0, self.height - first, title, size, pal.color(pal.title_color or pal.ink), pal.title_bold)
@@ -4236,12 +4363,32 @@ class Figure:
         return self.to_png(144.0)
 
 
+def _spotted(x, y):
+    """A place on the page, where what is missing would only fail once the figure is saved."""
+    x, y = float(x), float(y)
+    if not (math.isfinite(x) and math.isfinite(y)):
+        raise ValueError(f'Text on the page needs its place in numbers, got ({x}, {y})')
+    return x, y
+
+
+def _lettered(i):
+    """The letter of the panel that comes `i`th, from 0, or its two letters once the alphabet ends, from aa on."""
+    return (chr(ord('a') + i // 26 - 1) if i > 25 else '') + chr(ord('a') + i % 26)
+
+
 def _ratios(given, default, name):
     """How the columns' widths or the rows' heights compare, as given or by default, one number above zero for each."""
     ratios = list(default if given is None else given)
     if len(ratios) != len(default) or not all(v > 0 for v in ratios):
         raise ValueError(f'{name} needs {len(default)} numbers above zero, got {ratios!r}')
     return ratios
+
+
+def _sized(figsize):
+    """A page's width and height, as every function that makes a figure takes them."""
+    if np.shape(figsize) != (2, ):
+        raise ValueError(f'figsize is a width and a height, such as (4, 3), got {figsize!r}')
+    return tuple(figsize)
 
 
 def subplots(nrows = 1, ncols = 1, figsize = (8.0, 8.0), palette = None, width_ratios = None, height_ratios = None,
@@ -4254,7 +4401,7 @@ def subplots(nrows = 1, ncols = 1, figsize = (8.0, 8.0), palette = None, width_r
     y shared by rows, and the plot areas line up across rows and columns."""
     if nrows < 1 or ncols < 1:
         raise ValueError(f'A figure needs at least one row and one column of axes, got {nrows} by {ncols}')
-    fig = Figure(figsize[0], figsize[1], palette, unit)
+    fig = Figure(*_sized(figsize), palette, unit)
     fig._grid = (nrows, ncols, _ratios(width_ratios, [1] * ncols, 'width_ratios'),
                  _ratios(height_ratios, [1] * nrows, 'height_ratios'))
     for name, share in (('sharex', sharex), ('sharey', sharey)):
@@ -4299,6 +4446,8 @@ def facet(data, kind, col = None, row = None, wrap = None, col_order = None, row
     given.update(kwargs)
     if col is None and row is None:
         raise ValueError('facet splits a table by the columns that col and row name')
+    if not hasattr(data, 'columns') and not isinstance(data, dict):
+        raise ValueError(f'facet takes a table, such as a DataFrame or a dict of columns, got {type(data).__name__}')
     data, kwargs = _worded(data, {**kwargs, 'col': col, 'row': row})
     col, row = kwargs.pop('col'), kwargs.pop('row')
     if not callable(kind) and (str(kind)[:1] == '_' or not callable(vars(Axes).get(str(kind)))):
@@ -4308,10 +4457,12 @@ def facet(data, kind, col = None, row = None, wrap = None, col_order = None, row
     (cs, cols), (rs, rows) = [([''], ['']) if k is None else _levels(_column(data, k), order) for k, order in
                               ((col, col_order), (row, row_order))]
     nrows, ncols = len(rows), len(cols)
+    if not nrows or not ncols:
+        raise ValueError(f'facet found nothing to split by {row if cols else col!r}: the table has no entries there')
     if row is None and (wrap or ncols > 4):
         ncols = min(ncols, wrap or math.ceil(math.sqrt(ncols)))
         nrows = math.ceil(len(cols) / ncols)
-    fig = Figure(*(figsize or (1.2 + 3.1 * ncols, 0.8 + 2.9 * nrows)), palette, unit)
+    fig = Figure(*_sized(figsize or (1.2 + 3.1 * ncols, 0.8 + 2.9 * nrows)), palette, unit)
     fig.suptitle(title, subtitle)
     takes = inspect.signature(kind if callable(kind) else getattr(Axes, kind)).parameters
     x, y, hue = (kwargs.get(k) for k in ('x', 'y', 'hue'))
@@ -4326,13 +4477,18 @@ def facet(data, kind, col = None, row = None, wrap = None, col_order = None, row
         if not isinstance(colors, dict):
             colors = dict(zip(levels, itertools.cycle(fig.pal.contrast(len(levels)) if colors is None else colors)))
         kwargs = {**kwargs, 'hue_order': levels, 'colors': colors}
-    if 'order' in takes and kwargs.get('order') is None:
+    by = None
+    if 'order' in takes:
         sides = [k for k in 'xy' if k in held]
         named = [k for k in sides if _days(held[k]) is None and not _numeric(held[k])]
         # Numbers and dates that bars and lines stand at keep their places, while groups of values take theirs in turn
         by = named[0] if named else None if kind in ('lineplot', 'bar', 'barh') or len(sides) < 2 else (
             'y' if kwargs.get('orient') == 'h' else 'x')
-        kwargs = kwargs if by is None else {**kwargs, 'order': _levels(held[by], None)[1]}
+        if by is not None and kwargs.get('order') is None:
+            kwargs = {**kwargs, 'order': _levels(held[by], None)[1]}
+    # A panel that holds nothing of what an order by hand names stays empty
+    kept = [np.isin(*_levels(held[k], given[u])) for u, k in (('hue_order', 'hue'), ('order', by)) if
+            k in held and given.get(u) is not None]
     def span(values):
         known = _floats(values)
         known = known[np.isfinite(known)]
@@ -4345,7 +4501,7 @@ def facet(data, kind, col = None, row = None, wrap = None, col_order = None, row
         if _numeric(held['size']):
             kwargs = {'size_norm': span(held['size']), **kwargs}
         elif not isinstance(sizes, dict):
-            kinds = list(dict.fromkeys(map(str, held['size'])))
+            kinds = _levels(held['size'], None)[1]
             kwargs['sizes'] = dict(zip(kinds, np.linspace(*sizes, max(len(kinds), 2)).tolist()))
     if 'markers' in takes and 'style' in held and not isinstance(kwargs.get('markers'), dict):
         kwargs['markers'] = dict(zip(_levels(held['style'], None)[1], itertools.cycle(kwargs.get('markers') or [
@@ -4372,6 +4528,8 @@ def facet(data, kind, col = None, row = None, wrap = None, col_order = None, row
         on = np.ones(len(cs if row is None else rs), dtype = bool)
         for of, level, split in ((cs, c, col), (rs, r, row)):
             on &= of == level if split is not None else True
+        for known in kept:
+            on &= known | (on & known).any()
         part = data[on] if hasattr(data, 'columns') else {k: np.asarray(v)[on] for k, v in data.items()}
         if callable(kind):
             kind(ax, part, **kwargs)
@@ -4402,7 +4560,10 @@ def jointplot(data = None, x = None, y = None, hue = None, kind = 'scatter', mar
         raise ValueError('jointplot takes x and y, as columns of a table or one entry per point')
     data, kwargs = _worded(data, {**kwargs, 'x': x, 'y': y, 'hue': hue})
     x, y, hue = (kwargs.pop(k) for k in ('x', 'y', 'hue'))
-    fig = Figure(*figsize, palette, unit)
+    for name, v in (('x', x), ('y', y)):
+        if not _numeric(values := _column(data, v)) and _days(values) is None:
+            raise ValueError(f'jointplot takes numbers or dates, and {v if isinstance(v, str) else name} holds names')
+    fig = Figure(*_sized(figsize), palette, unit)
     fig.suptitle(title, subtitle)
     joint = fig.add_subplot(2, 2, 3, width_ratios = [5, 1], height_ratios = [1, 5])
     top, side = fig.add_subplot(2, 2, 1, sharex = joint), fig.add_subplot(2, 2, 4, sharey = joint)
@@ -4461,7 +4622,7 @@ def upset(sets, top = 20, order = 'size', min_size = 1, number = True, color = N
             raise ValueError(f'upset found no set or combination {sorted(missing)[0]!r} to highlight')
         highlight = [tag for tag, v in zip(tags, joined) if asked & {tag, *v}]
     n, m = len(found), len(names)
-    fig = Figure(*(figsize or (3.4 + 0.36 * n, 2.9 + 0.32 * m)), palette, unit)
+    fig = Figure(*_sized(figsize or (3.4 + 0.36 * n, 2.9 + 0.32 * m)), palette, unit)
     fig.suptitle(title, subtitle)
     shape = dict(width_ratios = [1, max(2.0, 0.34 * n)], height_ratios = [2.4, 0.32 * m])
     sizes = fig.add_subplot(2, 2, 2, **shape)
@@ -4497,7 +4658,7 @@ def upset(sets, top = 20, order = 'size', min_size = 1, number = True, color = N
         ax.set_xticks([])
         ax.set_spines(bottom = False)
     dots.set_spines(left = False)
-    dots.tick_params('y', length = 0, labels = True)
+    dots.tick_params('y', length = 0, labels = True, fit = False)
     dots.grid(False)
     fig._maker = ('upset', given, len(fig._calls))
     return fig, (sizes, dots, whole)
@@ -4517,7 +4678,7 @@ def network(graph, figsize = None, palette = None, unit = 'in', title = '', subt
              v is not inspect.signature(network).parameters[k].default}
     given.update(kwargs)
     if figsize is not None:
-        return drawn(*figsize)
+        return drawn(*_sized(figsize))
     each = UNITS[_unit(unit, ('in', 'mm'))]
     fig, ax = drawn(576.0 / each, 432.0 / each)
     if not ax.artists:
@@ -4540,13 +4701,16 @@ def schematic(steps, figsize = None, palette = None, unit = 'in', title = '', su
         ax = fig.add_subplot()
         ax.schematic(steps, **kwargs)
         return fig, ax
-    width, height = figsize or (None, None)
+    width, height = _sized(figsize or (None, None))
     if width is not None and height is not None:
         return drawn(width, height)
     each = UNITS[_unit(unit, ('in', 'mm'))]
     # A trial page, as free as the one asked for, tells its size
-    sizes = drawn(width or 720.0 / each, height or 720.0 / each)[0]._flow_page(width is None, height is None)
-    return drawn(*(v or u / each for v, u in zip((width, height), sizes)))
+    free = width is None, height is None
+    sizes = drawn(width or 720.0 / each, height or 720.0 / each)[0]._flow_page(*free)
+    fig, ax = drawn(*(v or u / each for v, u in zip((width, height), sizes)))
+    fig._flowed = free
+    return fig, ax
 
 
 def picture(image, width = None, crop = None, levels = None, pixel_size = None, page = None, palette = None,
@@ -4590,7 +4754,7 @@ def subplot_mosaic(mosaic, figsize = (8.0, 8.0), palette = None, width_ratios = 
     'd']] or 'abc;ddd'. Returns the figure and a dict of axes by label."""
     rows = _cells(mosaic)
     nrows, ncols = len(rows), len(rows[0])
-    fig = Figure(figsize[0], figsize[1], palette, unit)
+    fig = Figure(*_sized(figsize), palette, unit)
     fig._grid = (nrows, ncols, _ratios(width_ratios, [1] * ncols, 'width_ratios'),
                  _ratios(height_ratios, [1] * nrows, 'height_ratios'))
     found = {}
@@ -4678,7 +4842,7 @@ def compose(mosaic, figures = None, figsize = None, palette = None, unit = 'in',
     inner = [[t for t in f._texts if t.get('lead') and t['s']] for f, _, _ in panels]
     count = sum(len(found) or 1 for found in inner)
     if letters is True:
-        letters = [chr(ord('a') + i) if i < 26 else '' for i in range(count)]
+        letters = [_lettered(i) for i in range(count)]
     elif not letters:
         letters = [''] * count
     elif len(letters) != count:
@@ -4713,7 +4877,7 @@ def compose(mosaic, figures = None, figsize = None, palette = None, unit = 'in',
         lines.append(found_cuts[np.concatenate([[True], np.diff(found_cuts) > 1e-9])])
     at = lambda axis, v: int(np.argmin(np.abs(lines[axis] - v)))
     k = UNITS[_unit(unit, ('in', 'mm'))]
-    base = (sum(natural[0]), sum(natural[1])) if figsize is None else (figsize[0] * k, figsize[1] * k)
+    base = (sum(natural[0]), sum(natural[1])) if figsize is None else tuple(v * k for v in _sized(figsize))
     if palette is None:
         # The first figure's as it is, also while dark mode is on
         with _light():
@@ -4761,23 +4925,26 @@ def compose(mosaic, figures = None, figsize = None, palette = None, unit = 'in',
                                    for u, v in t.items()}}
             if t.get('lead') and t['s']:
                 t['s'] = next(letters)
-            if not t.get('lead') or t['s'] or t['title']:
+            if not t.get('lead') or t['s'] or t['title'] or t.get('subtitle'):
                 fig._texts.append(t)
         char = '' if found else next(letters)
-        if char or f._title:
+        if char or f._title or f._subtitle:
             fig._texts.append(dict(x = 0.0, y = 0.0, s = char, size = None, unit = 'mm', title = f._title,
                                    subtitle = f._subtitle, panel = axes, lead = True))
     fig._made = ('compose', given, len(fig._calls), made, (nrows, ncols), base, len(fig._texts))
     return fig._restepped() if medium is None else fig.for_medium(medium)
 
 
-def _given_labels(given, names, n):
+def _given_labels(given, names, n, what):
     """Tick labels in any of seaborn's forms: a list, True for all, False for none, or an integer for every n-th. Gives
     the labels, the step between those shown, and whether they all stay."""
     if given is False:
         return None, 1, False
     if isinstance(given, (bool, int, np.integer)):
         return list(range(n)) if names is None else names, int(given), True
+    if given is not None and len(given) != n:
+        raise ValueError(f'{what} names the {n} {"columns" if what[0] == "x" else "rows"} of the data, got '
+                         f'{len(given)} labels')
     return names if given is None else given, 1, False
 
 
@@ -4989,7 +5156,7 @@ def clustermap(data, xticklabels = None, yticklabels = None, method = 'average',
                cmap = 'diverging', figsize = (8.0, 8.0), palette = None, title = '', subtitle = '', show_all = False,
                row_linkage = None, col_linkage = None, row_cluster = True, col_cluster = True, vmin = None, vmax = None,
                center = 0.0, xlabel = '', ylabel = '', colorbar = True, colorbar_label = '', glyphs = None,
-               highlight = None, unit = 'in', medium = None):
+               highlight = None, unit = 'in', medium = None, annot = False, fmt = '.2f'):
     """A heatmap with both dendrograms and a color bar, as in seaborn. A DataFrame brings its own labels, and
     xticklabels and yticklabels can be True for all, False for none, or an integer for every n-th. Rows and columns are
     clustered by `method` (single, complete, average, weighted, centroid, median, or ward) on the `metric` distance
@@ -4997,17 +5164,18 @@ def clustermap(data, xticklabels = None, yticklabels = None, method = 'average',
     function of two rows), and each tree's links turned so that neighbors are as alike as the tree allows. Linkages
     passed in scipy's format are drawn as they are. `glyphs` draws the rows' labels as glyphs where it can, such as
     'glycan' for SNFG drawings (see Axes.tick_params), or the (columns', rows') with a pair. `highlight` keeps the rows
-    and columns it names in full shade, and the other cells recede (see Axes.highlight). `figsize` is in inches, or with
-    unit = 'mm' in millimeters, and `medium` lays the figure out for where it is seen, such as 'nature-1' (see
-    Figure.for_medium). Returns the figure and the heatmap's axes; the figure's row_order and col_order hold the data's
-    rows and columns as drawn, first row at the top."""
+    and columns it names in full shade, and the other cells recede (see Axes.highlight). `annot` writes each cell's
+    value into it, formatted by `fmt`, or the texts of a table as large as the data (see Axes.heatmap). `figsize` is in
+    inches, or with unit = 'mm' in millimeters, and `medium` lays the figure out for where it is seen, such as
+    'nature-1' (see Figure.for_medium). Returns the figure and the heatmap's axes; the figure's row_order and col_order
+    hold the data's rows and columns as drawn, first row at the top."""
     # What was given, which to_code writes again, and the data as its heatmap holds it, back in its own order
     given = {k: v for k, v in locals().items() if k not in ('data', 'palette', 'medium') and
              v is not inspect.signature(clustermap).parameters[k].default}
     frame = hasattr(data, 'index') and hasattr(data, 'columns')
     m = np.asarray(data, dtype = float)
-    x, x_step, x_all = _given_labels(xticklabels, list(data.columns) if frame else None, m.shape[1])
-    y, y_step, y_all = _given_labels(yticklabels, list(data.index) if frame else None, m.shape[0])
+    x, x_step, x_all = _given_labels(xticklabels, list(data.columns) if frame else None, m.shape[1], 'xticklabels')
+    y, y_step, y_all = _given_labels(yticklabels, list(data.index) if frame else None, m.shape[0], 'yticklabels')
     # Each row's and column's own name, also where its label stays undrawn
     row_names = list(data.index) if y is None and frame else y
     column_names = list(data.columns) if x is None and frame else x
@@ -5021,6 +5189,10 @@ def clustermap(data, xticklabels = None, yticklabels = None, method = 'average',
         if found is not None and np.shape(found) != (n - 1, 4):
             raise ValueError(f"{name} joins the data's {n} {what} in {n - 1} steps, a row of four numbers each, as "
                              f'linkage gives them, got an array of shape {np.shape(found)}')
+    if not isinstance(annot, (bool, np.bool_)) and annot is not None:
+        annot = np.asarray(annot, dtype = object)
+        if annot.shape != m.shape:
+            raise ValueError(f'annot writes into the cells of a table of shape {m.shape}, got shape {annot.shape}')
     rows = cols = None
     if row_cluster:
         rows = _tree(linkage(m, method, metric) if row_linkage is None else row_linkage)
@@ -5036,7 +5208,8 @@ def clustermap(data, xticklabels = None, yticklabels = None, method = 'average',
                               None if x is None else [x[i] if j % x_step == 0 else '' for j, i in enumerate(col_order)],
                               None if y is None else [y[i] if j % y_step == 0 else '' for j, i in enumerate(row_order)],
                               cmap = cmap, show_all = (show_all or x_all, show_all or y_all), vmin = vmin, vmax = vmax,
-                              center = center, names = names, highlight = highlight)
+                              center = center, names = names, highlight = highlight, fmt = fmt, annot = annot[
+                                  row_order][:, col_order] if isinstance(annot, np.ndarray) else annot)
     heat.set_xlabel(xlabel)
     heat.set_ylabel(ylabel)
     for axis, maker in zip('xy', glyphs if isinstance(glyphs, (tuple, list)) else (None, glyphs)):
@@ -5140,6 +5313,7 @@ def open(file, palette = None, size = None, unit = 'in', functions = None, mediu
     stub._grid, stub._texts, stub._panels = dec(found['grid']), dec(found['texts']), found.get('panels', False)
     stub._alt, stub._made = found.get('alt'), dec(found.get('made'))
     stub._edits, stub._maker = dec(found.get('edits', [])), dec(found.get('maker'))
+    stub._shaped, stub._flowed = dec(found.get('shaped')), dec(found.get('flowed'))
     kept, stub._zoom = found.get('medium', (None, 1.0))
     stub._medium = Medium(**kept) if kept else None
     for _, name, _, _ in head['calls']:

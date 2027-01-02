@@ -489,8 +489,16 @@ class Part:
         """What an arrow from this part leaves, or one to it meets: a step, a group's ground, or all its branches."""
         if self.kind in ('step', 'group'):
             return [self]
-        return [e for p in (self.parts if self.kind == 'branches' else self.parts[-1:] if last else self.parts[:1])
-                for e in p.ends(last)]
+        return [e for p in self.facing(last) for e in p.ends(last)]
+
+    def facing(self, last):
+        """The parts of this one that meet what follows it, or with `last` False what it follows: all its branches, or
+        the last or the first of its chain."""
+        return self.parts if self.kind == 'branches' else self.parts[-1:] if last else self.parts[:1]
+
+    def faces(self, part, last):
+        """Whether `part`, which this one is or holds, lies open to what follows this one, or to what it follows."""
+        return part is self or any(p.faces(part, last) for p in self.facing(last))
 
 
 def _turned(part, ways, default):
@@ -863,14 +871,14 @@ def rounded(points, r = TURN):
 
 def joined(root, links, arrows = True):
     """A schematic's arrows: from each part to the next unless `arrows` is False, and along `links`, (from, to, label)
-    each. A link between neighbors labels the arrow there, or takes its place where it names steps within them, and one
-    between branches side by side runs from the one to the other. Each is a dict of the two parts it joins (`of`), its
-    `label`, the neighbors it runs between (`joint`), or the part that holds both (`held`) and its `lane` there, the
-    shortest way first, and whether it leads `back`."""
+    each. A link between neighbors labels the arrow there, or takes its place where it names steps within them that lie
+    open to each other, and one between branches side by side runs from the one to the other. Each is a dict of the two
+    parts it joins (`of`), its `label`, the neighbors it runs between (`joint`), or the part that holds both (`held`)
+    and its `lane` there, the shortest way first, and whether it leads `back`."""
     near, out, far = {}, [], []
     for s, t, label in links:
         held, i, j = meeting(s, t)
-        if held.kind != 'branches' and j == i + 1:
+        if held.kind != 'branches' and j == i + 1 and held.parts[i].faces(s, True) and held.parts[j].faces(t, False):
             near.setdefault((held.parts[i], held.parts[j]), []).append((s, t, label))
         elif held.kind == 'branches' and abs(j - i) == 1:
             out.append(dict(of = (s, t), label = label, joint = (held.parts[min(i, j)], held.parts[max(i, j)]),
@@ -892,8 +900,8 @@ def joined(root, links, arrows = True):
 
 
 def ways(links, root, labels):
-    """Each arrow of a schematic that flow() has placed, with its way and where its label goes, as ((x, y), ha, va).
-    `labels` holds the (width, height) of those on lanes, by the arrow's id."""
+    """Each arrow of a schematic that flow() has placed, with its way and where its label goes, as ((x, y), ha, va, and
+    whether another arrow crosses it there). `labels` holds the (width, height) of those on lanes, by the arrow's id."""
     joints, out = {}, []
     for v in links:
         if v['joint'] and v['held'].kind == 'branches':
@@ -902,8 +910,8 @@ def ways(links, root, labels):
             way = between(ordered[:1], ordered[1:], down, bool(v['label']), True)[0, 0]
             (x0, y0), (x1, y1) = way[-2:]
             out.append((v, way if ordered == v['of'] else way[::-1], (
-                (x1 + 0.5, (y0 + y1) / 2), 'left', 'center') if down else (
-                ((x0 + x1) / 2, y1 - 0.4), 'center', 'bottom')))
+                (x1 + 0.5, (y0 + y1) / 2), 'left', 'center', False) if down else (
+                ((x0 + x1) / 2, y1 - 0.4), 'center', 'bottom', False)))
         elif v['joint']:
             joints.setdefault(v['joint'], []).append(v)
     for (a, b), found in joints.items():
@@ -921,27 +929,28 @@ def ways(links, root, labels):
                 way = returning(*v['of'], low, high, last, first)
                 # Over the run beside a branch, which is its own, else at the right of the first down the page
                 (x0, y0), (x1, y1) = way[-2:] if indent else way[:2]
-                out.append((v, way, (((x0 + x1) / 2, y1 - 0.4), 'center', 'bottom') if indent or beyond else (
-                    (x0 + 0.5, (y0 + (low + high) / 2) / 2), 'left', 'center')))
+                out.append((v, way, (((x0 + x1) / 2, y1 - 0.4), 'center', 'bottom', False) if indent or beyond else (
+                    (x0 + 0.5, (y0 + (low + high) / 2) / 2), 'left', 'center', False)))
             continue
         found_ways = between(ends, starts, not chain.across, any(v['label'] for v in found))
         for v in found:
             way = found_ways[ends.index(v['of'][0]), starts.index(v['of'][1])]
             # Over the run that the arrow has to itself: its last where several part, else its first
             (x0, y0), (x1, y1) = way[-2:] if len(starts) > 1 else way[:2]
-            out.append((v, way, (((x0 + x1) / 2, y1 - 0.4), 'center', 'bottom') if chain.across else (
-                (x1 + 0.5, (y0 + y1) / 2), 'left', 'center')))
+            out.append((v, way, (((x0 + x1) / 2, y1 - 0.4), 'center', 'bottom', False) if chain.across else (
+                (x1 + 0.5, (y0 + y1) / 2), 'left', 'center', False)))
     far, routes = [v for v in links if v['lane'] is not None], []
     for v in far:
         held = v['held']
         side = 1 if held.across else 0
         edge = max(p.box[side] + p.box[side + 2] for p in held.parts)
         lane = edge + LANE * 0.95 + sum(u[2 - side] for u in held.lanes[:v['lane']])
-        # Ends that share a part's side stand apart
+        # Ends that share a part's side stand apart, as far as it is long
         shift = []
         for p in v['of']:
-            mates = [(id(u), k) for u in far if u['held'] is held for k in (0, 1) if u['of'][k] is p]
-            shift.append((mates.index((id(v), v['of'].index(p))) - (len(mates) - 1) / 2) * 1.2)
+            mates = [(id(u), k) for u in far if u['held'].across == held.across for k in (0, 1) if u['of'][k] is p]
+            shift.append((mates.index((id(v), v['of'].index(p))) - (len(mates) - 1) / 2) * min(
+                1.2, (p.box[3 - side] - 0.7) / max(len(mates) - 1, 1)))
         routes.append((v, side, lane, around(*v['of'], held, lane, root, shift)))
     runs = [r for _, _, _, way in routes for r in zip(way, way[1:])]
     for v, side, lane, way in routes:
@@ -955,7 +964,8 @@ def ways(links, root, labels):
                                      min(p[side] for p in r) < foot and max(p[side] for p in r) > lane + 0.45 and
                                      low < r[0][1 - side] < high])
         half = size[1 - side] / 2 + 0.35
-        mid = min([min(max(mid, a + half), b - half) for a, b in zip(cuts, cuts[1:]) if b - a >= 2 * half],
-                  key = lambda u: abs(u - mid), default = mid)
-        out.append((v, way, ((mid, lane + 0.45), 'center', 'top') if side else ((lane + 0.5, mid), 'left', 'center')))
+        free = [min(max(mid, a + half), b - half) for a, b in zip(cuts, cuts[1:]) if b - a >= 2 * half]
+        mid = min(free, key = lambda u: abs(u - mid), default = mid)
+        out.append((v, way, ((mid, lane + 0.45), 'center', 'top', not free) if side else (
+            (lane + 0.5, mid), 'left', 'center', not free)))
     return out

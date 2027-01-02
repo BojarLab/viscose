@@ -4,6 +4,7 @@ import math
 import os
 import re
 from functools import lru_cache
+from inspect import signature
 from typing import NamedTuple
 import numpy as np
 from glycorender import pdfwrite
@@ -20,8 +21,8 @@ try:
 except ImportError as error:
     raise ImportError('viscose.qt needs PySide6, which comes with: pip install "viscose[qt]"') from error
 from . import text
-from .axes import LEGEND_SPOTS, _date
-from .figure import Element, Figure, _asked, _smoothed, compose, media, open as open_figure
+from .axes import Axes, LEGEND_SIDES, LEGEND_SPOTS, _date
+from .figure import SIZES, Element, Figure, _asked, _smoothed, compose, media, open as open_figure
 from .palettes import _darks, palettes
 
 
@@ -40,7 +41,7 @@ BUILD_MS, BUILD_COLUMNS = 150, 6
 CAPTIONS = {'xlim': 'x limits', 'ylim': 'y limits', 'xscale': 'x scale', 'yscale': 'y scale', 'legible': 'Legible',
             'spines': 'Axis lines', 'highlit': 'Highlighted'}
 SHADES = ('a0', 'a1', 'a2', 'a3', 'ink', 'b0', 'b1', 'b2', 'b3', 'muted')
-SCALES = ('linear', 'log', 'sqrt')
+SCALES = ('linear', 'log', 'sqrt', 'asinh')
 # The arrow keys' nudges, a point at a time, ten with Shift
 NUDGES = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0), Qt.Key_Up: (0, 1), Qt.Key_Down: (0, -1)}
 # Every format a figure saves as, for save dialogs: the file type and what save takes for it, the first the default,
@@ -1013,8 +1014,13 @@ class FigureEditor(QWidget):
                 field = QLabel('one per point')
             elif prop in ('size', 'alpha', 'rotation'):
                 field = QDoubleSpinBox()
-                field.setRange(*{'alpha': (0.0, 1.0), 'rotation': (-90.0, 90.0)}.get(prop, (0.0, 999.0)))
-                field.setSingleStep({'alpha': 0.05, 'rotation': 15.0}.get(prop, 0.5))
+                # A bar or a box is as wide as a share of its place, and all else so many points
+                takes = element.kind == 'marks' and signature(getattr(
+                    Axes, self.figure._calls[element.call][1])).parameters
+                share = takes and next((k for k in SIZES if k in takes), None) == 'width'
+                field.setRange(*{'alpha': (0.0, 1.0), 'rotation': (-90.0, 90.0)}.get(prop, (0.0, 1.0 if share else
+                                                                                            999.0)))
+                field.setSingleStep({'alpha': 0.05, 'rotation': 15.0}.get(prop, 0.05 if share else 0.5))
                 field.setDecimals(2)
                 if prop == 'size':
                     field.setSpecialValueText('auto')
@@ -1061,7 +1067,9 @@ class FigureEditor(QWidget):
                 caption = ''
             else:
                 field = _combo_box()
-                choices = {'place': LEGEND_SPOTS, 'xscale': SCALES, 'yscale': SCALES,
+                # One that stands for several axes goes beside them
+                choices = {'place': LEGEND_SIDES if ax is not None and len(ax._served) > 1 else LEGEND_SPOTS,
+                           'xscale': SCALES, 'yscale': SCALES,
                            'palette': list(dict.fromkeys([*self.own, *(n for name in palettes
                                                                        for n in (name, name + '-dark'))])),
                            'medium': list(media)}[prop]
