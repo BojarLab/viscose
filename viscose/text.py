@@ -439,14 +439,23 @@ def _set(nodes, name, size, x, rise, k, fit):
     return pieces, x, top, bottom
 
 
+# A unit, alone or in a product or ratio: mM, µm, mg/mL, cm^{-1}, °C, a.u.
+_UNIT = r'(?:[fpnµμmcdkMGT]?(?:mol|Hz|Da|Pa|eV|cal|bar|bp|[mgshLlMVAWJNKBU])|°[CF]|min|[dbhu]|ppm|ppb|rpm|a\.u\.)' \
+    r'(?:\^(?:\{[-−]?\d+\}|\d))?'
+# What capitals would turn into something else: Greek letters, glycans and their linkages, words with a capital inside,
+# such as pH, mRNA, or GlcNAc, and units, which stand in brackets or after a number
+_KEPT = re.compile('([\u00b5\u0370-\u03ff]+|\\S*(?<![A-Za-z0-9])[ab?][12?]-[\\d/?]+\\S*|\\w*[a-z]\\w*[A-Z]\\w*|'
+                   rf'(?<!\w)\({_UNIT}(?:[ /·*]{_UNIT})*\)|(?<=\d)[ \u00a0]?{_UNIT}(?:[/·]{_UNIT})*(?![\w(-]))')
+
+
 def spaced(pal, text, caps = None):
     """A palette's treatment of axis names, or with `caps` of another line: capitals, where the palette asks for them,
-    but never in math, whose commands and variables would come out as others, nor of Greek letters, as a capital alpha
-    or mu reads as an A or an M."""
+    but never where they would say something else: in math, in Greek letters, as a capital alpha or mu reads as an A or
+    an M, in units, as mm is not MM, and in names such as pH or Gal(b1-3)."""
     if not (pal.caps if caps is None else caps):
         return str(text)
-    return ''.join('$%s$' % part if i % 2 else re.sub('[^\u00b5\u0370-\u03ff]+', lambda m: m.group().upper(), part)
-                   for i, part in enumerate(_MATH.split(str(text))))
+    return ''.join('$%s$' % part if i % 2 else ''.join(s if j % 2 else s.upper() for j, s in enumerate(
+        _KEPT.split(part))) for i, part in enumerate(_MATH.split(str(text))))
 
 
 # Characters set in a tabular figure's cell, and those of numbers whose kerning a tabular column leaves out
@@ -720,8 +729,10 @@ GLYPHS = {'glycan': _glycan, 'svg': lambda label, vertical: label}
 def register_glyphs(name, maker):
     """Makes `name` usable wherever labels take glyphs, such as tick_params(glyphs = name): `maker(label, vertical)`
     returns the label's drawing, as SVG or an object with as_svg(), or None to keep the label as text. `vertical` asks
-    for a drawing that runs up the page, as under a crowded x axis. The built-in 'glycan' draws with glycowork, whose
-    import makes Aura the palette of later figures unless set_palette has chosen one."""
+    for a drawing that runs up the page, as under a crowded x axis. Shapes that are both filled and outlined are its
+    symbols, which all drawings show at one size; one without any takes the size of a symbol as a whole. The built-in
+    'glycan' draws with glycowork, whose import makes Aura the palette of later figures unless set_palette has chosen
+    one."""
     GLYPHS[name] = maker
     glyph.cache_clear()
 

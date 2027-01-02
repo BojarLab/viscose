@@ -1,0 +1,63 @@
+name: Docs
+
+on:
+  push:
+    branches: [main]
+    paths: ['docs/**', 'viscose/**', 'pyproject.toml', '.github/workflows/docs.yml']
+  pull_request:
+    branches: [main]
+    paths: ['docs/**', 'viscose/**', 'pyproject.toml', '.github/workflows/docs.yml']
+  # After a release, whose own event runs on its tag, which the environment of GitHub Pages turns away by default
+  workflow_run:
+    workflows: [Publish Python Package]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The commit that was released, as main can be further along
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      # glycowork, which draws the glycans, first: it asks for the viscose before this one
+      - name: Install package and docs deps
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install glycowork
+          python -m pip install --upgrade ".[dev,docs]"
+      # Every example on every page runs, and one that fails or warns fails the build
+      - name: Build the docs
+        run: python docs/build.py ${{ contains(fromJSON('["push", "pull_request"]'), github.event_name) && '--quick' || '' }}
+      - uses: actions/upload-pages-artifact@v5
+        if: contains(fromJSON('["workflow_run", "workflow_dispatch"]'), github.event_name)
+        with:
+          path: docs/_site
+
+  deploy:
+    if: contains(fromJSON('["workflow_run", "workflow_dispatch"]'), github.event_name)
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

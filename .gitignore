@@ -4,6 +4,7 @@ __pycache__/
 build/
 dist/
 gallery/
+docs/_site/
 examples/features_*.png
 CLAUDE.md
 .claude/*

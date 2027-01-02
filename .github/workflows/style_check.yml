@@ -20,4 +20,4 @@ jobs:
           python-version: '3.11'
       - run: pip install pycodestyle
       - name: Check style
-        run: python .github/scripts/check_style.py viscose tests examples benchmarks .github/scripts
+        run: python .github/scripts/check_style.py viscose tests examples benchmarks docs .github/scripts

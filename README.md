@@ -9,6 +9,10 @@ Pick a palette. It brings its own colors, type, axes, and special effects.</p>
 pip install viscose   # numpy and glycorender are all it needs, clustermaps included
 ```
 
+**[Documentation](https://bojarlab.github.io/viscose/)**: [every chart with its code](https://bojarlab.github.io/viscose/charts/index.html),
+[guides](https://bojarlab.github.io/viscose/guides/start.html), the
+[API](https://bojarlab.github.io/viscose/api/axes.html), and a [playground](https://bojarlab.github.io/viscose/playground.html) in your browser.
+
 ## One word changes everything
 
 ```python

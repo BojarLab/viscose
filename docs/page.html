@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en" data-palette="lumen" data-up="$up">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>$full</title>
+<meta name="description" content="$about">
+<meta property="og:title" content="$full">
+<meta property="og:description" content="$about">
+<meta property="og:image" content="${site}hero.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="$site$address">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="${up}site.css">
+<script>(d => {
+  const get = (k) => { try { return localStorage.getItem(k) } catch (e) { return null } }
+  const asked = new URLSearchParams(location.search).get('palette') || get('palette')
+  if ($palettes.includes(asked)) d.dataset.palette = asked
+  d.classList.toggle('dark', (get('theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')) === 'dark')
+})(document.documentElement)</script>
+<script src="${up}site.js" defer></script>
+</head>
+<body class="$kind">
+<a class="skip" href="#main">Skip to the content</a>
+<header>
+<a class="name" href="${up}index.html">viscose</a>
+<nav aria-label="Main">$nav</nav>
+<div class="find"><input type="search" placeholder="Search" aria-label="Search the docs" autocomplete="off"><div class="found" hidden></div></div>
+<div class="palettes" role="radiogroup" aria-label="Palette of every figure and of this site">$words</div>
+<button class="theme" aria-label="Light or dark page"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg></button>
+</header>
+<div class="frame$wide">
+$side
+<main id="main">
+$top
+$body
+</main>
+</div>
+<footer>
+<span>viscose $version</span><a href="https://github.com/BojarLab/viscose">GitHub</a>
+<a href="https://pypi.org/project/viscose/">PyPI</a>
+<a href="https://github.com/BojarLab/viscose/issues">Issues</a>
+<a href="${up}llms.txt">For assistants</a>
+<span>From the <a href="https://github.com/BojarLab">Bojar Lab</a></span>
+</footer>
+</body>
+</html>

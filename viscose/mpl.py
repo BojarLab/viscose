@@ -1757,7 +1757,8 @@ class Reader:
         if p.hued and p.own and len(p.sections) == 1:
             # Sizes that count something are listed at round steps of their own, under the same heading
             v.legend('right', **(self.headed(p.sections) if p.sized is None else {'entries': {
-                p.sized: 'heading', **dict.fromkeys(s for s, *_ in v.legend_items)}} if p.sized else {}))
+                p.sized: 'heading', **dict.fromkeys(s for s, _, kind, *_ in v.legend_items if kind != 'header')}} if
+                p.sized else {}))
         for axis in 'xy':
             self.axis(v, p.base or p, axis)
         if p.base is not None:

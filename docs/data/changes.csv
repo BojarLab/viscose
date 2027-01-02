@@ -1,0 +1,14 @@
+glycan,change,significance,direction
+Fuc(a1-3/4)[Gal(b1-3/4)]GlcNAc(b1-3)[Neu5Ac(a2-6)]GalNAc,-2.116,6.961,Down in tumors
+Neu5Ac(a2-3)Gal(b1-3)[GlcNAc(b1-6)]GalNAc,1.245,3.897,Up in tumors
+GlcNAc(b1-3)[Neu5Ac(a2-6)]GalNAc,-1.173,3.895,Down in tumors
+Neu5Ac(a2-3)Gal(b1-3/4)GlcNAc(b1-6)[Neu5Ac(a2-3)Gal(b1-3)]GalNAc,1.303,2.694,Up in tumors
+GalNAc(a1-3)[Neu5Ac(a2-6)]GalNAc,-0.686,1.745,Down in tumors
+Fuc(a1-3/4)[Gal(b1-3/4)]GlcNAc6S(b1-6)[Gal(b1-3)]GalNAc,-0.675,1.484,Down in tumors
+Gal(b1-3)GalNAc,0.472,1.384,Up in tumors
+Neu5Ac(a2-3)Gal(b1-3)GalNAc,0.541,1.307,Up in tumors
+Gal(b1-4)GlcNAc(b1-6)[Gal(b1-3)]GalNAc,0.337,0.622,Unchanged
+Neu5Ac(a2-6)GalNAc,0.56,0.512,Unchanged
+Neu5Ac(a2-3)Gal(b1-3)[Neu5Ac(a2-6)]GalNAc,0.106,0.163,Unchanged
+Neu5Ac(a2-3)Gal(b1-3)[Gal(b1-3/4)GlcNAc(b1-6)]GalNAc,0.105,0.159,Unchanged
+Gal(b1-3)[Neu5Ac(a2-6)]GalNAc,-0.019,0.027,Unchanged

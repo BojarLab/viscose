@@ -1091,6 +1091,11 @@ def _revised(fig, data, texts, panels, notes):
                              f'{_span(reach[1])}')
     if not again and changed:
         words = set().union(*(v[1] for v in known.values()))
+        # A number in a name that the data have, such as the 2 of a column 'Core 2', tells nothing of the old data
+        named = re.compile('|'.join(rf'(?<!\w){re.escape(k)}(?!\w)' for k in sorted(
+            {str(k) for v in old.values() for k in v['columns']} | words, key = len, reverse = True) if re.search(
+                r'[^\W\d_]', k) and re.search(r'\d', k)) or '(?!)')
+        dated = lambda v: NUMBER.search(named.sub('', v))
         said = []
         for i in follow if made else range(len(fig._calls)):
             ax, method, _, _ = fig._calls[i]
@@ -1100,7 +1105,7 @@ def _revised(fig, data, texts, panels, notes):
             shown = [v for k, v in [*given.items(), *given.get('settings', {}).items()] if isinstance(v, str) and k in (
                 's', 'label', 'title', 'xlabel', 'ylabel')]
             tested = method in ('annotate', 'text') and not given.get('axes_fraction')
-            said += [(where, v) for v in shown if NUMBER.search(v) and v not in words or tested and TESTED.fullmatch(v)]
+            said += [(where, v) for v in shown if dated(v) and v not in words or tested and TESTED.fullmatch(v)]
             if method in DRAWN and i not in swapped and not method.startswith('set'):
                 notes.append(f'{where}the {method}' + (f' {given["label"]!r}' if given.get('label') else '') +
                              ' drew values of its own, which stay as they were')
@@ -1119,7 +1124,7 @@ def _revised(fig, data, texts, panels, notes):
                         for f, told in ((np.nanmean, 'mean'), (np.nanmedian, 'median')):
                             if np.isfinite(values).any() and math.isclose(f(values), v, rel_tol = 1e-9):
                                 notes.append(f'{where}the {method} at {v:.4g} is the {told} of the old {k!r}')
-        said += [('', v) for v in (fig._title, fig._subtitle, *(t['s'] for t in fig._texts)) if v and NUMBER.search(v)]
+        said += [('', v) for v in (fig._title, fig._subtitle, *(t['s'] for t in fig._texts)) if v and dated(v)]
         notes += [f'{where}{v!r} was written by hand for the old data' for where, v in said]
         if fig._alt:
             notes.append('the alt text was written by hand for the old data')

@@ -378,6 +378,26 @@ def in_row(wants, shifts, weights = None, low = -math.inf, high = math.inf):
     return [spot + shift for spot, shift in zip(spots, shifts)]
 
 
+def _lying(p, values):
+    """Points given along their main axes, whose squares add up to `values`, the largest first, along the first two of
+    them. Axes that are equally long, as in every ring and star, are free to turn, and each machine's linear algebra
+    turns them its own way, so there the first point off the middle stands at the top, as in a circle layout."""
+    p = np.where(values > 1e-9 * values[0], p, 0.0)
+    for k in (0, 1):
+        alike = np.flatnonzero(np.abs(values - values[k]) <= 1e-2 * abs(values[k]))
+        if len(alike) > 1 and alike[0] == k:
+            rest = p[:, alike]
+            for j in range(1, k - 1, -1):
+                far = np.sqrt((rest ** 2).sum(1))
+                lead = rest[np.argmax(far > 0.3 * far.max())]
+                lead = lead / max(math.sqrt(lead @ lead), 1e-12)
+                p[:, j] = rest @ lead
+                rest = rest - np.outer(p[:, j], lead)
+    # The side an axis points to is free too, so its largest place, the first of several, lies at its high end
+    p, size = p[:, :2], np.abs(p[:, :2])
+    return p * np.where(p[np.argmax(size >= 0.99 * size.max(0), axis = 0), [0, 1]] < 0, -1.0, 1.0)
+
+
 def sprung(n, edges):
     """Places for the nodes of a network at distances that follow how many edges lie between them, by stress
     majorization (Gansner, Koren, and North 2004) from classical scaling, each part of the network in turn beside the
@@ -405,10 +425,7 @@ def sprung(n, edges):
             square = far ** 2
             inner = -(square - square.mean(0) - square.mean(1)[:, None] + square.mean()) / 2
             values, vectors = np.linalg.eigh(inner)
-            p = vectors[:, ::-1][:, :2] * np.sqrt(np.maximum(values[::-1][:2], 0.0))
-            p = np.column_stack([p, np.zeros((m, 2 - p.shape[1]))])
-            # The side an axis points to is free, so its largest place is set to lie at its high end
-            p *= np.where(p[np.abs(p).argmax(0), [0, 1]] < 0, -1.0, 1.0)
+            p = _lying(vectors[:, ::-1] * np.sqrt(np.maximum(values[::-1], 0.0)), values[::-1])
             # Nodes that fall in one place part a little, each its own way
             turn = np.arange(m) * 2.399963
             p += 0.01 * np.column_stack([np.cos(turn), np.sin(turn)])
@@ -423,9 +440,8 @@ def sprung(n, edges):
                 if done:
                     break
             # Lying down, as pages are wider than tall
-            _, axes = np.linalg.eigh(p.T @ p)
-            p = p @ axes[:, ::-1]
-            p *= np.where(p[np.abs(p).argmax(0), [0, 1]] < 0, -1.0, 1.0)
+            values, axes = np.linalg.eigh(p.T @ p)
+            p = _lying(p @ axes[:, ::-1], values[::-1])
         found.append((part, p))
     # Parts in rows, the largest first, in as wide a page as shows them largest, which is taken to be wider than tall
     boxes = [(np.ptp(p, axis = 0) + 1.0).tolist() for _, p in found]

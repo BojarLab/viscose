@@ -1,0 +1,385 @@
+mother,day,name,glycan,share
+Mother 1,1,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,57.123
+Mother 1,2,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,56.197
+Mother 1,3,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,46.832
+Mother 1,4,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,46.011
+Mother 1,7,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,43.883
+Mother 1,14,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,41.277
+Mother 1,28,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,49.123
+Mother 1,42,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,46.832
+Mother 2,1,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,0.017
+Mother 2,2,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,0.07
+Mother 2,3,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,0.019
+Mother 2,4,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,0.0
+Mother 2,7,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,0.055
+Mother 2,14,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,1.481
+Mother 2,28,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,0.145
+Mother 2,42,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,0.0
+Mother 3,1,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,0.1
+Mother 3,2,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,0.083
+Mother 3,3,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,0.015
+Mother 3,4,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,0.011
+Mother 3,7,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,0.134
+Mother 3,14,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,0.03
+Mother 3,28,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,0.084
+Mother 3,42,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,0.036
+Mother 4,1,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,23.336
+Mother 4,2,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,36.893
+Mother 4,3,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,33.712
+Mother 4,4,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,26.238
+Mother 4,7,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,28.161
+Mother 4,14,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,35.173
+Mother 4,28,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,44.394
+Mother 4,42,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,41.769
+Mother 5,1,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,51.112
+Mother 5,2,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,48.0
+Mother 5,3,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,46.512
+Mother 5,4,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,41.901
+Mother 5,7,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,41.445
+Mother 5,14,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,44.819
+Mother 5,28,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,49.244
+Mother 5,42,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,54.723
+Mother 6,1,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,32.682
+Mother 6,2,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,32.682
+Mother 6,3,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,31.759
+Mother 6,4,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,28.427
+Mother 6,7,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,30.047
+Mother 6,14,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,32.763
+Mother 6,28,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,28.737
+Mother 6,42,2'-FL,Fuc(a1-2)Gal(b1-4)Glc,37.566
+Mother 1,1,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,2.315
+Mother 1,2,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,4.647
+Mother 1,3,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,10.767
+Mother 1,4,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,9.869
+Mother 1,7,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,15.059
+Mother 1,14,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,14.186
+Mother 1,28,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,14.042
+Mother 1,42,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,13.504
+Mother 2,1,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,20.729
+Mother 2,2,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,36.882
+Mother 2,3,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,42.516
+Mother 2,4,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,45.57
+Mother 2,7,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,42.227
+Mother 2,14,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,49.701
+Mother 2,28,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,60.791
+Mother 2,42,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,42.477
+Mother 3,1,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,16.32
+Mother 3,2,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,26.483
+Mother 3,3,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,42.939
+Mother 3,4,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,44.651
+Mother 3,7,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,40.749
+Mother 3,14,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,38.605
+Mother 3,28,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,33.867
+Mother 3,42,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,26.697
+Mother 4,1,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,2.833
+Mother 4,2,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,7.867
+Mother 4,3,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,12.886
+Mother 4,4,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,23.33
+Mother 4,7,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,22.107
+Mother 4,14,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,21.128
+Mother 4,28,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,14.15
+Mother 4,42,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,15.347
+Mother 5,1,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,1.251
+Mother 5,2,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,4.28
+Mother 5,3,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,7.438
+Mother 5,4,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,10.39
+Mother 5,7,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,11.936
+Mother 5,14,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,11.69
+Mother 5,28,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,8.725
+Mother 5,42,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,7.828
+Mother 6,1,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,15.759
+Mother 6,2,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,15.759
+Mother 6,3,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,14.216
+Mother 6,4,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,21.968
+Mother 6,7,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,20.886
+Mother 6,14,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,16.552
+Mother 6,28,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,17.446
+Mother 6,42,LNT,Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,15.164
+Mother 1,1,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,1.142
+Mother 1,2,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,1.408
+Mother 1,3,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,1.496
+Mother 1,4,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,1.343
+Mother 1,7,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,2.271
+Mother 1,14,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,1.747
+Mother 1,28,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,2.405
+Mother 1,42,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,3.035
+Mother 2,1,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,29.985
+Mother 2,2,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,26.683
+Mother 2,3,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,23.99
+Mother 2,4,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,22.284
+Mother 2,7,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,23.895
+Mother 2,14,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,21.662
+Mother 2,28,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,21.413
+Mother 2,42,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,30.319
+Mother 3,1,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,30.569
+Mother 3,2,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,38.336
+Mother 3,3,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,29.088
+Mother 3,4,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,25.762
+Mother 3,7,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,26.237
+Mother 3,14,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,23.861
+Mother 3,28,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,32.028
+Mother 3,42,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,37.278
+Mother 4,1,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,7.7
+Mother 4,2,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,7.996
+Mother 4,3,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,7.109
+Mother 4,4,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,7.26
+Mother 4,7,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,6.256
+Mother 4,14,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,5.31
+Mother 4,28,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,5.173
+Mother 4,42,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,6.182
+Mother 5,1,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,1.423
+Mother 5,2,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,1.88
+Mother 5,3,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,1.812
+Mother 5,4,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,2.094
+Mother 5,7,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,2.479
+Mother 5,14,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,2.835
+Mother 5,28,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,2.707
+Mother 5,42,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,2.994
+Mother 6,1,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,5.854
+Mother 6,2,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,5.854
+Mother 6,3,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,6.227
+Mother 6,4,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,6.379
+Mother 6,7,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,7.537
+Mother 6,14,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,7.8
+Mother 6,28,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,7.051
+Mother 6,42,LNFP II,Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,7.944
+Mother 1,1,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,9.391
+Mother 1,2,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,17.208
+Mother 1,3,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,24.576
+Mother 1,4,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,24.165
+Mother 1,7,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,20.488
+Mother 1,14,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,23.13
+Mother 1,28,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,16.954
+Mother 1,42,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,17.696
+Mother 2,1,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,1.412
+Mother 2,2,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,1.668
+Mother 2,3,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,1.793
+Mother 2,4,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,1.766
+Mother 2,7,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,2.128
+Mother 2,14,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,2.545
+Mother 2,28,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,3.352
+Mother 2,42,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,2.477
+Mother 3,1,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,1.655
+Mother 3,2,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,1.511
+Mother 3,3,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,2.177
+Mother 3,4,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,1.86
+Mother 3,7,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,1.839
+Mother 3,14,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,1.72
+Mother 3,28,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,2.133
+Mother 3,42,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,2.16
+Mother 4,1,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,8.803
+Mother 4,2,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,15.792
+Mother 4,3,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,17.414
+Mother 4,4,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,17.808
+Mother 4,7,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,15.924
+Mother 4,14,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,12.61
+Mother 4,28,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,7.921
+Mother 4,42,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,6.801
+Mother 5,1,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,4.993
+Mother 5,2,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,15.158
+Mother 5,3,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,18.129
+Mother 5,4,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,16.822
+Mother 5,7,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,13.194
+Mother 5,14,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,9.509
+Mother 5,28,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,10.42
+Mother 5,42,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,9.586
+Mother 6,1,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,14.711
+Mother 6,2,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,14.711
+Mother 6,3,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,14.144
+Mother 6,4,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,14.119
+Mother 6,7,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,11.517
+Mother 6,14,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,6.911
+Mother 6,28,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,9.396
+Mother 6,42,LNFP I,Fuc(a1-2)Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc,7.871
+Mother 1,1,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,5.178
+Mother 1,2,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,4.275
+Mother 1,3,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,4.795
+Mother 1,4,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,5.677
+Mother 1,7,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,7.142
+Mother 1,14,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,5.629
+Mother 1,28,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,6.506
+Mother 1,42,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,6.946
+Mother 2,1,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,12.039
+Mother 2,2,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,5.363
+Mother 2,3,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,3.643
+Mother 2,4,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,2.99
+Mother 2,7,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,5.577
+Mother 2,14,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,3.481
+Mother 2,28,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,2.701
+Mother 2,42,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,3.865
+Mother 3,1,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,16.495
+Mother 3,2,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,2.509
+Mother 3,3,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,4.447
+Mother 3,4,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,3.341
+Mother 3,7,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,3.781
+Mother 3,14,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,4.799
+Mother 3,28,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,7.046
+Mother 3,42,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,8.748
+Mother 4,1,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,1.157
+Mother 4,2,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,0.856
+Mother 4,3,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,9.532
+Mother 4,4,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,8.368
+Mother 4,7,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,10.086
+Mother 4,14,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,9.766
+Mother 4,28,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,10.703
+Mother 4,42,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,10.502
+Mother 5,1,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,7.699
+Mother 5,2,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,8.762
+Mother 5,3,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,8.825
+Mother 5,4,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,8.685
+Mother 5,7,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,9.179
+Mother 5,14,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,10.66
+Mother 5,28,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,9.608
+Mother 5,42,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,8.84
+Mother 6,1,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,13.633
+Mother 6,2,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,13.633
+Mother 6,3,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,14.367
+Mother 6,4,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,13.399
+Mother 6,7,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,15.347
+Mother 6,14,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,15.994
+Mother 6,28,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,17.813
+Mother 6,42,LNDFH I,Fuc(a1-2)Gal(b1-3)[Fuc(a1-4)]GlcNAc(b1-3)Gal(b1-4)Glc,13.295
+Mother 1,1,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,15.172
+Mother 1,2,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,7.626
+Mother 1,3,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,2.584
+Mother 1,4,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,2.226
+Mother 1,7,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,3.285
+Mother 1,14,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,2.851
+Mother 1,28,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,3.289
+Mother 1,42,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,3.513
+Mother 2,1,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,10.676
+Mother 2,2,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,7.206
+Mother 2,3,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,5.056
+Mother 2,4,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,3.531
+Mother 2,7,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,3.346
+Mother 2,14,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,5.182
+Mother 2,28,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,2.291
+Mother 2,42,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,5.141
+Mother 3,1,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,8.879
+Mother 3,2,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,7.333
+Mother 3,3,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,3.982
+Mother 3,4,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,2.528
+Mother 3,7,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,2.465
+Mother 3,14,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,4.407
+Mother 3,28,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,4.196
+Mother 3,42,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,3.993
+Mother 4,1,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,33.226
+Mother 4,2,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,16.994
+Mother 4,3,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,9.58
+Mother 4,4,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,3.982
+Mother 4,7,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,4.101
+Mother 4,14,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,3.753
+Mother 4,28,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,6.715
+Mother 4,42,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,7.426
+Mother 5,1,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,23.124
+Mother 5,2,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,11.344
+Mother 5,3,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,3.897
+Mother 5,4,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,2.638
+Mother 5,7,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,3.612
+Mother 5,14,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,4.742
+Mother 5,28,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,6.161
+Mother 5,42,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,4.785
+Mother 6,1,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,4.874
+Mother 6,2,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,4.874
+Mother 6,3,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,3.911
+Mother 6,4,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,3.122
+Mother 6,7,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,3.768
+Mother 6,14,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,6.598
+Mother 6,28,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,7.608
+Mother 6,42,3'-SL,Neu5Ac(a2-3)Gal(b1-4)Glc,5.443
+Mother 1,1,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,2.278
+Mother 1,2,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,2.685
+Mother 1,3,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,4.171
+Mother 1,4,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,5.275
+Mother 1,7,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,2.239
+Mother 1,14,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,4.627
+Mother 1,28,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,1.722
+Mother 1,42,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,2.02
+Mother 2,1,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,6.123
+Mother 2,2,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,6.943
+Mother 2,3,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,7.522
+Mother 2,4,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,7.205
+Mother 2,7,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,6.809
+Mother 2,14,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,2.377
+Mother 2,28,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,0.748
+Mother 2,42,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,1.388
+Mother 3,1,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,4.928
+Mother 3,2,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,4.563
+Mother 3,3,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,4.764
+Mother 3,4,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,5.591
+Mother 3,7,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,5.097
+Mother 3,14,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,3.29
+Mother 3,28,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,2.681
+Mother 3,42,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,1.379
+Mother 4,1,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,5.264
+Mother 4,2,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,2.379
+Mother 4,3,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,2.462
+Mother 4,4,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,3.912
+Mother 4,7,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,3.716
+Mother 4,14,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,2.062
+Mother 4,28,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,1.603
+Mother 4,42,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,1.518
+Mother 5,1,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,2.107
+Mother 5,2,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,3.578
+Mother 5,3,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,5.948
+Mother 5,4,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,7.676
+Mother 5,7,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,7.752
+Mother 5,14,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,4.653
+Mother 5,28,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,3.312
+Mother 5,42,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,1.766
+Mother 6,1,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,3.933
+Mother 6,2,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,3.933
+Mother 6,3,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,4.988
+Mother 6,4,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,4.567
+Mother 6,7,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,2.754
+Mother 6,14,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,1.689
+Mother 6,28,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,1.646
+Mother 6,42,LST c,Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,0.669
+Mother 1,1,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,0.774
+Mother 1,2,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,1.068
+Mother 1,3,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,2.211
+Mother 1,4,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,2.223
+Mother 1,7,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,1.717
+Mother 1,14,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,2.607
+Mother 1,28,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,1.976
+Mother 1,42,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,2.715
+Mother 2,1,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,3.456
+Mother 2,2,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,6.083
+Mother 2,3,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,6.204
+Mother 2,4,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,6.171
+Mother 2,7,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,4.092
+Mother 2,14,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,3.377
+Mother 2,28,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,2.194
+Mother 2,42,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,3.902
+Mother 3,1,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,2.433
+Mother 3,2,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,12.008
+Mother 3,3,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,5.872
+Mother 3,4,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,6.978
+Mother 3,7,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,4.1
+Mother 3,14,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,2.445
+Mother 3,28,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,2.877
+Mother 3,42,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,2.813
+Mother 4,1,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,2.57
+Mother 4,2,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,3.969
+Mother 4,3,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,2.896
+Mother 4,4,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,4.825
+Mother 4,7,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,3.331
+Mother 4,14,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,1.795
+Mother 4,28,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,1.486
+Mother 4,42,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,1.494
+Mother 5,1,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,1.426
+Mother 5,2,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,2.379
+Mother 5,3,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,4.433
+Mother 5,4,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,5.911
+Mother 5,7,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,5.932
+Mother 5,14,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,5.028
+Mother 5,28,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,4.721
+Mother 5,42,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,3.881
+Mother 6,1,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,4.098
+Mother 6,2,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,4.098
+Mother 6,3,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,5.716
+Mother 6,4,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,3.045
+Mother 6,7,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,2.551
+Mother 6,14,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,4.159
+Mother 6,28,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,3.154
+Mother 6,42,LNnT,Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)Glc,5.03

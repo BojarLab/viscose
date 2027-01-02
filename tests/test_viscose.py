@@ -30,12 +30,15 @@ NAMES = list(vc.palettes)
 
 @pytest.fixture(autouse = True)
 def _as_imported():
-    """Gives the next test the palette that figures take by themselves, which some tests and importing glycowork set."""
+    """Gives the next test the palettes as they were, and the one that figures take by themselves, which some tests and
+    importing glycowork change. viscose changes these lists in place, so what they held is what comes back."""
     held = sys.modules['viscose.palettes']
-    before = {k: getattr(held, k) for k in ('_default', '_library', '_dark') if hasattr(held, k)}
+    before, known = [(v, [*v]) for v in (held._default, held._library, held._dark)], dict(held.palettes)
     yield
-    for k, v in before.items():
-        setattr(held, k, v)
+    for v, was in before:
+        v[:] = was
+    held.palettes.clear()
+    held.palettes.update(known)
 
 
 def pixels(fig, dpi = 72):
@@ -2580,6 +2583,8 @@ def test_needle_tops_stay_clear_of_neighbors():
         tops = [op for op in fig._canvas().ops if op['kind'] == 'path' and op['stroke'] and op.get('mark')]
         return (tops[1]['path'][1][1] - tops[1]['path'][0][1]) / float(ax._tx(1) - ax._tx(0))
     assert top_span() == pytest.approx(0.25 * 2.4)
+    # Tops of wider bars leave half the gap free, so that two never meet as one line
+    assert top_span(width = 0.4) == pytest.approx(0.7)
     assert top_span(width = 1.0) == pytest.approx(1.0)
 
 
@@ -5310,6 +5315,54 @@ def test_a_heatmap_takes_true_and_false_for_its_labels():
     assert ax.xlabels == [] and ax.ylabels == ['2', '1', '0']
 
 
+def test_a_heatmap_takes_the_names_of_a_table(tmp_path):
+    pd = pytest.importorskip('pandas')
+    table = pd.DataFrame(np.eye(2), index = ['Fuc', 'Gal'], columns = ['s1', 's2'])
+    fig, axes = vc.subplots(1, 4, figsize = (12, 3), palette = 'aura')
+    axes[0].heatmap(table)
+    axes[1].heatmap(table, xticklabels = ['a', 'b'], yticklabels = False)
+    axes[2].heatmap(table.reset_index(drop = True))
+    axes[3].heatmap(table, names = (['g', 'h'], None))
+    fig.layout()
+    assert axes[0].xlabels == ['s1', 's2'] and axes[0].ylabels == ['Gal', 'Fuc']
+    assert axes[1].xlabels == ['a', 'b'] and not axes[1].ylabels
+    # Names that only count the rows say nothing, and a call that names cells for a viewer alone draws none
+    assert axes[2].xlabels == ['s1', 's2'] and not axes[2].ylabels
+    assert not axes[3].xlabels and not axes[3].ylabels
+    fig.save(tmp_path / 'named.svg')
+    assert vc.open(tmp_path / 'named.svg').to_svg() == fig.to_svg()
+
+
+def test_a_legend_of_sizes_alone_says_what_they_are():
+    data = {'x': [1, 2, 3], 'y': [1, 2, 3], 'Cells (%)': [20, 50, 80]}
+    fig, (named, given, bare) = vc.subplots(1, 3, figsize = (12, 4))
+    named.scatter(data, x = 'x', y = 'y', size = 'Cells (%)')
+    given.scatter([1, 2, 3], [1, 2, 3], size = [20, 50, 80], size_label = 'Share')
+    bare.scatter([1, 2, 3], [1, 2, 3], size = [20, 50, 80])
+    assert named.legend_items[0][:3:2] == ('Cells (%)', 'header') and given.legend_items[0][0] == 'Share'
+    assert all(item[2] != 'header' for item in bare.legend_items)
+
+
+@pytest.mark.parametrize('loc', ['right', 'below', 'upper left'])
+@pytest.mark.parametrize('palette', vc.palettes)
+def test_a_legend_of_sizes_draws_each_as_large_as_the_plot(palette, loc, monkeypatch):
+    fig, ax = vc.subplots(figsize = (7, 5), palette = palette)
+    ax.scatter([1, 2, 3, 4], [1, 2, 3, 4], size = [25, 50, 75, 100], sizes = (20, 900), size_label = 'Cells (%)',
+               legend = loc)
+    fig.to_svg()
+    drawn, points = [], vc.marks.points
+    monkeypatch.setattr(vc.marks, 'points', lambda c, pal, x, y, s, *given, **more: (
+        drawn.append((x[0], y[0], s)) if len(x) == 1 and np.ndim(s) == 0 else None,
+        points(c, pal, x, y, s, *given, **more))[1])
+    fig._canvas()
+    shown = drawn[-4:]
+    # 40, 60, 80, and 100 on the way from 25 to 100, over the areas asked for
+    assert [s for *_, s in shown] == pytest.approx([20 + 880 * (v - 25) / 75 for v in (40, 60, 80, 100)])
+    wide = [math.sqrt(s * ax.pal.point_scale) for *_, s in shown]
+    for (x, y, _), (u, v, _), w, z in zip(shown, shown[1:], wide, wide[1:]):
+        assert math.hypot(u - x, v - y) > (w + z) / 2
+
+
 def _linked(palette, highlight = None):
     """Samples by name in three panels: a scatter of two groups, their values over boxes, and a heatmap's columns."""
     rng = np.random.default_rng(5)
@@ -6521,6 +6574,18 @@ def test_math_takes_arguments_without_braces_and_capitals_leave_symbols_alone():
     couture = get_palette('couture')
     assert text.spaced(couture, 'dose (µM)') == 'DOSE (µM)' and text.spaced(couture, 'α2-3 link') == 'α2-3 LINK'
     assert text.spaced(couture, r'$\log_2$ change') == r'$\log_2$ CHANGE'
+    # A micrometer is no micromolar, and a linkage has its own case
+    for kept, shown in (('Length (µm)', 'LENGTH (µm)'), ('Dose (mM)', 'DOSE (mM)'), ('Time (h)', 'TIME (h)'),
+                        ('Titer (mg/mL)', 'TITER (mg/mL)'), ('Wavenumber (cm^{-1})', 'WAVENUMBER (cm^{-1})'),
+                        ('Signal (a.u.)', 'SIGNAL (a.u.)'), ('pH of the buffer', 'pH OF THE BUFFER'),
+                        ('Gal(b1-3)', 'Gal(b1-3)'), ('Neu5Ac(a2-6) linked', 'Neu5Ac(a2-6) LINKED'),
+                        ('Six wells at 37 °C with 5 mg/mL', 'SIX WELLS AT 37 °C WITH 5 mg/mL'),
+                        ('Change (log_{2} fold change)', 'CHANGE (LOG_{2} FOLD CHANGE)'),
+                        ('O-glycans (%)', 'O-GLYCANS (%)'), ('Group(s)', 'GROUP(S)'),
+                        ('12 patients in 3 groups', '12 PATIENTS IN 3 GROUPS'), ('Time (days)', 'TIME (DAYS)'),
+                        ("2'-FL", "2'-FL"), ('Top 5 hits', 'TOP 5 HITS'),
+                        ('Share of all (by mass)', 'SHARE OF ALL (BY MASS)')):
+        assert text.spaced(couture, kept) == shown
     with pytest.warns(UserWarning, match = 'No-Such-Font'):
         vc.subplots(palette = dataclasses.replace(couture, font = ('No-Such-Font', 'nope.ttf', 'nopebd.ttf'),
                                                   name = 'fontless'))[0].to_svg()
@@ -9113,6 +9178,24 @@ def test_a_protein_shows_what_lies_within_its_limits_either_way_around():
     assert ax.rect[0] <= ax._reach(50, 150)[0] < ax._reach(50, 150)[1] <= ax.rect[0] + ax.rect[2]
 
 
+@pytest.mark.parametrize('palette', list(vc.palettes))
+def test_domains_are_as_tall_as_their_names_on_a_small_page(palette):
+    fig, ax = vc.subplots(figsize = (12, 2.6), palette = palette)
+    ax.protein(166, [(8, 60, 'Helix A'), (92, 150, 'Helix B')], {38: 'A', 83: 'B'})
+    small = fig.for_medium(vc.Medium('card', 155, 11, min_type = 9))
+    small.to_svg()
+    own = small.axes[0]
+    plan, pitch = own._track_plan(own.artists[0]['track']), abs(float(own._ty(1.0) - own._ty(0.0)))
+    assert plan['size'] >= small._type_range()[1] - 1e-9 and 2 * plan['half'] > 1.5 * plan['size']
+    assert plan['up'] + plan['down'] <= pitch + 0.1
+
+
+def test_a_site_named_by_its_letter_keeps_it_along_a_length():
+    fig, ax = vc.subplots(figsize = (6, 3))
+    ax.protein(380, sites = ['N36', 68, 'S103'])
+    assert all(f'|{v}|' in written(fig) for v in ('N36', '68', 'S103'))
+
+
 def test_motifs_come_per_protein_and_with_flags():
     chains = {'P1': 'NASNGT' * 9, 'P2': 'NGSAAA' * 9}
     marked = lambda ax: [(row, name, len(starts)) for row, name, starts, *_ in ax.artists[0]['track']['marked']]
@@ -9290,6 +9373,44 @@ def test_loops_of_one_node_list_their_labels():
     assert len({round(x) for _, x, _, _ in notes}) == 1
     heights = sorted(y for _, _, y, _ in notes)
     assert min(np.diff(heights)) > CAP_HEIGHT * notes[0][3]
+
+
+@pytest.mark.parametrize('name', NAMES)
+def test_arrows_stop_at_a_name_from_every_side(name):
+    for turn in np.linspace(0, math.tau, 48, endpoint = False):
+        fig, ax = vc.subplots(palette = name, figsize = (5, 4))
+        spots = {'a': (math.cos(turn), math.sin(turn)), 'Kinase': (0, 0)}
+        ax.network([('a', 'Kinase')], directed = True, layout = spots)
+        (_, (_, x, y, size, _)), ((steps, tips, _), ) = [network_plan(ax)[i] for i in (1, 3)]
+        with vc.text.family(fig.pal.font, *fig._type_range()):
+            right, top = x + vc.text.width('Kinase', size, fig.pal.text_bold), y + CAP_HEIGHT * size
+        # The whole head, from where the line ends to its tip
+        px, py = np.linspace(steps[-1][-2:], tips[0][:2], 40).T
+        assert not ((px > x) & (px < right) & (py > y) & (py < top)).any()
+
+
+def test_symmetric_networks_lie_the_same_on_every_machine():
+    from viscose import layouts
+    real, rng = np.linalg.eigh, np.random.default_rng(3)
+    def another(matrix):
+        """Axes of equal length turned any way, and any axis the other way around, which is as right an answer."""
+        values, vectors = real(matrix)
+        for v in np.unique(values.round(6)):
+            alike = np.flatnonzero(values.round(6) == v)
+            vectors[:, alike] = vectors[:, alike] @ np.linalg.qr(rng.normal(size = (len(alike), len(alike))))[0]
+        return values, vectors
+    rings = {n: [(i, (i + 1) % n) for i in range(n)] for n in (3, 4, 5, 6, 9)}
+    stars = [(n + 1, [(0, i) for i in range(1, n + 1)]) for n in (3, 4, 6)]
+    cube = [(i, i ^ b) for i in range(8) for b in (1, 2, 4) if i < i ^ b]
+    for n, edges in [*rings.items(), *stars, (8, cube), (5, rings[5][:-1]), (5, rings[3] + [(2, 3), (3, 4)])]:
+        spots = layouts.sprung(n, edges)
+        for _ in range(5):
+            with patch('numpy.linalg.eigh', another):
+                assert np.allclose(layouts.sprung(n, edges), spots, atol = 1e-6)
+    for n, edges in rings.items():
+        # As a circle layout does, from the top and clockwise
+        spots = layouts.sprung(n, edges)
+        assert spots[0, 1] == spots[:, 1].max() and spots[1, 0] > spots[0, 0] > spots[-1, 0]
 
 
 def _cohort(seed = 0, groups = ('WT', 'KO', 'Rescue'), n = 12, shift = 0.0):
@@ -9621,6 +9742,14 @@ def test_new_data_warn_of_what_was_about_the_old_and_wrong_data_raise():
     for part in ("'r = 0.3' was written", "'ab' was written", "'IL6 in 2 cohorts' was written", 'the mean of the old',
                  'The y limits 0 to 6 cut off', "no longer names 'Rescue'", "plot 'limit' drew values of its own"):
         assert part in said, part
+    # The 2 of a column that is called 'Core 2' is part of its name, while that of a count is not
+    told = []
+    for title in ('Core 2 (%)', 'Core 2 in 12 samples'):
+        f, a = vc.subplots()
+        a.boxplot(old.rename(columns = {'y': 'Core 2'}), 'group', 'Core 2')
+        a.set_ylabel(title)
+        told.append(_quiet(lambda: f.with_data(new.rename(columns = {'y': 'Core 2'})))[1])
+    assert 'by hand' not in told[0] and "'Core 2 in 12 samples' was written by hand" in told[1]
     with pytest.raises(ValueError, match = "column 'y'"):
         fig.with_data(old.rename(columns = {'y': 'z'}))
     with pytest.raises(ValueError, match = 'takes the new data'):

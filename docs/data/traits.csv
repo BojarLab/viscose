@@ -1,0 +1,97 @@
+sample,patient,tissue,trait,share
+C1,Patient 1,Healthy,Fucosylated,23.092
+T1,Patient 1,Tumor,Fucosylated,0.0
+C2,Patient 2,Healthy,Fucosylated,45.567
+T2,Patient 2,Tumor,Fucosylated,62.569
+C3,Patient 3,Healthy,Fucosylated,35.961
+T3,Patient 3,Tumor,Fucosylated,56.843
+C4,Patient 4,Healthy,Fucosylated,31.263
+T4,Patient 4,Tumor,Fucosylated,4.723
+C5,Patient 5,Healthy,Fucosylated,38.0
+T5,Patient 5,Tumor,Fucosylated,46.119
+C6,Patient 6,Healthy,Fucosylated,35.011
+T6,Patient 6,Tumor,Fucosylated,14.348
+C7,Patient 7,Healthy,Fucosylated,27.604
+T7,Patient 7,Tumor,Fucosylated,1.3
+C8,Patient 8,Healthy,Fucosylated,21.004
+T8,Patient 8,Tumor,Fucosylated,11.362
+C9,Patient 9,Healthy,Fucosylated,32.78
+T9,Patient 9,Tumor,Fucosylated,0.0
+C10,Patient 10,Healthy,Fucosylated,41.91
+T10,Patient 10,Tumor,Fucosylated,12.946
+C11,Patient 11,Healthy,Fucosylated,26.133
+T11,Patient 11,Tumor,Fucosylated,9.955
+C12,Patient 12,Healthy,Fucosylated,34.858
+T12,Patient 12,Tumor,Fucosylated,13.617
+C1,Patient 1,Healthy,Sulfated,9.931
+T1,Patient 1,Tumor,Sulfated,0.0
+C2,Patient 2,Healthy,Sulfated,31.428
+T2,Patient 2,Tumor,Sulfated,37.569
+C3,Patient 3,Healthy,Sulfated,9.076
+T3,Patient 3,Tumor,Sulfated,0.0
+C4,Patient 4,Healthy,Sulfated,23.792
+T4,Patient 4,Tumor,Sulfated,2.939
+C5,Patient 5,Healthy,Sulfated,23.83
+T5,Patient 5,Tumor,Sulfated,15.7
+C6,Patient 6,Healthy,Sulfated,24.71
+T6,Patient 6,Tumor,Sulfated,4.604
+C7,Patient 7,Healthy,Sulfated,13.519
+T7,Patient 7,Tumor,Sulfated,1.3
+C8,Patient 8,Healthy,Sulfated,11.732
+T8,Patient 8,Tumor,Sulfated,0.0
+C9,Patient 9,Healthy,Sulfated,24.995
+T9,Patient 9,Tumor,Sulfated,0.0
+C10,Patient 10,Healthy,Sulfated,29.636
+T10,Patient 10,Tumor,Sulfated,7.607
+C11,Patient 11,Healthy,Sulfated,18.712
+T11,Patient 11,Tumor,Sulfated,8.089
+C12,Patient 12,Healthy,Sulfated,8.197
+T12,Patient 12,Tumor,Sulfated,14.136
+C1,Patient 1,Healthy,Core 2,11.321
+T1,Patient 1,Tumor,Core 2,25.72
+C2,Patient 2,Healthy,Core 2,8.363
+T2,Patient 2,Tumor,Core 2,31.69
+C3,Patient 3,Healthy,Core 2,4.227
+T3,Patient 3,Tumor,Core 2,54.134
+C4,Patient 4,Healthy,Core 2,17.562
+T4,Patient 4,Tumor,Core 2,25.611
+C5,Patient 5,Healthy,Core 2,6.83
+T5,Patient 5,Tumor,Core 2,35.339
+C6,Patient 6,Healthy,Core 2,9.736
+T6,Patient 6,Tumor,Core 2,33.775
+C7,Patient 7,Healthy,Core 2,7.988
+T7,Patient 7,Tumor,Core 2,13.96
+C8,Patient 8,Healthy,Core 2,12.062
+T8,Patient 8,Tumor,Core 2,30.592
+C9,Patient 9,Healthy,Core 2,5.747
+T9,Patient 9,Tumor,Core 2,15.989
+C10,Patient 10,Healthy,Core 2,7.566
+T10,Patient 10,Tumor,Core 2,37.466
+C11,Patient 11,Healthy,Core 2,5.601
+T11,Patient 11,Tumor,Core 2,25.48
+C12,Patient 12,Healthy,Core 2,11.034
+T12,Patient 12,Tumor,Core 2,26.913
+C1,Patient 1,Healthy,Core 3,4.91
+T1,Patient 1,Tumor,Core 3,0.0
+C2,Patient 2,Healthy,Core 3,0.0
+T2,Patient 2,Tumor,Core 3,4.631
+C3,Patient 3,Healthy,Core 3,0.0
+T3,Patient 3,Tumor,Core 3,22.275
+C4,Patient 4,Healthy,Core 3,0.0
+T4,Patient 4,Tumor,Core 3,0.355
+C5,Patient 5,Healthy,Core 3,1.18
+T5,Patient 5,Tumor,Core 3,0.0
+C6,Patient 6,Healthy,Core 3,2.075
+T6,Patient 6,Tumor,Core 3,1.417
+C7,Patient 7,Healthy,Core 3,5.603
+T7,Patient 7,Tumor,Core 3,0.0
+C8,Patient 8,Healthy,Core 3,2.06
+T8,Patient 8,Tumor,Core 3,0.0
+C9,Patient 9,Healthy,Core 3,1.62
+T9,Patient 9,Tumor,Core 3,0.0
+C10,Patient 10,Healthy,Core 3,4.143
+T10,Patient 10,Tumor,Core 3,0.0
+C11,Patient 11,Healthy,Core 3,9.581
+T11,Patient 11,Tumor,Core 3,0.0
+C12,Patient 12,Healthy,Core 3,1.686
+T12,Patient 12,Tumor,Core 3,0.0
