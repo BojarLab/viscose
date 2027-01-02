@@ -601,12 +601,29 @@ def outline(c, ttf, text, x, y, size, tracking = 0.0):
     return p
 
 
+def spans(text, names):
+    """Where names stand in a text, for each of its lines, as (start, end, name) in the characters that it draws: whole
+    words in any case, in the plural too, with a hyphen or a new line for a space, and the longest name first."""
+    plain = lambda s: ''.join(p[0] for p in _pieces(_spaced(s, fonts()[0]), fonts()[0], 10.0, 0.0, False)[0]
+                              if isinstance(p[0], str))
+    lines, taken = [plain(v) for v in str(text).split('\n')], []
+    whole = '\n'.join(lines)
+    for name in sorted(names, key = lambda v: -len(str(v))):
+        words = [re.escape(v) for v in re.split(r'[\s-]+', plain(str(name).replace('\n', ' '))) if v]
+        for m in re.finditer(r'(?<![\w-])%s(?:e?s)?(?![\w-])' % r'[\s-]+'.join(words), whole, re.I) if words else ():
+            if all(m.end() <= a or m.start() >= b for a, b, _ in taken):
+                taken.append((*m.span(), name))
+    starts = [sum(len(v) + 1 for v in lines[:i]) for i in range(len(lines))]
+    return [[(max(a - at, 0), min(b - at, len(v)), name) for a, b, name in sorted(taken, key = lambda t: t[:2])
+             if a < at + len(v) and b > at] for at, v in zip(starts, lines)]
+
+
 def draw(c, x, y, text, size, color, bold = False, ha = 'left', va = 'baseline', rotation = 0.0, tracking = 0.0,
-         halo = 0.0, halo_color = (1.0, 1.0, 1.0), linespacing = 1.25, tabular = False):
+         halo = 0.0, halo_color = (1.0, 1.0, 1.0), linespacing = 1.25, tabular = False, named = None):
     """Draw text at (x, y) in page points; several lines, `linespacing` sizes apart, run downward as one block that
     `va` places. A line's ink, not its advance, lines up on x, by optical margin alignment, so that labels in a column
     and a title over an axis line up by eye; `tabular` sets numbers in figures of one width, which line up by their
-    cells, as a table's columns do."""
+    cells, as a table's columns do. `named` gives names that stand in the text a color of their own, by name."""
     text = str(text)
     if not text:
         return
@@ -614,11 +631,15 @@ def draw(c, x, y, text, size, color, bold = False, ha = 'left', va = 'baseline',
     if '\n' in text:
         parts = text.split('\n')
         lift = {'center': 0.5, 'bottom': 1.0}.get(va, 0.0) * (len(parts) - 1)
+        found = spans(text, named) if named else [()] * len(parts)
         for i, part in enumerate(parts):
             drop = (i - lift) * size * linespacing
             draw(c, x + drop * math.sin(math.radians(rotation)), y - drop * math.cos(math.radians(rotation)), part,
-                 size, color, bold, ha, va, rotation, tracking, halo, halo_color, tabular = tabular)
+                 size, color, bold, ha, va, rotation, tracking, halo, halo_color, tabular = tabular,
+                 named = [(a, b, name, named[name]) for a, b, name in found[i]])
         return
+    if isinstance(named, dict):
+        named = [(a, b, name, named[name]) for a, b, name in spans(text, named)[0]]
     name = fonts()[1 if bold else 0]
     italic = italic_of(name)
     text = _spaced(text, name)
@@ -635,6 +656,17 @@ def draw(c, x, y, text, size, color, bold = False, ha = 'left', va = 'baseline',
     if rotation:
         c.rotate(rotation)
     texts, rules = [p for p in pieces if isinstance(p[0], str)], [p for p in pieces if p[0] is None]
+    inks = [None] * len(texts)
+    if named:
+        # Cut where a name starts or ends, each part where it stands in the whole, kerning and all
+        whole, texts, inks, at = texts, [], [], 0
+        for t, left, rise, k, slant in whole:
+            cuts = sorted({0, len(t)} | {v - at for a, b, _, _ in named for v in (a, b) if 0 < v - at < len(t)})
+            for a, b in zip(cuts[:-1], cuts[1:]):
+                wide = lambda s: pdfmetrics.stringWidth(s, italic if slant and italic else name, size * k)
+                texts.append((t[a:b], left + wide(t[:a + 1]) - wide(t[a]) + tracking * a, rise, k, slant))
+                inks.append(next((v for v in named if v[0] <= at + a < v[1]), None))
+            at += len(t)
     symbols = [p for p in pieces if isinstance(p[0], int)]
     # Said once for each character, as it draws as the font's empty box
     ttf = pdfmetrics.fonts[name].ttf
@@ -673,8 +705,8 @@ def draw(c, x, y, text, size, color, bold = False, ha = 'left', va = 'baseline',
                 c.drawPath(outline(c, snfg(), [layer], dx + at, dy + rise * size, size * k), fill = 0, stroke = 1)
         ruled(halo, halo_color)
         c.restoreState()
-    c.setFillColorRGB(*color, alpha = 1.0)
-    for t, at, rise, k, slant in texts:
+    for (t, at, rise, k, slant), own in zip(texts, inks):
+        c.setFillColorRGB(*(own[3] if own else color), alpha = 1.0)
         c.setFont(italic if slant and italic else name, size * k)
         if slant and not italic:
             c.saveState()
@@ -685,6 +717,9 @@ def draw(c, x, y, text, size, color, bold = False, ha = 'left', va = 'baseline',
             c.ops[-1]['slant'] = (slant, dy + rise * size)
         else:
             c.drawString(dx + at, dy + rise * size, t, charSpace = tracking)
+        if own:
+            # In an interactive SVG, a name lights up what it names
+            c.ops[-1].update(series = own[2], hover = ((), ()))
     # An SNFG symbol's layers as filled outlines, in the SNFG's colors, its outline and bonds in the text's
     for g, at, rise, k, _ in symbols:
         for layer, rgb in snfg().layers(g) or [(g, None)]:

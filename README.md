@@ -167,6 +167,20 @@ ax.legend()
 
 <p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/labels.png" alt="Four response curves named at their ends, four tissues named beside their clusters, and stacked bars of glycan classes named at their right, in Lumen" width="100%"></p>
 
+Or let the title be the legend. With `ax.legend('title')`, each series that the title names takes its color there, so
+"High dose outlasts low dose" says what the figure shows and which line is which. `c` colors a line along its way, by
+time, voltage, or any other value, with a color bar to read it by.
+
+```python
+fig.suptitle("LNT takes over as 3'-SL fades", 'Milk of six mothers over its first weeks')
+a.lineplot(df, x = 'day', y = 'share', hue = 'sugar')
+a.legend('title')
+b.plot(means, x = 'LNT', y = "2'-FL", c = 'day', marker = True)
+b.colorbar('Day of lactation')
+```
+
+<p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/told.png" alt="Milk of six mothers in Ember, titled LNT takes over as 3'-SL fades, with both names in the colors of their lines, whose bands step through the 50, 80, and 95% confidence intervals, beside the path of the milk through two sugars as one line colored by the day" width="100%"></p>
+
 Group comparisons show every sample. `boxplot` spreads each value as a point over a paler box, `violinplot` draws each group's density with its quartiles inside, or its points spread as wide as the density, and `stripplot` gives the points alone. `bracket` marks a difference between two groups with a p-value or stars, above the data between them; several stack by themselves, narrower ones lower, and the axis grows to hold them. `sharex` and `sharey` put panels on one scale, with tick labels on the outer ones and the plot areas lined up.
 
 ```python
@@ -188,7 +202,7 @@ ax.boxplot(df, x = 'abundance', y = 'motif', hue = 'tissue', swarm = True, names
 
 <p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/subgroups.png" alt="Horizontal box plots of five glycan motifs, healthy and tumor side by side, with every sample as a swarm of points, in Couture" width="80%"></p>
 
-Bars, points, and lines take the replicates themselves and work out the rest. `barplot` draws a bar at each mean with every value as a point over it and the 95% confidence interval around it, or the standard deviation, the standard error, or, with `estimator = 'median'`, the median with its quartiles. `paired = True` joins each sample's points, in box plots too, `number = True` writes each mean on top of everything its group draws, and brackets clear those numbers. `pointplot` does the same without bars, for scales that have no zero, and `lineplot` runs a line through the means at each x, with its band. Data comes as for `boxplot`, and `lineplot` also takes a table with a row per x and a column per replicate.
+Bars, points, and lines take the replicates themselves and work out the rest. `barplot` draws a bar at each mean with every value as a point over it and the 95% confidence interval around it, or the standard deviation, the standard error, or, with `estimator = 'median'`, the median with its quartiles. `paired = True` joins each sample's points, in box plots too, `number = True` writes each mean on top of everything its group draws, and brackets clear those numbers. `pointplot` does the same without bars, for scales that have no zero, and `lineplot` runs a line through the means at each x, with a band that steps through the 50, 80, and 95% confidence intervals, deepest where the mean most likely lies. Data comes as for `boxplot`, and `lineplot` also takes a table with a row per x and a column per replicate.
 
 ```python
 ax.barplot(df, x = 'trait', y = 'share', hue = 'tissue', names = 'patient', paired = True, number = '{:.0f}')
@@ -206,7 +220,7 @@ vc.facet(df, 'lineplot', col = 'glycan', wrap = 4, x = 'day', y = 'amount', erro
 
 <p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/panels.png" alt="Eight milk oligosaccharides over six weeks of lactation, a panel each, titled by their SNFG drawings, with every mother as a point and the mean as a line with its band, in Aura" width="100%"></p>
 
-Every one of these takes a table by its columns or plain arrays, from pandas or a dict. `regplot` fits a line, or a polynomial with `degree`, and draws its exact 95% confidence band, `kdeplot` draws densities along one axis or in the plane, and `ecdfplot` shows every value without a bin or a bandwidth. `vc.jointplot` sets the distribution of each variable along its side. `ax.set_polar(360)` bends x around a circle for what repeats, such as angles, hours, or months, and points, lines, bars, histograms, and densities all follow. Around names instead of numbers, lines and areas run straight from one to the next, which makes a radar chart.
+Every one of these takes a table by its columns or plain arrays, from pandas or a dict. `regplot` fits a line, or a polynomial with `degree`, and draws its exact confidence band in the same steps, `kdeplot` draws densities along one axis or in the plane, and `ecdfplot` shows every value without a bin or a bandwidth. `vc.jointplot` sets the distribution of each variable along its side. `ax.set_polar(360)` bends x around a circle for what repeats, such as angles, hours, or months, and points, lines, bars, histograms, and densities all follow. Around names instead of numbers, lines and areas run straight from one to the next, which makes a radar chart.
 
 ```python
 vc.jointplot(angles, x = 'φ (°)', y = 'ψ (°)', hue = 'linkage', kind = 'kde')
@@ -277,13 +291,14 @@ lines, spans, and annotations take dates too, and every file brings them back.
 
 ## Every point, every reader, every press
 
-Where points pile up past telling them apart, viscose maps their density instead: smooth bands in their color's own
-shades, from the palest at the edge to the strongest at the core, each set apart by a hairline of the page, and every
-point kept where the data are sparse. The outer bands are translucent veils over a fine grain of the points they hold,
-so the points dissolve into the field instead of stopping at a wall. 100,000 points read as a map of where the data lie,
-outliers stay in view, and the bands are true vector shapes, crisp at any zoom: 100,000 points take about 100 kB of
-PDF, and a real LC-MS map of 985,000 peaks draws as PNG in 0.8 s where every point takes 16 s. `density = False` keeps
-every point.
+Where points pile up past telling them apart, viscose maps their density instead: smooth terraces in their color's own
+shades, from the palest at the edge to the strongest at the core, and every point kept where the data are sparse. Each
+palette stacks them in its own manner: cut paper in Poster, sheets over soft shadows in Aura, lit rims in Lumen, slabs
+in Relief, ink in Couture, and glowing embers in Ember. The outer bands are translucent veils over a fine grain of the
+points they hold, so the points dissolve into the field instead of stopping at a wall. 100,000 points read as a map of
+where the data lie, outliers stay in view, and the bands are true vector shapes, crisp at any zoom: 100,000 points take
+about 100 kB of PDF, and a real LC-MS map of 985,000 peaks draws as PNG in 0.8 s where every point takes 16 s.
+`density = False` keeps every point.
 
 <p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/crowd.png" alt="100,000 points in Poster as a solid blob of points beside the same points as bands of density in Poster's greens, whose translucent outer bands let the sparse points around them dissolve into the field" width="100%"></p>
 
@@ -586,12 +601,16 @@ names: as an animated PNG, an MP4, or an animated SVG, which browsers play even 
 The SVG moves the shapes themselves, so it stays sharp at any size and small: the build-up below, five milk
 oligosaccharides over lactation with their glycans in the legend, is one 300 kB file.
 
+Marks make an entrance, too. With `how = 'rise'`, bars grow from their baseline, lines draw themselves, points erupt
+from the axis, density terraces stack up, and names come last; with `how = 'pour'`, points fall in from above.
+
 ```python
 vc.animate([heatmap, clustermap], 'clustered.svg')
-vc.animate(fig.build('series'), 'build.png', hold = 1.2, transition = 0.8)
+vc.animate(fig, 'volcano.mp4', how = 'rise')
+vc.animate(fig.build('series'), 'build.svg', how = 'rise', hold = 1.2)
 ```
 
-<p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/build.svg" alt="An animated SVG made by viscose: the five most abundant human milk oligosaccharides over days of lactation, drawn in one at a time, each line arriving with its glycan drawing in the legend" width="100%"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/BojarLab/viscose/main/examples/readme/build.svg" alt="An animated SVG made by viscose: the five most abundant human milk oligosaccharides over days of lactation, each line drawing itself in turn and arriving with its glycan drawing in the legend" width="100%"></p>
 
 ## Light and quick
 
@@ -722,12 +741,13 @@ Century Gothic is used where it is installed, and elsewhere glycorender's bundle
 
 ### Dark pages
 
-Every palette has a dark version, for an app's or a notebook's dark theme. `vc.dark_mode()` turns every palette dark for new figures,
-whether chosen by name, passed in, or a library's default, and `vc.dark_mode(paper = '#1E1E1E')` sets them on the theme's own
-surface. `palette = 'lumen-dark'` names one directly, and `pal.dark()` makes one from any palette, your own included. Each color keeps
-its hue and mirrors its lightness, so the shade that stood out most on white stands out most on the dark page, and oranges and golds
-stay warm. Spheres keep their light from above, Lumen's lines glow brighter, and Aura's soft shadows become a glow in each mark's own
-color. `fig.save('plot.png', background = None)` leaves the page transparent, so a figure sits on any dark surface.
+Every palette has a dark version, for an app's or a notebook's dark theme. `vc.dark_mode()` turns every palette dark for
+new figures, whether chosen by name, passed in, or a library's default, and `vc.dark_mode(paper = '#1E1E1E')` sets them
+on the theme's own surface. `palette = 'lumen-dark'` names one directly, and `pal.dark()` makes one from any palette,
+your own included. Each color keeps its hue and mirrors its lightness, so the shade that stood out most on white stands
+out most on the dark page, and oranges and golds stay warm. Spheres keep their light from above, and in Lumen, Couture,
+Aura, and Ember, points and lines give off light in their own color, brighter where they crowd.
+`fig.save('plot.png', background = None)` leaves the page transparent, so a figure sits on any dark surface.
 
 One SVG carries both: `fig.save('plot.svg', themes = True)` writes the figure and its dark version as one drawing whose
 colors follow the reader's light or dark mode, on a website, on GitHub, or in docs, with no second export. Only the

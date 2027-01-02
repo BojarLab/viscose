@@ -55,7 +55,7 @@ ax.set(xlabel = 'Fucosylated (%)', ylabel = 'Sulfated (%)')
 
 ## 100,000 points
 
-Where points pile up past telling them apart, a map of their density takes over, in bands of the color's own shades, and every outlier stays a point. It happens by itself; `density = False` keeps every point.
+Where points pile up past telling them apart, a map of their density takes over, in terraces of the color's own shades, and every outlier stays a point. Each palette stacks them its own way: as paper over soft shadows, on slabs, behind ink, or glowing. It happens by itself; `density = False` keeps every point.
 
 ```python figure
 import numpy as np

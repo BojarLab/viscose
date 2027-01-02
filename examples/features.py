@@ -1,4 +1,5 @@
-"""One sheet per palette of what glycowork's plots need: hue, style, size, markers, color bars, arrows, and forests."""
+"""One sheet per palette of what glycowork's plots need: hue, style, size, markers, color bars, arrows, and forests, and
+under them terraces, bands in steps, a title that is the legend, and a line that carries a value."""
 import sys
 from pathlib import Path
 import numpy as np
@@ -9,7 +10,7 @@ def sheet(palette):
     rng = np.random.default_rng(3)
     n = 90
     x, y, weight = rng.normal(size = n), rng.normal(size = n), rng.random(n) * 10
-    fig, axes = vc.subplots(2, 3, figsize = (15, 9), palette = palette)
+    fig, axes = vc.subplots(3, 3, figsize = (15, 13.5), palette = palette)
     fig.suptitle(palette.capitalize(), 'Stand-in data')
     ax = axes[0][0]
     ax.scatter(x, y, hue = rng.choice(['Healthy', 'Early', 'Late'], n), style = rng.choice(['N-glycan', 'O-glycan'], n),
@@ -49,6 +50,19 @@ def sheet(palette):
     ax.set(xlabel = 'Effect size', title = 'Forest')
     ax.set_yticks(np.arange(6), [f'Study {i}' for i in range(6)])
     ax.invert_yaxis()
+    ax = axes[2][0]
+    ax.scatter(*np.concatenate([rng.normal(at, 0.6, (4000, 2)) for at in (0, 2)]).T)
+    ax.set(xlabel = 'UMAP 1', ylabel = 'UMAP 2')
+    ax = axes[2][1]
+    day = np.repeat(np.arange(6), 8)
+    for name, rate in {'Treated': 0.9, 'Control': 0.3}.items():
+        ax.lineplot(x = day, y = rate * day + rng.normal(0, 0.8, day.size), label = name)
+    ax.set_title('Treated outgrows control')
+    ax.legend('title')
+    ax = axes[2][2]
+    turn = np.linspace(0, 4 * np.pi, 120)
+    ax.plot(turn * np.cos(turn), turn * np.sin(turn), c = turn, lw = 4)
+    ax.colorbar('Time (s)')
     return fig
 
 

@@ -22,6 +22,28 @@ for ax, loc in ((left, 'direct'), (right, 'above')):
 left.set_ylabel('Product')
 ```
 
+## A title that is the legend
+
+With `'title'`, each name that stands in a title takes its series' color, so the sentence that says what the figure shows also says which line is which. Names count in the plural and in any case, and series that no title names keep their labels.
+
+```python figure
+import numpy as np
+import viscose as vc
+
+t = np.linspace(0, 48, 160)
+fig, ax = vc.subplots(figsize = (7.5, 4.8), palette = 'lumen')
+fig.suptitle('High dose outlasts low dose', 'Untreated controls stay flat')
+ax.plot(t, 0.1 + 0.85 * (1 - np.exp(-t / 9)), color = 'b1', label = 'High dose')
+ax.plot(t, 0.1 + 0.075 * t * np.exp(-t / 14), color = 'a1', label = 'Low dose')
+ax.plot(t, 0.1 + 0.02 * np.sin(t / 7), color = 'a2', label = 'Control')
+ax.legend('title')
+ax.set(xlabel = 'Time (h)', ylabel = 'Response')
+```
+
+`fig.legend('title')` does this for every panel at once.
+
+## Picking entries
+
 `entries` picks, orders, and groups what a legend lists, as in `ax.legend('right', entries = {'Tissue': 'heading', 'Healthy': None, 'Tumor': None})`, and `fig.legend` makes one for the whole page.
 
 ## Notes

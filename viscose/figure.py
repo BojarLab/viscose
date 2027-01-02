@@ -31,9 +31,9 @@ import numpy as np
 from glycorender import pdfwrite, raster
 from glycorender.ttf import TTF, subset_web
 from . import marks, text
-from .axes import (Axes, DASHES, DIAGRAMS, LABEL_MIN, MONTHS, PLOT_SHARE_MARGINS, UNITS, _check_length, _check_place,
-                   _check_type, _column, _dashed, _date, _date_text, _days, _extra_lines, _floats, _kde, _keyset,
-                   _levels, _listed, _numeric, _overlaps, _plain, _renamed, _tally, _unit, _unknown, _worded,
+from .axes import (Axes, DASHES, DIAGRAMS, LABEL_MIN, MONTHS, PLOT_SHARE_MARGINS, UNITS, _around, _check_length,
+                   _check_place, _check_type, _column, _dashed, _date, _date_text, _days, _extra_lines, _floats, _kde,
+                   _keyset, _levels, _listed, _numeric, _overlaps, _plain, _renamed, _tally, _unit, _unknown, _worded,
                    _wrap_even, _wrap_words)
 from .palettes import (AURA, COUTURE, CVD_MIN, EMBER, LC_LARGE, LC_MARK, LC_TEXT, LUMEN, POSTER, RELIEF, Palette,
                        _darks, _from_oklch, _hex, _light, _named, _oklab, _oklch, _selector, _srgb, apart, apca, cielab,
@@ -43,6 +43,9 @@ from .palettes import (AURA, COUTURE, CVD_MIN, EMBER, LC_LARGE, LC_MARK, LC_TEXT
 # Shadow offset and blur in points; a blur cannot stay vector, so the PDF and SVG carry it as an image at this
 # resolution
 SHADOW_DX, SHADOW_DY, SHADOW_BLUR, SHADOW_DPI = 1.2, 5.0, 4.7, 100.0
+# The light that points, lines, and sticks give off on a dark page, as (reach in points, share), from a bright rim to a
+# faint haze
+LIGHT = ((2.0, 0.5), (6.0, 0.35), (16.0, 0.3))
 # A byte's value in [0, 1], as glycorender reads image bytes
 BYTES = (np.arange(256) / 255.0).astype(np.float32)
 # Coding agents and CI can hold a real console, so a terminal alone does not mean someone wants a window per figure
@@ -448,10 +451,30 @@ def show_png(png, viewer = True):
                          stderr = subprocess.DEVNULL)
 
 
-def _shadow_layer(ops, width, height, dpi, strength):
+def _shadow_layer(ops, width, height, dpi, strength, light = 0.0):
     """The marks, blurred and moved, as a straight-alpha RGBA array whose color over white multiplies like the
-    marks', and which over a dark page shows as a glow."""
-    sc = dpi / 72.0
+    marks', and which over a dark page shows as a glow. With `light`, points, lines, and sticks (`shines`) give off
+    light of their own instead, which spreads evenly around them and adds up where they crowd."""
+    lit, sc = [op for op in ops if op.get('shines')] if light else [], dpi / 72.0
+    if lit:
+        # Their own colors, blurred over each reach of LIGHT and added up, a channel per thread
+        img = raster.render(lit, width, height, sc, sc, None)
+        alpha = BYTES[img[..., 3]]
+        def shine(i):
+            own = BYTES[img[..., i]] * alpha
+            return sum(light * share * raster.box_blur(own, max(1, int(round(reach * sc)))) for reach, share in LIGHT)
+        with raster.workers(3) as pool:
+            planes = list(pool.map(shine, range(3)))
+        a = np.maximum(np.maximum(planes[0], planes[1]), planes[2])
+        shone = np.dstack([np.clip(p / np.maximum(a, 1e-4), 0, 1) for p in planes] + [np.clip(a, 0, 1)])
+        rest = [op for op in ops if not op.get('shines')] if strength else []
+        if not rest:
+            return shone
+        under = _shadow_layer(rest, width, height, dpi, strength)
+        # The light over the shadow, each in straight alpha
+        left = under[..., 3:] * (1.0 - shone[..., 3:])
+        a = shone[..., 3:] + left
+        return np.dstack([(shone[..., :3] * shone[..., 3:] + under[..., :3] * left) / np.maximum(a, 1e-4), a])
     img = raster.render(ops, width, height, sc, sc, None)
     alpha = BYTES[img[..., 3]]
     radius = max(1, int(round(SHADOW_BLUR * sc)))
@@ -657,7 +680,7 @@ def _shape_key(op):
     """What an op draws, apart from its paint, which is all that differs between a figure and its twin in another
     palette as long as they draw the same shapes; an image's pixels are its shape, and a gradient's stops its paint."""
     key = tuple((k, _frozen(v)) for k, v in sorted(op.items())
-                if k not in THEME_PAINT + TAGS + ('ttf', 'label', 'mark'))
+                if k not in THEME_PAINT + TAGS + ('ttf', 'label', 'mark', 'tier', 'shines'))
     return key + (op['fill_grad'][:2] if op.get('fill_grad') else None, )
 
 
@@ -3193,10 +3216,16 @@ class Figure:
         top at (x, y), in millimeters from the page's top left: it names each series once, whichever axes show it, and
         takes the place of their own legends. `of` gives one to some of the axes, so that a page can hold several, such
         as one per panel. All else is as in Axes.legend: `entries` picks and orders the series it names, or names what
-        was colored by hand, `columns` or `width` set its rows, `size` its type, and `emphasis` the names in bold."""
+        was colored by hand, `columns` or `width` set its rows, `size` its type, and `emphasis` the names in bold. With
+        'title', the figure's title and headings are the legend, as each series' name in them takes its color."""
         if not self.axes:
             raise ValueError('A legend needs axes whose series it names')
         of = list(self.axes) if of is None else self._own(of)
+        if loc == 'title':
+            # Each axes looks for its own series in the titles
+            for ax in of:
+                ax.legend('title', glyphs = glyphs)
+            return self
         def box(ax):
             # Its left, top, right, and bottom, counted down the page, in cells or in the unit it was placed in
             if ax._cell:
@@ -3825,14 +3854,17 @@ class Figure:
             marks.tag(c, n, scope = ('a%d' % i, 'frame'))
         if self._title or self._subtitle:
             title, subtitle, size, first, second, _, _ = self._titles()
+            # The first axes to name a series gives its name's color
+            inks = {k: v for ax in self.axes[::-1] for k, v in ax._title_inks().items()}
             n = len(c.ops)
-            text.draw(c, 30.0, self.height - first, title, size, pal.color(pal.title_color or pal.ink), pal.title_bold)
+            text.draw(c, 30.0, self.height - first, title, size, _around(pal, pal.color(
+                pal.title_color or pal.ink), title, inks), pal.title_bold, named = inks)
             marks.tag(c, n, name = 'title')
             if subtitle:
                 n = len(c.ops)
                 text.draw(c, 30.0, self.height - second, subtitle, pal.subtitle_size,
-                          pal.color(pal.subtitle_color or pal.muted), pal.subtitle_bold,
-                          tracking = 0.9 if pal.extra.get('subtitle_caps') else 0.0)
+                          _around(pal, pal.color(pal.subtitle_color or pal.muted), subtitle, inks), pal.subtitle_bold,
+                          tracking = 0.9 if pal.extra.get('subtitle_caps') else 0.0, named = inks)
                 marks.tag(c, n, name = 'subtitle')
         for i, ax in enumerate(self.axes):
             n = len(c.ops)
@@ -3860,10 +3892,13 @@ class Figure:
             # The heading starts on the letter's baseline, past the letter, and its subtitle after it or under it
             head, start, under, after, fall, large, small, _ = self._heads.get(id(t)) or self._headed(t, room)
             base = y - text.CAP_HEIGHT * size
-            text.draw(c, x + start, base, head, large, pal.color(pal.label_color or pal.ink), pal.label_bold,
-                      tracking = 0.9 if pal.caps else 0.0)
-            text.draw(c, x + after, base - fall, under, small, pal.color(pal.subtitle_color or pal.muted), False,
-                      tracking = 0.9 if pal.extra.get('subtitle_caps') else 0.0)
+            inks = {k: v for ax in (t['panel'] if t.get('lead') else ())[::-1] for k, v in ax._title_inks().items()}
+            text.draw(c, x + start, base, head, large, _around(pal, pal.color(
+                pal.label_color or pal.ink), head, inks), pal.label_bold, tracking = 0.9 if pal.caps else 0.0,
+                      named = inks)
+            text.draw(c, x + after, base - fall, under, small, _around(pal, pal.color(
+                pal.subtitle_color or pal.muted), under, inks), False,
+                      tracking = 0.9 if pal.extra.get('subtitle_caps') else 0.0, named = inks)
             marks.tag(c, n, page = k, **({'name': 'panel ' + (t['s'] or t['title'])} if t.get('lead') else {}))
         # What the shadow falls on comes first (see _lay_shadow)
         c.ops.sort(key = lambda op: not op.get('ground'))
@@ -3874,14 +3909,14 @@ class Figure:
         (top, bottom, left, right) box on the output's own pixel grid where some alpha survives rounding, beyond which
         it can be left out, the output's rows and columns, and the page's drawing state. None for a palette without one
         or a page without marks."""
-        if not self.pal.shadow:
+        if not (self.pal.shadow or self.pal.shine):
             return None
         res = min(dpi, SHADOW_DPI)
         c = self._canvas(stamp_dpi = res, layout = layout, shadow = True)
-        marks = [op for op in c.ops if op.get('mark')]
+        marks = [op for op in c.ops if op.get('mark') and (self.pal.shadow or op.get('shines'))]
         if not marks:
             return None
-        arr = _shadow_layer(marks, self.width, self.height, res, self.pal.shadow)
+        arr = _shadow_layer(marks, self.width, self.height, res, self.pal.shadow, self.pal.shine)
         seen = arr[..., 3] * 255.0 + 0.5 >= 1.0
         ys, xs = np.flatnonzero(seen.any(axis = 1)), np.flatnonzero(seen.any(axis = 0))
         if not len(ys):

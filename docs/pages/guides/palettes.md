@@ -26,8 +26,8 @@ right.set_ylabel('Lectin signal')
 
 | | Colors | What it does |
 |---|---|---|
-| `lumen` | Peacock and marigold | Gradients run through the marks, points are glossy spheres, and lines glow |
-| `couture` | Plum and gold | Hairline axes held away from the data, needle bars, large light titles, and small capitals |
+| `lumen` | Peacock and marigold | Gradients run through the marks, points are glossy spheres, lines glow, and density terraces catch the light on their rims |
+| `couture` | Plum and gold | Hairline axes held away from the data, needle bars, density maps inked like a survey map, large light titles, and small capitals |
 | `poster` | Forest and vermilion | Heavy rounded axes, big bold type, and solid marks cut apart by white gaps |
 | `aura` | Burgundy and teal | Marks float on soft shadows in their own color, with no axis lines |
 | `relief` | Slate and sunflower | Every mark is cut out and stands on a slab of its darker shade |
@@ -72,11 +72,11 @@ left.legend()
 right.bar(['Core 1', 'Core 2', 'Core 3', 'Core 4'], [62, 41, 24, 9])
 ```
 
-A palette can also hold a house or journal font (`font`), a true minus sign (`minus`), tighter gaps for six-point type (`spacing`), and color scales of its own (`sequential_stops`, `diverging_stops`). [Every setting](../api/palettes.html#palette) has a default that leaves the figure as it is.
+`field` says how the bands of a density map lie on each other (`'flat'`, `'cut'`, `'line'`, `'slab'`, `'shade'`, `'lit'`, or `'glow'`), and `light` how strongly points and lines shine on the palette's dark page. A palette can also hold a house or journal font (`font`), a true minus sign (`minus`), tighter gaps for six-point type (`spacing`), and color scales of its own (`sequential_stops`, `diverging_stops`). [Every setting](../api/palettes.html#palette) has a default that leaves the figure as it is.
 
 ## Dark pages
 
-Every palette has a dark version, yours included. Each color keeps its hue and mirrors its lightness, so what stood out on white stands out on the dark page.
+Every palette has a dark version, yours included. Each color keeps its hue and mirrors its lightness, so what stood out on white stands out on the dark page. In Lumen, Couture, Aura, and Ember, points and lines give off light there, brighter where they crowd.
 
 ```python
 fig, ax = vc.subplots(palette = 'lumen-dark')     # one figure

@@ -2,8 +2,8 @@ title: Line plot
 group: Points and lines
 order: 2
 lead: Curves that carry their own names, with bands behind them and any scale beneath them.
-api: ax.plot, ax.fill_between, ax.step, ax.legend, ax.highlight
-instead: `plt.plot`, `plt.step`, and `plt.fill_between`
+api: ax.plot, ax.fill_between, ax.step, ax.colorbar, ax.legend, ax.highlight
+instead: `plt.plot`, `plt.step`, `plt.fill_between`, and a `LineCollection` for a line in many colors
 ---
 `legend()` writes each line's name at its end, in the line's color. Names that would collide move apart as little as it takes. `fill_between` behind a line takes the line's color.
 
@@ -39,6 +39,42 @@ ax.plot(means[means.name.isin(["2'-FL", 'LNT', 'LNFP I', "3'-SL"])], x = 'day', 
 ax.set_xscale('log')
 ax.set_xticks([1, 2, 4, 7, 14, 28, 42], fmt = '{:.0f}')
 ax.set(xlabel = 'Day of lactation', ylabel = 'Share of milk oligosaccharides (%)')
+```
+
+## A line that carries a value
+
+`c` colors a line along its way, here by the day, so that the path of milk through two of its sugars tells which way it runs. `colorbar` shows the scale.
+
+```python figure
+import pandas as pd
+import viscose as vc
+
+milk = pd.read_csv('https://bojarlab.github.io/viscose/data/milk.csv')
+means = milk.pivot_table(index = 'day', columns = 'name', values = 'share').reset_index()
+fig, ax = vc.subplots(figsize = (7, 5), palette = 'lumen')
+fig.suptitle('Milk changes course', 'Mean of six mothers, from day 1 to day 42')
+ax.plot(means, x = 'LNT', y = "2'-FL", c = 'day', marker = True, lw = 5)
+ax.colorbar('Day of lactation')
+ax.set(xlabel = 'LNT (%)', ylabel = "2'-FL (%)")
+```
+
+## Bands in steps
+
+Lists of curves, the widest first, draw a band in steps, for the quantiles of a forecast or of many runs.
+
+```python figure
+import numpy as np
+import viscose as vc
+
+rng = np.random.default_rng(2)
+day = np.arange(31)
+runs = np.cumsum(rng.normal(0.12, 0.5, (2000, 31)), axis = 1)
+low, high = (np.percentile(runs, at, axis = 0) for at in ([5, 15, 30], [95, 85, 70]))
+fig, ax = vc.subplots(figsize = (7.5, 4.5), palette = 'lumen')
+ax.fill_between(day, list(low), list(high), color = 'a1')
+ax.plot(day, np.median(runs, axis = 0), color = 'a1', label = 'Median of 2,000 runs')
+ax.legend()
+ax.set(xlabel = 'Day', ylabel = 'Growth (log_{2})')
 ```
 
 ## One line in focus

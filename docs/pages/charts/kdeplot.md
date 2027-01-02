@@ -22,7 +22,7 @@ ax.set(xlabel = 'Flexibility', ylabel = 'Density')
 
 ## Two variables
 
-With both `x` and `y`, bands from pale to strong show where the points crowd, and the ones outside stay points.
+With both `x` and `y`, bands from pale to strong show where the points crowd, stacked in the palette's own manner, and the ones outside stay points.
 
 ```python figure
 import pandas as pd

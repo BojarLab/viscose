@@ -15,7 +15,7 @@ from io import BytesIO
 import numpy as np
 from glycorender import pdfwrite, raster
 from . import layouts, marks, text
-from .palettes import LC_MARK, LC_TEXT, apca, legible, mix
+from .palettes import LC_MARK, LC_TEXT, apart, apca, legible, mix
 
 
 # Past this many cells a heatmap is one image, as matplotlib's rasterized heatmaps are, not thousands of shapes
@@ -56,6 +56,8 @@ RUNG = (1.5, 6.0, 11.0, 3.0)
 BESIDE_PICTURE = ('scalebar', 'lanes', 'rungs')
 # One schematic is laid out at a time
 _LAYING = threading.Lock()
+# What shines on a dark page: marks slender enough for their light to fall beside them, which that of bars would not
+SHINING = ('points', 'line', 'vsegs', 'stems', 'hsegs', 'nodes')
 # How far a schematic's arrows stay from a drawing or a plot, in sizes of the type
 CLEAR = 0.35
 # What a plot in a step of a schematic takes of the palette's sizes
@@ -67,6 +69,10 @@ INSET_TINT = 0.09
 LC_OVER = 30.0
 # The intervals that a plot of estimates takes around each, and what its hover and alt text call them
 ERRORBARS = {'mean': ('sd', 'sem', 'ci'), 'median': ('iqr', 'ci')}
+# OKLab distance that a series' color keeps from the words around its name in a title
+NAMED_APART = 0.1
+# The confidence levels that a band shows in steps, and the share of a band's opacity that each step adds
+STEPS, STEP_ALPHA = (50.0, 80.0, 95.0), 0.77
 INTERVALS = {'sd': ('SD', 'standard deviations'), 'sem': ('SEM', 'standard errors'),
              'ci': ('%g%% CI', '%g%% confidence intervals'), 'iqr': ('quartiles', 'quartiles')}
 # matplotlib's line styles as dashes in points, those that hold '-' before it, and its other names for them
@@ -107,7 +113,7 @@ PICTURE_CUT = 2.0
 GRIP = 9.0
 LEGEND_ROW = 16.0
 COLORBAR_WIDTH = 11.0
-LEGEND_SPOTS = ('direct', 'below', 'right', 'above', 'upper left', 'upper right', 'lower left', 'lower right')
+LEGEND_SPOTS = ('direct', 'title', 'below', 'right', 'above', 'upper left', 'upper right', 'lower left', 'lower right')
 # Those outside the plots, where a legend can stand for several axes, and those of them whose entries run in rows
 LEGEND_SIDES, LEGEND_ROWS = ('right', 'below', 'above'), ('below', 'above')
 # How wide a point that legend(entries = ...) gives is drawn, as a share of its name's size
@@ -341,10 +347,10 @@ def _kde_map(x, y, bw_adjust, cut, ends):
     return x0 + dx * np.arange(nx), y0 + dy * np.arange(ny), found
 
 
-def _fitted(x, y, degree, level):
-    """A polynomial of `degree` through points by least squares, over an even grid of their x, as (grid, fit, low, high)
-    with the exact `level` percent confidence band of the fit, by Student's t, or None for points that no such curve
-    goes through."""
+def _fitted(x, y, degree, levels):
+    """A polynomial of `degree` through points by least squares, over an even grid of their x, as (grid, fit, ends) with
+    the (low, high) of the fit's exact confidence band at each of `levels`, in percent, by Student's t, or None for
+    points that no such curve goes through."""
     if len(np.unique(x)) <= degree:
         return None
     # Around the middle of x and by its reach, so that powers of large values stay apart
@@ -354,11 +360,20 @@ def _fitted(x, y, degree, level):
     grid = np.linspace(x.min(), x.max(), 101)
     powers = np.vander((grid - mid) / reach, degree + 1)
     fit, free = powers @ terms, len(x) - degree - 1
-    if not free or not level:
-        return grid, fit, np.full(101, np.nan), np.full(101, np.nan)
+    if not free:
+        return grid, fit, [(np.full(101, np.nan), ) * 2 for _ in levels]
     noise = math.sqrt(float(np.sum((y - q @ (q.T @ y)) ** 2)) / free)
-    half = _student(free, level) * noise * np.linalg.norm(np.linalg.solve(r.T, powers.T), axis = 0)
-    return grid, fit, fit - half, fit + half
+    unit = noise * np.linalg.norm(np.linalg.solve(r.T, powers.T), axis = 0)
+    return grid, fit, [(fit - _student(free, v) * unit, fit + _student(free, v) * unit) for v in levels]
+
+
+def _around(pal, rgb, s, inks):
+    """The color of a title's words beside the series it names in the colors `inks`: its own, or receded where one of
+    those would look no different."""
+    named = {name for line in text.spans(s, inks) for _, _, name in line} if inks else ()
+    if all(apart(rgb, inks[name]) >= NAMED_APART for name in named):
+        return rgb
+    return legible(pal.recede(rgb), pal.color('paper'), LC_TEXT)
 
 
 def _plain(v):
@@ -803,6 +818,24 @@ def _error_kind(estimator, errorbar):
     if not isinstance(level, numbers.Real) or not 0 < level < 100:
         raise ValueError(f'A confidence level lies between 0 and 100 percent, got {level!r}')
     return kind, float(level)
+
+
+def _band_levels(estimator, errorbar):
+    """What a band draws around its line, as (kind, its widest level, the levels of the steps within it, widest first).
+    A confidence band that names no level shows STEPS, and one that names several shows those."""
+    kind, level = errorbar if isinstance(errorbar, (tuple, list)) and len(errorbar) == 2 else (errorbar, None)
+    if kind != 'ci':
+        return (*_error_kind(estimator, errorbar), ())
+    levels = STEPS if level is None else level if isinstance(level, (tuple, list)) and level else (level, )
+    for v in levels:
+        _error_kind(estimator, ('ci', v))
+    first, *steps = sorted({float(v) for v in levels}, reverse = True)
+    return kind, first, tuple(steps)
+
+
+def _percents(level, steps):
+    """The levels of a confidence band in words, such as '50, 80, and 95%', for journal too."""
+    return _listed([f'{v:g}' for v in (*steps[::-1], level)]) + '%'
 
 
 @functools.cache
@@ -1291,7 +1324,7 @@ def _spread_glyphs(placements, canvas, marks = (), ports = None, pad = 4.0, step
 class Axes:
     def __init__(self, figure, pal):
         self.figure, self.pal = figure, pal
-        self.artists, self.legend_items, self._legend_opts = [], [], None
+        self.artists, self.legend_items, self._legend_opts, self._entitled = [], [], None, {}
         # The legend's entries whose points say what a size stands for
         self._measures = set()
         # How far labels that name series directly were moved by hand, by label, in points
@@ -1483,7 +1516,8 @@ class Axes:
     # --- plotting ---
     def plot(self, x = None, y = None, color = None, lw = None, label = None, marker = False, alpha = 1.0, dash = None,
              ms = 42, z = 4, clip = True, y_fraction = False, offset = None, label_at = 'end', name = None, data = None,
-             hue = None, colors = None, hue_order = None, legend = 'direct'):
+             hue = None, colors = None, hue_order = None, legend = 'direct', c = None, cmap = 'sequential', vmin = None,
+             vmax = None):
         """A line, with markers at its points if `marker` is True or a marker name; a NaN breaks it. Values alone run
         along their count, or a pandas Series along its index. From a table, given first or as `data`, `x`, `y`, and
         `hue` name columns: a line per level of hue, in `hue_order`, or per column where `y` lists several or none is
@@ -1493,11 +1527,20 @@ class Axes:
         data. With clip = False it may leave the axes, and shows while all its x are within the x limits. Its label
         names it directly at its right end, or with label_at = 'peak' over its highest point, as a density curve reads.
         `name` is what it belongs to, one name or several, as a leader does to its peak: it is drawn nowhere, but a
-        highlight or an interactive SVG lights the line up with what has that name."""
+        highlight or an interactive SVG lights the line up with what has that name. `c` holds a number per point that
+        colors the line along its way through a palette scale, `cmap`, between `vmin` and `vmax`, as in scatter: its own
+        y, which has it heat up as it climbs, or time, a temperature, or a distance; call `colorbar` to show it."""
         if label_at not in ('end', 'peak'):
             raise ValueError(f"A line's label goes at its 'end' or its 'peak', got {label_at!r}")
         wide = data is not None and (y is None or not isinstance(y, str) and np.ndim(y) == 1 and
                                      all(isinstance(k, str) for k in y))
+        if c is not None:
+            if wide or hue is not None:
+                raise ValueError('c colors one line along its way, so lines for levels of hue or several columns take '
+                                 'a call each')
+            if dash not in (None, '-', 'solid'):
+                raise ValueError('A line colored along its way is solid, as its color would break where its dashes do')
+            _check_cmap(cmap)
         if wide or hue is not None:
             if wide and hue is not None:
                 raise ValueError('hue splits one column of values, y, into lines')
@@ -1534,20 +1577,39 @@ class Axes:
             x, y = np.arange(len(x)) if index is None or callable(index) else index, x
         x, y = np.atleast_1d(self._pos(x, 'x')), np.atleast_1d(self._pos(y, 'y'))
         _check_lengths(x, y)
-        rgb = self._next_color(color)
+        graded = {}
+        if c is not None:
+            c = _floats(_column(data, c)) if _days(_column(data, c)) is None else _days(_column(data, c))
+            if np.shape(c) != x.shape:
+                raise ValueError(f'c has to hold one number per point, got {np.size(c)} for {x.size} points')
+            seen = np.isfinite(c) & np.isfinite(x) & np.isfinite(y)
+            lo = float(vmin if vmin is not None else c[seen].min() if seen.any() else 0.0)
+            hi = float(vmax if vmax is not None else c[seen].max() if seen.any() else 1.0)
+            self._scale = dict(cmap = cmap, lo = lo, hi = hi)
+            graded = dict(c = (c - lo) / (hi - lo if hi > lo else 1.0), cmap = cmap, mapped = True)
+            shade = lambda t: tuple(float(v) for v in getattr(self.pal, cmap)(min(max(float(t), 0.0), 1.0)))
+            # Its name takes the color that the line has where the name stands
+            last = 0 if not seen.any() else np.flatnonzero(seen)[-1 if label_at == 'end' else np.argmax(y[seen])]
+            rgb = shade(graded['c'][last]) if seen.any() else self.pal.color(self.pal.muted)
+        else:
+            rgb = self._next_color(color)
         self._add('line', z, x = x, y = y, rgb = rgb, lw = lw, alpha = alpha, dash = dash, clip = clip,
                   frac = y_fraction, offset = None if offset is None else
                   np.broadcast_to(np.asarray(offset, dtype = float), (len(x), 2)),
-                  at = label_at, names = _names(name))
-        line = self.artists[-1]
+                  at = label_at, names = _names(name), **graded)
+        line, made = self.artists[-1], len(self.artists)
         if marker:
             marker = 'o' if marker is True else marker
             _check_marker(marker)
-            # Placed as the line is, and part of what it belongs to
-            self._add('points', z + 1, x = x, y = y, s = ms, rgb = rgb, alpha = alpha, marker = marker, edge = None,
-                      gid = None, clip = clip, frac = y_fraction, offset = line['offset'], of = line['names'])
-        self._labeled(label, rgb, 'line', dash, source = [line],
-                      members = [line] + ([self.artists[-1]] if marker else []))
+            # Placed as the line is, and part of what it belongs to; on a line with a scale, a step of it at a time
+            steps = np.round(np.clip(graded['c'], 0.0, 1.0) * 24) if graded else np.zeros(x.size)
+            for step in np.unique(steps[np.isfinite(steps)]):
+                on = slice(None) if not graded else steps == step
+                self._add('points', z + 1, x = x[on], y = y[on], s = ms, rgb = shade(step / 24) if graded else rgb,
+                          alpha = alpha, marker = marker, edge = None, gid = None, clip = clip, frac = y_fraction,
+                          offset = None if line['offset'] is None else line['offset'][on], of = line['names'],
+                          **({'mapped': True} if graded else {}))
+        self._labeled(label, rgb, 'line', dash, source = [line], members = [line] + self.artists[made:])
         return self
 
     def step(self, x, y, where = 'pre', color = None, lw = None, label = None, alpha = 1.0, dash = None, z = 4,
@@ -2026,16 +2088,32 @@ class Axes:
 
     def fill_between(self, x, y1, y2 = 0.0, color = None, alpha = 0.22, label = None, z = 2, data = None):
         """A band between two curves; the band behind a line takes the line's color. From a table, `data`, the three may
-        name columns."""
+        name columns. Lists of several curves, from the widest band in, make one band in steps, such as a fit's 95, 80,
+        and 50 percent intervals: fill_between(x, [low95, low80, low50], [high95, high80, high50])."""
         _own('fill_between', data, y1 = y1, y2 = y2)
-        x, y1, y2 = (_column(data, v) for v in (x, y1, y2))
-        x = self._pos(x, 'x')
+        x, within = self._pos(_column(data, x), 'x'), []
+        if all(isinstance(v, (list, tuple, np.ndarray)) and len(v) and all(np.ndim(_column(data, u)) for u in v)
+               for v in (y1, y2)):
+            if len(y1) != len(y2):
+                raise ValueError('A band in steps takes as many lower curves as upper ones, got '
+                                 f'{len(y1)} and {len(y2)}')
+            (y1, *lows), (y2, *highs) = y1, y2
+            within = [tuple(self._at(_column(data, u), 'y') for u in v) for v in zip(lows, highs)]
+            if any(np.shape(u) != np.shape(x) for v in within for u in v):
+                raise ValueError('Each curve of a band in steps takes one y for each x')
+        y1, y2 = _column(data, y1), _column(data, y2)
         for v in (y1, y2):
             if np.size(v) not in (1, x.size):
                 raise ValueError(f'fill_between takes one y for all x or one each, got {np.size(v)} for {x.size}')
         y1, y2 = (np.broadcast_to(self._at(v, 'y'), x.shape) for v in (y1, y2))
+        for k, (low, high) in enumerate(within):
+            outer = (y1, y2) if k == 0 else within[k - 1]
+            reach = 1e-9 * max(float(np.nanmax(np.abs(v), initial = 0.0)) for v in outer)
+            if np.any(np.fmin(low, high) < np.fmin(*outer) - reach) or np.any(
+                    np.fmax(low, high) > np.fmax(*outer) + reach):
+                raise ValueError('The steps of a band go from the widest in, each within the one before')
         rgb = self._next_color(color)
-        self._add('band', z, x = x, y1 = y1, y2 = y2, rgb = rgb, alpha = alpha)
+        self._add('band', z, x = x, y1 = y1, y2 = y2, rgb = rgb, alpha = alpha, within = within)
         self._labeled(label, rgb, source = [self.artists[-1]])
         return self
 
@@ -2252,12 +2330,13 @@ class Axes:
                 color = None, colors = None, label = None, lw = None, dash = None, alpha = 1.0, z = 4, names = None,
                 hue_order = None, legend = 'direct', highlight = None):
         """Points with the line that fits them best by least squares, as in seaborn, or with a higher `degree` such a
-        polynomial, and the confidence band around it, 95 percent unless `errorbar` says ('ci', 99), or None for no
-        band. The band is exact, by Student's t, for points scattered evenly around the curve. `x`, `y`, and `names`
+        polynomial, and the confidence band around it, in steps of 50, 80, and 95 percent unless `errorbar` says
+        ('ci', 99), ('ci', (68, 95)), or None for no band. The band is exact, by Student's t, for points scattered
+        evenly around the curve. `x`, `y`, and `names`
         name columns of the table `data` or hold a value per point, and each level of `hue` has a line of its own. On
         axes made logarithmic before the call, the fit is of the logarithms, so that a power law is a straight line.
         `points` = False draws the lines alone. `highlight` keeps the lines or points it names in full shade."""
-        kind, level = _error_kind('mean', errorbar)
+        kind, level, steps = _band_levels('mean', errorbar)
         if kind not in ('ci', None):
             raise ValueError(f"A fit's errorbar is 'ci', ('ci', 99) for another level, or None, got {errorbar!r}")
         if not isinstance(degree, numbers.Integral) or degree < 1:
@@ -2283,12 +2362,12 @@ class Axes:
                 self.scatter(xs[on], ys[on], s, color = rgb, alpha = alpha, z = z - 1,
                              names = None if tags is None else np.asarray(tags, dtype = object).ravel()[on],
                              highlight = highlight)
-            found = _fitted(fx(xs[on]), fy(ys[on]), degree, level if kind else 0.0) if on.any() else None
+            found = _fitted(fx(xs[on]), fy(ys[on]), degree, (level, *steps) if kind else ()) if on.any() else None
             if found is not None:
-                grid, fit, low, high = bx(found[0]), *map(by, found[1:])
-                if np.isfinite(low).any():
-                    self._add('band', z - 2, x = grid, y1 = low, y2 = high, rgb = rgb, alpha = 0.22 * alpha,
-                              focus = focus, told = '')
+                grid, fit, ends = bx(found[0]), by(found[1]), [tuple(map(by, v)) for v in found[2]]
+                if ends and np.isfinite(ends[0][0]).any():
+                    self._add('band', z - 2, x = grid, y1 = ends[0][0], y2 = ends[0][1], rgb = rgb,
+                              alpha = 0.22 * alpha, focus = focus, told = '', within = ends[1:])
                 self._add('line', z, x = grid, y = fit, rgb = rgb, lw = lw, alpha = alpha, dash = _dashed(dash),
                           clip = True, frac = False, offset = None, at = 'end', names = (), focus = focus, told = '')
                 drawn += 1
@@ -2298,7 +2377,7 @@ class Axes:
                               members = made)
         if drawn:
             many, curve = 's' * (drawn > 1), 'regression line' if degree == 1 else 'polynomial fit'
-            band = f'{level:g}% confidence bands' if many else f'a {level:g}% confidence band'
+            band = f'{_percents(level, steps)} confidence bands' if many or steps else f'a {level:g}% confidence band'
             self.artists[-1]['told'] = f'{drawn if many else "a"} {curve}{many}' + (
                 f' of degree {degree}' if degree > 1 else '') + (f' with {band}' if kind else '')
         if legend and (len(levels) > 1 or label):
@@ -2982,9 +3061,9 @@ class Axes:
             rows.append((*known, _floats(v[5]) if len(v) > 5 else np.zeros(0)))
         return {**g, 'stats': rows, 'values': [v[5] for v in rows], 'names': None, 'given': True}
 
-    def _told(self, what, kind, level, points, paired):
+    def _told(self, what, kind, level, points, paired, steps = ()):
         """What a plot of estimates shows, for alt text: `what`, and what it draws around and over it."""
-        more = ([INTERVALS[kind][1].replace('%g%%', '%g%%' % level)] if kind else []) + (
+        more = ([INTERVALS[kind][1].replace('%g%%', _percents(level, steps))] if kind else []) + (
             ['every value as a point'] if points else []) + (["each sample's values joined"] if paired else [])
         return what + (', with ' + _listed(more) if more else '')
 
@@ -3008,7 +3087,7 @@ class Axes:
                      words = (estimator, INTERVALS[kind][0].replace('%g%%', '%g%%' % level) if kind else None))
         n = int(np.isfinite(est).sum())
         told = self._told('%s the %ss of %d group%s' % ('a bar chart of' if bars else '', estimator, n, 's' * (n != 1)),
-                          kind, level, points, g.get('pairs') is not None).strip()
+                          kind if np.isfinite(lo).any() else None, level, points, g.get('pairs') is not None).strip()
         if bars:
             self._add('bars', z, x = g['x'], h = est, b = np.zeros(len(est)), w = g['w'], rgb = fills,
                       stacked = False, told = told, **about)
@@ -3064,15 +3143,16 @@ class Axes:
                  legend = 'direct', highlight = None):
         """A line through the mean, or with estimator = 'median' the median, of the values at each x, as in seaborn's
         lineplot, with the interval around it as a band, or with band = False as error bars, and every value as a
-        point: a time course or a dose response with its replicates. Data comes in long form, where `x`, `y`, `hue`,
-        and `names` name columns of a table or hold one entry per value, or as tables with a row per x and a column per
-        replicate, `y` for one line or a {label: table} dict for several, over `x` or else their count. x can be
-        numbers, dates, or categories, in `order`. Each level of hue has a line of its own, named at its end, or in a
-        legend at `legend` (False for none). `errorbar` is as in barplot, and an x with too few values for an interval
-        leaves a gap in the band. `paired` draws a thin line through each sample's values, by its name in long form or
-        a table's column, and `marker` marks each estimate. `highlight` keeps the lines or samples it names in full
-        shade (see Axes.highlight)."""
-        kind, level = _error_kind(estimator, errorbar)
+        point: a time course or a dose response with its replicates. A confidence band shows 50, 80, and 95 percent in
+        steps, or the levels that `errorbar` names, as in ('ci', (68, 95)), or a single one as in ('ci', 95). Data comes
+        in long form, where `x`, `y`, `hue`, and `names` name columns of a table or hold one entry per value, or
+        as tables with a row per x and a column per replicate, `y` for one line or a {label: table} dict for
+        several, over `x` or else their count. x can be numbers, dates, or categories, in `order`. Each level of
+        hue has a line of its own, named at its end, or in a legend at `legend` (False for none). `errorbar` is
+        as in barplot, and an x with too few values for an interval leaves a gap in the band. `paired` draws a
+        thin line through each sample's values, by its name in long form or a table's column, and `marker` marks
+        each estimate. `highlight` keeps the lines or samples it names in full shade (see Axes.highlight)."""
+        kind, level, steps = _band_levels(estimator, errorbar) if band else (*_error_kind(estimator, errorbar), ())
         if marker:
             marker = 'o' if marker is True else marker
             _check_marker(marker)
@@ -3123,7 +3203,7 @@ class Axes:
         else:
             shades = dict(zip(hue_levels, self._shades(colors, len(hue_levels)) if colors is not None else
                               self.pal.contrast(len(hue_levels))))
-        focus, known, drawn = _keyset(highlight), np.isfinite(at) & np.isfinite(vals), []
+        focus, known, drawn, around = _keyset(highlight), np.isfinite(at) & np.isfinite(vals), [], set()
         for h in hue_levels:
             on = np.flatnonzero(known & (hue_of == h))
             on = on[np.argsort(at[on], kind = 'stable')]
@@ -3151,8 +3231,12 @@ class Axes:
                 held &= ~wide
                 if wide.any():
                     low, high = (np.where(wide, v, np.nan) for v in (lo, hi))
+                    # A step may hold where the widest has too few values, so all of them end where that one does
+                    within = [tuple(np.where(wide, v, np.nan) for v in np.array([_estimated(
+                        v, estimator, kind, step) for v in np.split(vals[on], first[1:])]).T[1:]) for step in steps]
                     self._add('band', z - 2, x = spots, y1 = low, y2 = high, rgb = rgb, alpha = 0.22 * alpha,
-                              focus = focus, told = '')
+                              focus = focus, told = '', within = within)
+                    around.add('band')
                     members.append(self.artists[-1])
             if points and len(on) > len(spots):
                 size = 14.0 * min(1.0, math.sqrt(150.0 / len(on))) + 4.0 if point_size is None else float(point_size)
@@ -3170,6 +3254,7 @@ class Axes:
                           mark = None, over = None, groups = [('', h)] * len(spots), horizontal = False, focus = focus,
                           alpha = alpha, est = mid, lo = low, hi = high, n = np.diff(np.r_[first, len(on)]).tolist(),
                           words = (estimator, INTERVALS[kind][0].replace('%g%%', '%g%%' % level)), told = '')
+                around.add('interval')
                 members.append(self.artists[-1])
             if marker:
                 self._add('points', z + 1, x = spots, y = est, s = 42, rgb = rgb, alpha = alpha, marker = marker,
@@ -3180,7 +3265,9 @@ class Axes:
         if drawn:
             what = ('a line' if len(drawn) == 1 else f'{len(drawn)} lines') + f' through the {estimator}s'
             replicated = np.unique(at[known]).size < known.sum()
-            drawn[0]['told'] = self._told(what, kind if replicated else None, level, points and replicated, paired)
+            # What few values leave without an interval is not said to have one
+            drawn[0]['told'] = self._told(what, kind if around else None, level, points and replicated, paired,
+                                          steps if 'band' in around else ())
             if legend and (hues is not None and hue_levels != ['']):
                 self.legend(legend)
         return self
@@ -3940,16 +4027,18 @@ class Axes:
         """Name what the plot shows. By default directly, each label in its series' color beside what it names: at a
         line's or a band's right end, moving apart as little as it takes, with a hairline to each one that moved; at
         the middle of a group of points, wherever the groups hold together, on the free spot nearest it; over a
-        histogram's highest bar; at the right of stacked bars; and along reference lines. Whatever has no such place
-        goes into a legend below the axes, or right of them with rest = 'right', as scatter's legend has it. A place,
-        below, right of, or above the axes, or inside at upper left, upper right, lower left, or lower right, puts
-        everything into one legend there, and so does a place on the page, (x, y) in millimeters from its top left, or
-        with unit = 'fraction' in figure fractions from its lower left, where the legend's top lies, and its left end,
-        its middle, or its right end, as `ha` says. `glyphs` draws the entries' names as glyphs where it can, such as
-        'glycan' (see tick_params), in a legend. `nudge` moves labels that name series directly from where they are
-        placed, as {label: (right, up)} in points, as a figure editor does with one dragged. `of` is a list of axes that
-        this one legend stands for: it names each of their series once, and they show no legend of their own, as
-        Figure.legend sets it for a whole page.
+        histogram's highest bar; at the right of stacked bars; and along reference lines. With 'title', a title that
+        names the series is their legend: in 'High dose outlasts low dose', over the axes, its panel, or the figure,
+        or in the line under it, each name takes its series' color, and only series that no title names are labeled
+        directly. Whatever has no such place goes into a legend below the axes, or right of them with rest = 'right',
+        as scatter's legend has it. A place, below, right of, or above the axes, or inside at upper left, upper right,
+        lower left, or lower right, puts everything into one legend there, and so does a place on the page, (x, y) in
+        millimeters from its top left, or with unit = 'fraction' in figure fractions from its lower left, where the
+        legend's top lies, and its left end, its middle, or its right end, as `ha` says. `glyphs` draws the entries'
+        names as glyphs where it can, such as 'glycan' (see tick_params), in a legend. `nudge` moves labels that name
+        series directly from where they are placed, as {label: (right, up)} in points, as a figure editor does with one
+        dragged. `of` is a list of axes that this one legend stands for: it names each of their series once, and they
+        show no legend of their own, as Figure.legend sets it for a whole page.
 
         `entries` says what a legend with a place names, and in which order: series by their labels, as in
         ['Treated', 'Control'], or names with a color each, as in {'Exact': 'b3', 'Missed': 'muted'}, for what was
@@ -3975,7 +4064,7 @@ class Axes:
                              f'{loc!r}')
         if of is not None and not all(ax in self.figure.axes for ax in of):
             raise ValueError("A legend's `of` lists axes of its figure")
-        if entries is not None and loc == 'direct':
+        if entries is not None and loc in ('direct', 'title'):
             raise ValueError("`entries` fill a legend with a place, such as 'above'; labels beside the series name "
                              'what is drawn there')
         if columns is not None and (not isinstance(columns, (int, np.integer)) or columns < 1):
@@ -4468,10 +4557,20 @@ class Axes:
         their sections."""
         self.artists = [a for a in self.artists if not a.get('direct')]
         items, self._direct_room, self._direct_spots = self._items(), 0.0, (None, {})
-        self._legend_keep, self._legend_loc = [] if self._merged else list(range(len(items))), self._legend_opts
-        if self._polar and self._legend_opts == 'direct':
+        self._entitled = {}
+        if self._legend_opts == 'title':
+            # Those that a title names: the axes' own, the panel's heading, the figure's, or the line under one of these
+            said = [self._title_raw if self._title_glyph() is None else '', *self.figure._titles()[:2]] + [
+                str(t.get(k) or '') for t in self.figure._texts if t.get('lead') and any(
+                    ax is self for ax in t['panel']) for k in ('title', 'subtitle')]
+            labels = {s: i for i, (s, rgb, kind, _, _) in enumerate(items) if kind != 'header' and rgb is not None}
+            found = {name for s in said if s for line in text.spans(s, labels) for _, _, name in line}
+            self._entitled = {s: i for s, i in labels.items() if s in found}
+        self._legend_keep, self._legend_loc = [] if self._merged else [
+            i for i in range(len(items)) if i not in self._entitled.values()], self._legend_opts
+        if self._polar and self._legend_opts in ('direct', 'title'):
             self._legend_loc = 'right'
-        if self._legend_opts != 'direct' or self._merged or self._polar:
+        if self._legend_opts not in ('direct', 'title') or self._merged or self._polar:
             return
         pal, k = self.pal, self.pal.spacing
         size, track, _ = self._legend_entries(())
@@ -4485,7 +4584,7 @@ class Axes:
         clouds, made = {}, []
         for i, (s, rgb, kind, marker, area) in enumerate(items):
             source = self._sources.get(i)
-            if not source or self._legend_glyphs or self._yright:
+            if not source or self._legend_glyphs or self._yright or i in self._entitled.values():
                 continue
             a = source[0]
             spot = None
@@ -4575,13 +4674,23 @@ class Axes:
                 dy = -2.0 * k if where == 'top' else 0.0, frac = False, tag = False, clip = False,
                 spread = where == 'end', linespacing = 1.25, placed = True, glyph = None, tracking = track,
                 direct = where, peaked = self._sources[i][0]['kind'] != 'field', _ha = ha, _dx = gap))
-        named = {i for i, _ in made}
+        named = {i for i, _ in made} | {*self._entitled.values()}
         keep = [i for i in range(len(items)) if i not in named]
         # A header stays with the entries of its section that the legend still shows
         heads = [i for i in keep if items[i][2] == 'header']
         self._legend_keep = [] if self._merged else [i for i in keep if items[i][2] != 'header' or any(
             j > i and items[j][2] != 'header' and not any(i < h < j for h in heads) for j in keep)]
         self._legend_loc = self._legend_fallback if self._legend_keep else None
+
+    def _title_inks(self):
+        """The color of each series that a title names, as its label beside it would have it, by name; those that a
+        build-up has not revealed yet stay in the title's own."""
+        pal, out = self.pal, {}
+        for name, i in self._entitled.items():
+            if not self._veiled(i):
+                rgb = pal.recede(self._items()[i][1]) if self._receding(i) else self._items()[i][1]
+                out[name] = legible(rgb, pal.color('paper'), LC_TEXT) if self.figure.legible else tuple(rgb)
+        return out
 
     def _counting(self, axis):
         """Whether bars along an axis, on any axes that share it, all stand for whole numbers, without error bars."""
@@ -5882,7 +5991,8 @@ class Axes:
         # legend names their series instead
         if room > LEGEND_RIGHT_SHARE * self._room[2] and self._fixed is None:
             self.artists = [a for a in self.artists if not a.get('direct')]
-            self._legend_keep, self._legend_size = [] if self._merged else list(range(len(self._items()))), None
+            self._legend_keep, self._legend_size = [] if self._merged else [
+                i for i in range(len(self._items())) if i not in self._entitled.values()], None
             self._legend_loc = self._legend_fallback
             room = 0.0
             changed = True
@@ -6694,6 +6804,9 @@ class Axes:
                             and not (done == 'context' and k in FOCUS_KINDS) and not op.get('grain')
                             and op['kind'] != 'text' and not op.get('drawing')):
                         op['mark'] = True
+                        # What gives off light on a dark page, where the palette has marks that shine
+                        if k in SHINING:
+                            op['shines'] = True
                 marks.tag(c, n, artist = names.get(id(a)), call = a.get('call'),
                           **({'series': series[id(a)]} if id(a) in series else {}))
         c.passing = None
@@ -6744,11 +6857,18 @@ class Axes:
         xs, ys = self._tx(a['x']), y0 + a['y'] * h if a['frac'] else self._ty(a['y'])
         if a['offset'] is not None:
             xs, ys = xs + a['offset'][:, 0], ys + a['offset'][:, 1]
-        n = len(c.ops)
-        for run in _runs(mask):
+        n, along = len(c.ops), a.get('c')
+        for run in _runs(mask if along is None else mask & np.isfinite(along)):
             if run.stop - run.start > 1:
-                marks.line(c, self.pal, *(self._round(xs[run], ys[run]) if self._around else (xs[run], ys[run])), rgb,
-                           a['lw'], a['alpha'], a['dash'])
+                # Around a circle, a stretch is traced in more points than it has, and its color along with them
+                way = (xs[run], ys[run]) if not self._around else self._round(xs[run], ys[run])
+                if along is None:
+                    marks.line(c, self.pal, *way, rgb, a['lw'], a['alpha'], a['dash'])
+                else:
+                    at = along[run] if len(way[0]) == run.stop - run.start else np.interp(np.linspace(0.0, 1.0, len(
+                        way[0])), np.linspace(0.0, 1.0, run.stop - run.start), along[run])
+                    marks.graded(c, self.pal, *way, at, lambda t: self._paint(c, a, tuple(getattr(
+                        self.pal, a['cmap'])(t).tolist()), back), a['lw'], a['alpha'])
         if a.get('names'):
             marks.tag(c, n, hover = (a['names'], ()))
 
@@ -7181,11 +7301,15 @@ class Axes:
         pick, back = self._chosen(c, a, 1)
         if not pick[0]:
             return
-        for run in _runs(np.isfinite(a['x']) & np.isfinite(a['y1']) & np.isfinite(a['y2'])):
-            x, y1, y2 = self._tx(a['x'][run]), self._ty(a['y1'][run]), self._ty(a['y2'][run])
-            if len(x) > 1:
-                (u, y1), (v, y2) = (self._round(x, y) if self._around else (x, y) for y in (y1, y2))
-                marks.polygon(c, np.r_[u, v[::-1]], np.r_[y1, y2[::-1]], self._paint(c, a, a['rgb'], back), a['alpha'])
+        # Steps lie over each other, so that the band is strongest where the line most likely runs
+        within = a.get('within') or ()
+        alpha = a['alpha'] * (STEP_ALPHA if len(within) and a['alpha'] < 1.0 else 1.0)
+        for low, high in ((a['y1'], a['y2']), *within):
+            for run in _runs(np.isfinite(a['x']) & np.isfinite(low) & np.isfinite(high)):
+                x, y1, y2 = self._tx(a['x'][run]), self._ty(low[run]), self._ty(high[run])
+                if len(x) > 1:
+                    (u, y1), (v, y2) = (self._round(x, y) if self._around else (x, y) for y in (y1, y2))
+                    marks.polygon(c, np.r_[u, v[::-1]], np.r_[y1, y2[::-1]], self._paint(c, a, a['rgb'], back), alpha)
 
     def _d_shape(self, c, a):
         pick, back = self._chosen(c, a, 1)
@@ -9044,8 +9168,9 @@ class Axes:
             title_y, size, g = y0 + h + lift + self._notes_above() + pad, self._title_size(), self._title_glyph()
             if g is None:
                 title_y += 1.25 * size * _extra_lines(self.title_text)
-                text.draw(c, x0, title_y, self.title_text, size, pal.color(pal.title_color or pal.ink), pal.title_bold,
-                          ha = 'left')
+                inks = self._title_inks()
+                text.draw(c, x0, title_y, self.title_text, size, _around(pal, pal.color(
+                    pal.title_color or pal.ink), self.title_text, inks), pal.title_bold, ha = 'left', named = inks)
             else:
                 text.draw_glyph(c, g, x0 - g.extent(size, self._cut)[0], title_y + self._title_drop(), size, sticker)
             marks.tag(c, n, name = 'title')

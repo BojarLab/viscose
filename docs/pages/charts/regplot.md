@@ -5,7 +5,7 @@ lead: A fitted line with its exact confidence band, or a polynomial, or a power 
 api: ax.regplot, ax.scatter, vc.jointplot
 instead: `sns.regplot` and `sns.lmplot`
 ---
-The band is the 95% confidence interval of the line, by Student's t. Each level of `hue` has a fit of its own.
+The band steps through the 50, 80, and 95% confidence intervals of the line, by Student's t, and `errorbar = ('ci', 95)` shows one alone. Each level of `hue` has a fit of its own.
 
 ```python figure
 import pandas as pd

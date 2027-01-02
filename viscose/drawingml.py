@@ -22,6 +22,9 @@ MORPH = '!!'
 # PowerPoint renders within 2.5 levels of viscose's own shadow, fitted on Aura's bars; and a gradient laid down in this
 # many stops, which PowerPoint blends between in linear light
 SHADOW_BLUR, GRADIENT_STEPS = 16.5, 16
+# How far the light of a mark on a dark page reaches as PowerPoint's own glow, in points, and its strength, fitted on
+# viscose's own light around lines and points in Lumen, Couture, and Ember
+GLOW_REACH, GLOW_SHARE = 9.0, 0.13
 # Heatmaps and other pictures are scaled up to at least this resolution on the slide, by repeating pixels, as
 # PowerPoint smooths a picture it enlarges and would blur the cells into each other
 PICTURE_DPI = 300.0
@@ -324,6 +327,11 @@ class _Slide:
         draws it with the shape, so that it grows and moves with it."""
         # The shadow is how far the mark darkens white, as in viscose's own: a color at the darkest channel's share of
         # the strength, which over white darkens as the mark does and over a dark page glows as faintly
+        if self.fig.pal.shine and op.get('shines'):
+            # On a dark page, a slender mark shines instead, in its own color, once over all its layers
+            return '' if not op.get('_first', True) else (
+                '<a:effectLst><a:glow rad="%d">%s</a:glow></a:effectLst>' % (
+                    round(GLOW_REACH * self.k), self.theme.color(rgb, GLOW_SHARE * self.fig.pal.shine)))
         dark = 1.0 - np.asarray(rgb, dtype = float)
         m = float(dark.max())
         if not (self.shadow and op.get('mark') and op.get('_first', True)) or m < 1e-3:

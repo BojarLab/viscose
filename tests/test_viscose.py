@@ -4775,15 +4775,17 @@ def test_a_field_lies_under_the_points_in_every_format_and_density_false_keeps_t
     bands = [i for i, op in enumerate(ops) if op.get('even_odd')]
     shapes = [i for i, op in enumerate(ops) if op['kind'] in ('path', 'markers') and op.get('mark')
               and not op.get('even_odd')]
-    # Vector bands, each outlined by a hairline of the page, under the points
+    # Vector bands under the points, each over a soft shadow in steps that cast none of their own
     assert len(bands) == marks.CROWD_BANDS and shapes and max(bands) < min(shapes)
-    assert all(ops[i]['stroke_rgb'] == fig.pal.color('paper') for i in bands)
+    steps = [i for i, op in enumerate(ops) if op.get('grain') and op['kind'] == 'path']
+    assert len(steps) == marks.CROWD_SOFT * marks.CROWD_BANDS and max(steps) < max(bands)
+    assert not any(ops[i].get('mark') for i in steps)
     # The outer bands are translucent over a grain of the points they hold, one image that casts no shadow, and the
     # bands further in are opaque
     assert [ops[i]['fill_alpha'] for i in bands] == list(marks.CROWD_VEIL) + [1.0] * (
         marks.CROWD_BANDS - len(marks.CROWD_VEIL))
-    grain = [i for i, op in enumerate(ops) if op.get('grain')]
-    assert len(grain) == 1 and ops[grain[0]]['kind'] == 'image' and grain[0] < min(bands)
+    grain = [i for i, op in enumerate(ops) if op.get('grain') and op['kind'] == 'image']
+    assert len(grain) == 1 and grain[0] < min(bands)
     assert not ops[grain[0]].get('mark') and fig.to_pdf() == fig.to_pdf()
     plain, ax = vc.subplots(figsize = (4, 4), palette = 'aura')
     ax.scatter(xy[:, 0], xy[:, 1], s = 12, density = False)
@@ -7747,7 +7749,7 @@ def test_fits_and_densities_draw_in_every_format_and_come_back(name, tmp_path):
 def test_fits_and_densities_say_what_they_show():
     t = in_long_form()
     said = lambda draw: draw(vc.subplots()[1]).figure.layout()._told()
-    assert 'points and 2 regression lines with 95% confidence bands' in said(
+    assert 'points and 2 regression lines with 50, 80, and 95% confidence bands' in said(
         lambda ax: ax.regplot(t, x = 'x', y = 'y', hue = 'state'))
     assert 'a polynomial fit of degree 2.' in said(
         lambda ax: ax.regplot(t, x = 'x', y = 'y', degree = 2, errorbar = None))
@@ -10231,7 +10233,8 @@ def test_lines_bars_and_curves_give_their_numbers_by_series():
     assert list(zip(*found['c']['Bars'].values())) == [('N', 'Liver', 1.0), ('N', 'Lung', 2.0), ('O', 'Liver', 3.0),
                                                        ('O', 'Lung', 4.0)]
     assert list(zip(*found['d']['Bins'].values())) == [(0, 1, 1), (1, 2, 2), (2, 3, 1)]
-    assert found['e']['Points']['y'] == [*2 * t + 1] and len(found['e']['Fit']) == 4
+    assert found['e']['Points']['y'] == [*2 * t + 1]
+    assert [*found['e']['Fit']][2:] == [f'{v}% CI, {end}' for v in (95, 80, 50) for end in ('lower', 'upper')]
     assert found['e']['Fit']['y'] == pytest.approx(2 * np.array(found['e']['Fit']['x']) + 1)
     assert found['f']['Steps'] == {'x': [*t], 'y': [*t]} and found['f']['Sticks'] == {'x': [1, 2], 'y': [3, 4]}
 
@@ -12226,3 +12229,241 @@ def test_a_drawing_over_anothers_point_counts_as_tangled():
     # The first drawing has room only over the second's point, which no leader tells
     assert corners[0][0] < 40 < corners[0][0] + 40 and leaders == [None, None] and tangles == 1
     assert _spread_glyphs([(2, 2, 30, 36, 0, 20), second], (100, 40), wall)[2] == 0
+
+
+@pytest.mark.parametrize('dark', [False, True])
+def test_every_palette_stacks_a_field_in_its_own_manner(dark):
+    xy, drawings = _cloud(6000), {}
+    for name in NAMES:
+        pal = get_palette(name).dark() if dark else get_palette(name)
+        fig, ax = vc.subplots(figsize = (3, 3), palette = pal)
+        ax.scatter(xy[:, 0], xy[:, 1], s = 12)
+        ops = fig.display_list()
+        fills = [op for op in ops if op.get('even_odd') and op['fill']]
+        assert len(fills) == marks.CROWD_BANDS
+        # Whatever a band lies on leaves its shade alone, which stands for its density, and the outermost see-through
+        assert [op['fill_alpha'] for op in fills] == [*marks.CROWD_VEIL, 1.0, 1.0, 1.0]
+        assert len({op['fill_rgb'] for op in fills}) == marks.CROWD_BANDS
+        # A slide and an interactive page lay the same layers, soft edges without a shadow among them
+        n = max(i for i, op in enumerate(ops) if op.get('even_odd')) + 1
+        assert [{k: v for k, v in op.items() if k not in vc.figure.TAGS + ('tier', )} for op in fig._shapes()][
+            :n] == ops[:n]
+        drawings[name] = (pal.field, len(ops))
+    assert len({field for field, _ in drawings.values()}) == len(NAMES)
+
+
+def test_a_palette_that_asks_for_nothing_keeps_a_flat_field_and_no_light():
+    from dataclasses import replace
+    own = replace(get_palette('aura'), name = 'plain', field = 'flat', light = 0.0)
+    xy = _cloud(6000)
+    fig, ax = vc.subplots(figsize = (3, 3), palette = own)
+    ax.scatter(xy[:, 0], xy[:, 1], s = 12)
+    bands = [op for op in fig.display_list() if op.get('even_odd')]
+    assert all(op['stroke_rgb'] == own.color('paper') for op in bands)
+    assert not [op for op in fig.display_list() if op.get('grain') and op['kind'] == 'path']
+    assert own.shine == own.dark().shine == 0.0 and get_palette('aura').shine == 0.0 < get_palette('aura').dark().shine
+    with pytest.raises(ValueError, match = 'field'):
+        replace(own, field = 'hatched')
+
+
+def test_points_and_lines_shine_on_a_dark_page_and_bars_keep_their_look():
+    from dataclasses import replace
+    dark = get_palette('lumen').dark()
+    dim = replace(dark, light = 0.0)
+    def around(pal, draw):
+        fig, ax = vc.subplots(figsize = (3, 3), palette = pal)
+        draw(ax)
+        ax.off()
+        return fig.to_rgba(72)[..., :3].astype(float)
+    line = lambda ax: ax.plot([0, 1], [0, 1], lw = 4)
+    lit, unlit = around(dark, line), around(dim, line)
+    # The light takes the line's own hue, reaches past it, and darkens nothing
+    assert (lit - unlit).max() > 20 and (lit - unlit).min() > -12 and ((lit - unlit).max(2) > 3).mean() > 0.05
+    bars = lambda ax: ax.bar(['a', 'b'], [1, 2])
+    assert np.array_equal(around(dark, bars), around(dim, bars))
+    # PowerPoint draws it as its own glow, once per mark, and only on a dark page
+    slides = []
+    for pal in (dark, dim, get_palette('lumen')):
+        fig, ax = vc.subplots(figsize = (3, 3), palette = pal)
+        line(ax)
+        with zipfile.ZipFile(BytesIO(fig.to_pptx())) as z:
+            slides.append(z.read('ppt/slides/slide1.xml').decode())
+    assert [s.count('<a:glow ') for s in slides] == [1, 0, 0]
+    # Couture's light page casts no shadow, and its dark one shines, each in its own theme of one SVG
+    fig, ax = vc.subplots(figsize = (3, 3), palette = 'couture')
+    line(ax)
+    assert '<image' not in fig.to_svg() and fig.to_svg(themes = True).count('<image') == 1
+
+
+def test_confidence_bands_show_three_steps_unless_told_otherwise():
+    t = np.repeat([0.0, 1.0, 2.0], 6)
+    y = t + np.random.default_rng(1).normal(size = 18)
+    def band(**given):
+        ax = vc.subplots()[1].lineplot(x = t, y = y, **given)
+        return drawn(ax, 'band')[0], ax
+    a, ax = band()
+    inner = [v for step in a['within'] for v in step]
+    assert len(a['within']) == 2 and 'with 50, 80, and 95% confidence intervals' in ax.figure.alt_text
+    # Each step lies within the one before, around the mean
+    mean = [y[t == v].mean() for v in (0.0, 1.0, 2.0)]
+    for low, high in zip([a['y1'], *inner[::2]], [*inner[::2], mean]):
+        assert np.all(np.asarray(low) < high)
+    for given, widest, steps in ((('ci', 95), a, 0), (('ci', (80, 95)), a, 1)):
+        b = band(errorbar = given)[0]
+        assert np.allclose(b['y1'], widest['y1']) and len(b['within']) == steps
+    assert not band(errorbar = 'sem')[0]['within'] and not band(errorbar = 'sd')[0]['within']
+    with pytest.raises(ValueError):
+        band(errorbar = ('ci', (50, 120)))
+    fig = ax.figure
+    assert '50, 80, and 95% confidence intervals' in fig.legend_text(n = 'cells')
+    table = next(v for k, v in fig.source_data()['Figure'].items() if k.startswith('Mean'))
+    assert table['50% CI, lower'] == pytest.approx(a['within'][1][0])
+    # The steps lie over each other, so that each is as deep as the last and the widest keeps the band's own tint
+    fills = [op for op in fig.display_list() if op['kind'] == 'path' and op['fill'] and op['fill_alpha'] < 1.0]
+    assert len(fills) == 3 and len({op['fill_rgb'] for op in fills}) == 1
+    fit = drawn(vc.subplots()[1].regplot(x = t, y = y), 'band')[0]
+    # Five values give a median no 95% interval, so none is drawn and the alt text names none
+    ax = vc.subplots()[1].lineplot(x = t[np.arange(18) % 6 < 5], y = y[np.arange(18) % 6 < 5],
+                                   estimator = 'median')
+    assert not drawn(ax, 'band') and 'interval' not in ax.figure.alt_text
+    assert len(fit['within']) == 2 and fit['within'][1][0][0] > fit['within'][0][0][0] > fit['y1'][0]
+
+
+def test_a_band_takes_steps_of_its_own():
+    x = np.arange(4.0)
+    fig, ax = vc.subplots()
+    ax.fill_between(x, [x - 2, x - 1], [x + 2, x + 1], label = 'fan')
+    a = drawn(ax, 'band')[0]
+    assert np.array_equal(a['y1'], x - 2) and np.array_equal(a['within'][0][1], x + 1)
+    bands = fig.source_data()['Figure']['Bands']
+    assert bands['Lower, step 2'] == [*x - 1] and bands['Upper'] == [*x + 2]
+    spelled = {}
+    exec(fig.to_code(), spelled)
+    assert spelled['fig'].to_svg() == fig.to_svg() and fig.with_data(fig).to_svg() == fig.to_svg()
+    with pytest.raises(ValueError, match = 'widest in'):
+        ax.fill_between(x, [x - 1, x - 2], [x + 1, x + 2])
+    with pytest.raises(ValueError, match = 'as many'):
+        ax.fill_between(x, [x - 2, x - 1], [x + 2])
+
+
+def test_a_line_takes_the_colors_of_a_value_along_its_way(tmp_path):
+    t = np.linspace(0, 6, 80)
+    fig, ax = vc.subplots(figsize = (4, 3), palette = 'lumen')
+    ax.plot(t, np.sin(t), c = t, label = 'Voltage')
+    ax.colorbar('Time (s)')
+    ax.legend()
+    strokes = [op['stroke_rgb'] for op in fig.display_list() if op['kind'] == 'path' and op['stroke']
+               and op.get('mark')]
+    assert len(set(strokes)) > 20
+    assert fig.source_data()['Figure']['Lines']['Time (s)'] == [*t] and 'Color, Time (s)' in fig.legend_text()
+    fig.save(tmp_path / 'a.svg')
+    spelled = {}
+    exec(fig.to_code(), spelled)
+    assert vc.open(tmp_path / 'a.svg').to_svg() == spelled['fig'].to_svg() == fig.to_svg()
+    assert fig.in_palette('ember').to_png(40) != fig.to_png(40)
+    # Limits by hand, a gap, and a column by name
+    table = pytest.importorskip('pandas').DataFrame({'x': t, 'y': np.cos(t), 'heat': np.where(t == t[9], np.nan, t)})
+    ax = vc.subplots()[1].plot(table, x = 'x', y = 'y', c = 'heat', vmin = 0, vmax = 12, marker = True)
+    ax.figure.to_pdf()
+    for given, said in ((dict(c = t, dash = '--'), 'solid'), (dict(c = t[:5]), 'one number per point'),
+                        (dict(c = t, cmap = 'nope'), 'nope')):
+        with pytest.raises(ValueError, match = said):
+            vc.subplots()[1].plot(t, t, **given)
+    with pytest.raises(ValueError, match = 'one line'):
+        vc.subplots()[1].plot(in_long_form(), x = 'x', y = 'y', hue = 'state', c = 'mass')
+
+
+def test_names_are_found_in_a_title_as_whole_words():
+    from viscose.text import spans
+    names = ['High dose', 'dose', 'Control', 'IL-6']
+    found = lambda text: [[(text.split('\n')[i][a:b], name) for a, b, name in line]
+                          for i, line in enumerate(spans(text, names))]
+    assert found('High-dose mice outlive controls') == [[('High-dose', 'High dose'), ('controls', 'Control')]]
+    assert found('One dose of IL-6') == [[('dose', 'dose'), ('IL-6', 'IL-6')]]
+    assert found('The high\ndose') == [[('high', 'High dose')], [('dose', 'High dose')]]
+    assert found('Controlled overdoses') == [[]] and spans('Anything', []) == [[]]
+
+
+@pytest.mark.parametrize('palette', NAMES)
+def test_a_title_that_names_the_series_is_their_legend(palette):
+    def draw(loc = 'title'):
+        fig, ax = vc.subplots(figsize = (6, 4), palette = palette)
+        fig.suptitle('High dose outlasts low dose', 'While the vehicle does nothing')
+        for k, name in enumerate(('High dose', 'Low dose', 'Vehicle', 'Sham')):
+            ax.plot([0, 1, 2], [k, k + 1, k], label = name)
+        ax.legend(loc)
+        return fig, ax
+    fig, ax = draw()
+    told = lambda f: [op['text'].lower().strip() for op in f.display_list() if op['kind'] == 'text']
+    said = {}
+    for op in fig._canvas(hover = True).ops:
+        if op['kind'] == 'text' and op.get('series'):
+            said.setdefault(op['series'], set()).add(tuple(op['fill_rgb']))
+    # Three stand in the title and the line under it, and only the fourth is written beside its line
+    assert set(said) == {'High dose', 'Low dose', 'Vehicle', 'Sham'} and len(set(map(frozenset, said.values()))) == 4
+    assert [told(fig).count(v) for v in ('high dose', 'low dose', 'vehicle', 'sham')] == [1, 1, 1, 1]
+    assert told(draw('direct')[0]).count('high dose') == 1 and 'outlasts' not in told(draw('direct')[0])
+    spelled = {}
+    exec(fig.to_code(), spelled)
+    assert spelled['fig'].to_svg() == fig.to_svg()
+    with zipfile.ZipFile(BytesIO(fig.to_pptx())) as z:
+        slide = z.read('ppt/slides/slide1.xml').decode()
+    assert '<a:t>High dose</a:t>' in slide
+
+
+def test_a_figures_title_names_the_series_of_every_panel():
+    fig, axes = vc.subplots(1, 2, figsize = (7, 3))
+    fig.suptitle('Tumor above healthy')
+    for ax in axes:
+        ax.plot([0, 1], [1, 2], label = 'Tumor')
+        ax.plot([0, 1], [0, 1], label = 'Healthy')
+    assert fig.legend('title') is fig
+    told = [op['text'].lower().strip() for op in fig.display_list() if op['kind'] == 'text']
+    assert told.count('tumor') == told.count('healthy') == 1
+
+
+@pytest.mark.parametrize('how', ['rise', 'pour'])
+def test_marks_enter_bare_axes_and_end_as_the_figure_stands(how, tmp_path):
+    from viscose import motion
+    fig, axes = vc.subplots(1, 3, figsize = (8, 3), palette = 'aura')
+    axes[0].bar(['a', 'b'], [3, -2])
+    axes[1].plot([0, 1, 2], [0, 2, 1], label = 'line', marker = True)
+    axes[1].legend()
+    axes[2].scatter([1, 2, 3], [1, 3, 2])
+    film = motion._Film([fig], how)
+    bare, full = film.states
+    assert set(bare) < set(full) and not any(op.get('mark') for op in bare.values())
+    assert set(film.entries[1]) == set(full) - set(bare)
+    for entry in film.entries[1].values():
+        assert 0.0 <= entry[2] < entry[3] <= 1.0
+    # A bar grows from zero, one below it downward
+    bars = [motion._extent([op]) for name, op in full.items() if 'bar' in name and op.get('mark')]
+    starts = [motion._extent([film.entries[1][name][0]]) for name, op in full.items() if 'bar' in name
+              and op.get('mark')]
+    assert len(bars) == 2
+    for (_, low, _, high), (_, a, _, b) in zip(bars, starts):
+        assert b - a < 0.02 * (high - low) and low - 1 <= a <= high + 1
+    points = [(motion._extent([v[0]])[1], motion._extent([v[1]])[1]) for k, v in film.entries[1].items()
+              if 'points' in k and v[1].get('scope', ' ')[0] == 'a2']
+    assert points and all(a < b if how == 'rise' else a > b for a, b in points)
+    # The last frame is the figure, and the first its axes
+    last = film.frame(0, 1, 1.0, 50)
+    assert np.abs(last.astype(float) - pixels(fig, 50)).mean() < 1.0
+    assert np.array_equal(film.frame(0, 1, 0.0, 50), film.frame(0, 0, 0.0, 50))
+    svg = vc.animate([fig], tmp_path / 'a.svg', how = how).read_text(encoding = 'utf-8')
+    assert 'repeatCount="indefinite"' in svg and ElementTree.fromstring(svg) is not None
+    page = vc.animate([fig], tmp_path / 'a.html', how = how, step = True).read_text(encoding = 'utf-8')
+    assert 'pauseAnimations' in page
+    png = vc.animate([fig], tmp_path / 'a.png', how = how, dpi = 30, fps = 6, transition = 0.4)
+    assert png.read_bytes()[:8] == b'\x89PNG\r\n\x1a\n'
+
+
+def test_a_build_up_lets_each_steps_marks_enter(tmp_path):
+    from viscose import motion
+    steps = _lines().build('series')
+    film = motion._Film(steps, 'rise')
+    assert len(film.states) == len(steps) + 1 and all(film.entries[1:])
+    # What a step brings enters with that step alone
+    seen = [name for entries in film.entries for name in entries]
+    assert len(seen) == len(set(seen))
+    assert vc.animate(steps, tmp_path / 'a.svg', how = 'rise', loop = False).stat().st_size

@@ -211,7 +211,10 @@ class Palette:
     flat). `ridge` is flat, deep, tint, or sear. `bar_round` is the radius, in points, of the corners at a bar's value,
     while its base stays square. `lip` is how far, in points, every mark stands off the page, on a slab of its darker
     shade that shows below it and to its right. `corner` is how round the corners of a schematic's blocks are, in sizes
-    of its type.
+    of its type. `field` is how a density band lies on the one around it: flat, behind a hairline of the page; cut,
+    behind a wide one; line, behind one of ink; slab, standing off it as marks do by `lip`; shade, over a soft shadow;
+    lit, over that and with light on its rim; or glow. `light` is how strongly points, lines, and sticks shine in their
+    own color on a dark page, 0 for none.
     `crust` is the width, in line widths, of a darker line under every line, 0 for none. `shadow` is the strength of a
     soft shadow that every mark casts in its own color. `caps` sets axis names in small spaced capitals. `paper` is the
     page's color, for a dark page with a light `ink`, where shades run from the strongest against the page to the
@@ -275,12 +278,15 @@ class Palette:
     bar_round: float = 0.0
     lip: float = 0.0
     corner: float = 0.35
+    field: str = 'flat'
+    light: float = 0.0
 
     def __post_init__(self):
         # A misspelled effect would otherwise quietly draw the flat one
         for setting, allowed in (('point', ('flat', 'ring', 'cut', 'sphere', 'crust')),
                                  ('bar', ('flat', 'deep', 'soft', 'needle', 'sear', 'fire')),
-                                 ('ridge', ('flat', 'deep', 'tint', 'sear'))):
+                                 ('ridge', ('flat', 'deep', 'tint', 'sear')),
+                                 ('field', ('flat', 'cut', 'line', 'slab', 'shade', 'lit', 'glow'))):
             if getattr(self, setting) not in allowed:
                 raise ValueError(f"A palette's {setting} has to be one of {', '.join(allowed)}, "
                                  f'got {getattr(self, setting)!r}')
@@ -422,6 +428,11 @@ class Palette:
         """Whether the page is dark, so that its shades run from light to dark."""
         return float(np.dot(self.color('paper'), (0.2126, 0.7152, 0.0722))) < 0.5
 
+    @property
+    def shine(self):
+        """How strongly this palette's points, lines, and sticks shine on its page, which only a dark one shows."""
+        return self.light if self.is_dark else 0.0
+
     def dark(self, paper = None):
         """This palette for a dark page, such as an app's dark theme: every color keeps its hue, and its lightness is
         mirrored, so that the shade that stood out most on white stands out most on the dark page, and the effects
@@ -560,7 +571,7 @@ LUMEN = Palette('lumen', ['#063B4C', '#0B7A8C', '#2CC4C9', '#A8EDE8'], ['#B34700
                 ridge_crest = 1.6, heat_gap = 1.3, shadow = 0.31, spines = (), tick_length = 0.0, tick_size = 10.5,
                 tick_color = '#0B7A8C',
                 label_size = 11.5, label_color = '#0B7A8C', grid = True, title_color = '#063B4C', corner = 0.45,
-                subtitle_color = '#0B7A8C')
+                subtitle_color = '#0B7A8C', field = 'lit', light = 0.9)
 COUTURE = Palette('couture', ['#2A1036', '#6E2A72', '#B65FA0', '#EBC6DC'], ['#8A5A12', '#C9962E', '#E6C46A', '#F6E8B8'],
                   '#2A1036', '#7B6A82', '#EFE8EE',
                   'Plum and gold: hairline axes held away from the data, slender marks, large light titles, spaced '
@@ -570,7 +581,8 @@ COUTURE = Palette('couture', ['#2A1036', '#6E2A72', '#B65FA0', '#EBC6DC'], ['#8A
                   spine_color = '#2A1036',
                   tick_length = 7.0, tick_size = 8.6, tick_color = '#7B6A82', label_size = 7.8, label_color = '#8A5A12',
                   caps = True, title_size = 31.0, title_bold = False, title_color = '#2A1036', subtitle_size = 7.6,
-                  subtitle_color = '#8A5A12', corner = 0.0, extra = {'subtitle_caps': True})
+                  subtitle_color = '#8A5A12', corner = 0.0, field = 'line', light = 0.9,
+                  extra = {'subtitle_caps': True})
 POSTER = Palette('poster', ['#0B3D2E', '#14704F', '#38A878', '#B6E5CC'], ['#A92B12', '#E8502A', '#F78A5E', '#FCD3BF'],
                  '#0B3D2E', '#3F6A5A', '#E2EFE8',
                  'Forest and vermilion: heavy rounded axes, big bold type, thick solid marks with white gaps.',
@@ -579,7 +591,7 @@ POSTER = Palette('poster', ['#0B3D2E', '#14704F', '#38A878', '#B6E5CC'], ['#A92B
                  tick_length = 0.0,
                  tick_size = 13.0, tick_bold = True, tick_color = '#0B3D2E', label_size = 13.0, label_bold = True,
                  label_color = '#0B3D2E', title_size = 31.0, title_color = '#0B3D2E', subtitle_size = 12.5,
-                 subtitle_bold = True, subtitle_color = '#E8502A', text_bold = True, corner = 0.75)
+                 subtitle_bold = True, subtitle_color = '#E8502A', text_bold = True, corner = 0.75, field = 'cut')
 AURA = Palette('aura', ['#5A0F2E', '#A3214E', '#DB4F7A', '#F6BFD0'], ['#0C4A4F', '#128C8C', '#4CC9BE', '#C1EFE8'],
                '#3D0A20', '#7F5A68', '#F4E6EB',
                'Burgundy and teal: marks float on soft shadows in their own color, with rounded forms and no axis '
@@ -587,14 +599,14 @@ AURA = Palette('aura', ['#5A0F2E', '#A3214E', '#DB4F7A', '#F6BFD0'], ['#0C4A4F',
                point = 'flat', point_scale = 1.25, line_width = 3.6, bar = 'soft', ridge = 'flat', ridge_crest = 1.1,
                heat_gap = 2.0, heat_round = 0.2, shadow = 0.62, spines = (), tick_length = 0.0, tick_size = 10.0,
                tick_color = '#7F5A68', label_color = '#7F5A68', title_color = '#A3214E', subtitle_color = '#7F5A68',
-               corner = 0.9)
+               corner = 0.9, field = 'shade', light = 0.9)
 RELIEF = Palette('relief', ['#14171F', '#454B5A', '#8E95A5', '#D6DAE2'], ['#7A5200', '#F2B705', '#F9D45C', '#FDF0BF'],
                  '#14171F', '#636978', '#E9EBEF', 'Slate and sunflower: every mark cut out and lifted off the page.',
                  point = 'flat', point_scale = 1.35, line_width = 3.2, bar = 'flat', bar_width = 0.72, ridge = 'flat',
                  ridge_crest = 1.6, heat_gap = 1.6, spine_width = 1.6, spine_color = '#14171F', tick_length = 5.0,
                  tick_size = 10.5, tick_color = '#14171F', label_size = 11.5, label_bold = True,
                  label_color = '#14171F', title_size = 26.0, title_color = '#14171F', subtitle_color = '#7A5200',
-                 lip = 2.2, corner = 0.25)
+                 lip = 2.2, corner = 0.25, field = 'slab')
 EMBER = Palette('ember', ['#5C0A2A', '#D62839', '#F8811F', '#FFC83D'], ['#0B2B66', '#1668D6', '#2FB7E8', '#A9E8F2'],
                 '#3D071C', '#86656D', '#F5E9E6',
                 'Fire and ice: marks heat from yellow to crimson the higher they reach, lines glow, and large light '
@@ -604,7 +616,8 @@ EMBER = Palette('ember', ['#5C0A2A', '#D62839', '#F8811F', '#FFC83D'], ['#0B2B66
                 spines = ('bottom', ), spine_width = 0.6, spine_offset = 7.0, spine_color = '#3D071C',
                 tick_length = 5.0, tick_size = 9.4, tick_color = '#86656D', label_size = 10.0, label_color = '#86656D',
                 title_size = 36.0, title_bold = False, title_color = '#5C0A2A', subtitle_size = 8.0,
-                subtitle_bold = True, subtitle_color = '#D62839', corner = 0.5, extra = {'subtitle_caps': True})
+                subtitle_bold = True, subtitle_color = '#D62839', corner = 0.5, field = 'glow', light = 0.9,
+                extra = {'subtitle_caps': True})
 palettes = {p.name: p for p in (LUMEN, COUTURE, POSTER, AURA, RELIEF, EMBER)}
 _default = ['lumen', False]
 _library = ['lumen']

@@ -14,7 +14,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 import numpy as np
 from . import text
-from .axes import _column, _date, _days, _error_kind, _graph, _listed, _missing, _plain
+from .axes import _band_levels, _column, _date, _days, _error_kind, _graph, _listed, _missing, _percents, _plain
 from .figure import Figure, _css, open as _open
 from .revision import _given, _letters
 
@@ -503,6 +503,12 @@ def _estimates(words, est, lo, hi):
     return what.capitalize() + (f' and {around}' if around else ''), cols
 
 
+def _steps(band, levels):
+    """The ends of the steps within a confidence band, as columns."""
+    return {f'{v:g}% CI, {end}': _numbers(u) for v, ends in zip(levels, band['within'] if band else ())
+            for end, u in zip(('lower', 'upper'), ends)}
+
+
 def _of_lineplot(ax, method, given, own):
     """Every value along x, and the line through them with its interval."""
     data, y, hue = given.get('data'), given.get('y'), given.get('hue')
@@ -520,7 +526,7 @@ def _of_lineplot(ax, method, given, own):
             at = _raw(np.arange(len(v)) if given.get('x') is None else given['x'])
             rows += [(str(k) or None, at[i], str(j + 1), float(v[i, j])) for i, j in np.argwhere(np.isfinite(v))]
         yield 'Values', dict(zip((level, head, 'Replicate', value), map(list, zip(*rows))))
-    kind, percent = _error_kind(given.get('estimator', 'mean'), given.get('errorbar', 'ci'))
+    kind, percent, steps = _band_levels(given.get('estimator', 'mean'), given.get('errorbar', 'ci'))
     around = {'sd': 'SD', 'sem': 'SEM', 'ci': f'{percent:g}% CI', 'iqr': 'quartiles'}.get(kind)
     named = _series(ax)
     # The line of each sample, where they are paired, lies under the one through the means
@@ -532,6 +538,7 @@ def _of_lineplot(ax, method, given, own):
                 low, high = (a['y1'], a['y2']) if a['kind'] == 'band' else (a['lo'], a['hi'])
                 lo, hi = np.where(np.isfinite(low), low, lo), np.where(np.isfinite(high), high, hi)
         said, cols = _estimates((given.get('estimator', 'mean'), around), line['y'], lo, hi)
+        cols.update(_steps(next((a for a in mates if a['kind'] == 'band'), None), steps))
         label = named.get(id(line))
         yield said, {level: [label] * len(line['x']), head: _cells(ax, 'x', line['x']), **cols}
 
@@ -544,7 +551,7 @@ def _of_scatter(ax, method, given, own):
     n = len(next(iter(cols.values())))
     if given.get('c') is not None:
         # By what the color bar calls it
-        bar = next((_plain(b._cbar['label']) for b in ax.figure.axes if b._cbar and b._cbar['source'] is ax), '')
+        bar = _scaled(ax)
         cols = {bar if bar and k == 'Color scale' else k: v for k, v in cols.items()}
     for axis in 'xy':
         head = _head(ax, axis, given.get(axis))
@@ -567,6 +574,11 @@ def _of_scatter(ax, method, given, own):
     yield 'Points', {**told, **cols}
 
 
+def _scaled(ax):
+    """What the color bar of an axes' scale calls it, '' without one."""
+    return next((_plain(b._cbar['label']) for b in ax.figure.axes if b._cbar and b._cbar['source'] is ax), '')
+
+
 def _of_lines(ax, method, given, own):
     for a in own:
         if a['kind'] != 'line' or a['frac']:
@@ -578,7 +590,13 @@ def _of_lines(ax, method, given, own):
             yield 'Steps', {**_told(ax, a, len(x), 'Line'), **named, _head(ax, 'x', given['x']): _cells(ax, 'x', x),
                             _head(ax, 'y', given['y']): _cells(ax, 'y', y)}
             continue
-        yield 'Lines', {**_told(ax, a, n, 'Line'), **named, **_placed(ax, 'x', a['x'], given.get('x'), line = True),
+        told = _told(ax, a, n, 'Line')
+        if given.get('c') is not None:
+            # Along its way it takes the colors of a scale, whose values stand for them, by what the color bar calls it
+            told['Color'] = [None] * n
+            named[_scaled(ax) or (given['c'] if isinstance(given['c'], str) else 'Color scale')] = _raw(
+                _column(given.get('data'), given['c']))
+        yield 'Lines', {**told, **named, **_placed(ax, 'x', a['x'], given.get('x'), line = True),
                         **_placed(ax, 'y', a['y'], given.get('y'), line = True)}
 
 
@@ -646,11 +664,11 @@ def _of_fit(ax, method, given, own):
     for k, a in enumerate(own):
         if a['kind'] == 'line':
             band = own[k - 1] if k and own[k - 1]['kind'] == 'band' else None
-            percent = _error_kind('mean', given.get('errorbar', 'ci'))[1]
+            _, percent, steps = _band_levels('mean', given.get('errorbar', 'ci'))
             yield 'Fit', {hue if isinstance(hue, str) else 'Series': [_series(ax).get(id(a))] * len(a['x']),
                           x: _cells(ax, 'x', a['x']), y: _cells(ax, 'y', a['y']), **({} if band is None else {
                               f'{percent:g}% CI, lower': _numbers(band['y1']),
-                              f'{percent:g}% CI, upper': _numbers(band['y2'])})}
+                              f'{percent:g}% CI, upper': _numbers(band['y2']), **_steps(band, steps)})}
 
 
 def _of_heatmap(ax, method, given, own):
@@ -743,8 +761,9 @@ def _of_others(ax, method, given, own):
         elif k == 'band':
             yield 'Bands', {**_told(ax, a, len(a['x']), 'Band'),
                             _head(ax, 'x', given.get('x')): _cells(ax, 'x', a['x']),
-                            'Lower': _numbers(np.minimum(a['y1'], a['y2'])),
-                            'Upper': _numbers(np.maximum(a['y1'], a['y2']))}
+                            **{end + (f', step {i + 1}' if i else ''): _numbers(pick(*ends)) for i, ends in enumerate([
+                                (a['y1'], a['y2']), *a['within']]) for end, pick in (('Lower', np.minimum), (
+                                    'Upper', np.maximum))}}
         elif k == 'errors' and len(errors) == 1:
             along, up = 'yx' if a['across'] else 'xy'
             middle = ax._at(_column(given.get('data'), given[up]), up)
@@ -1065,10 +1084,13 @@ def _on_groups(ax, method, given, own, words):
 
 def _bounds(own, given, words, what):
     """What lies around an estimate, as a part of what its marks mean, unless no group has the values for it."""
-    kind, percent = _error_kind(given.get('estimator', 'mean'), given.get('errorbar', 'ci'))
+    levels = _band_levels if any(a['kind'] == 'band' for a in own) else _error_kind
+    kind, percent, *steps = levels(given.get('estimator', 'mean'), given.get('errorbar', 'ci'))
     around = [a['lo'] if a['kind'] == 'interval' else a['y1'] for a in own if a['kind'] in ('interval', 'band')]
     if kind is None or not any(np.isfinite(v).any() for v in around):
         return []
+    if any(steps):
+        return [f'{what}, {_percents(percent, *steps)} confidence intervals']
     return [f"{what}, {words.get(kind) or f'{percent:g}% confidence interval'}"]
 
 
@@ -1085,6 +1107,12 @@ def _on_lineplot(ax, method, given, own, words):
             (k[0] or '' if len(k) > 1 else '', spots.count(k)) for k in dict.fromkeys(spots)], None
 
 
+def _on_lines(ax, method, given, own, words):
+    bar = _scaled(ax)
+    if bar and given.get('c') is not None:
+        yield f'Color, {bar}', [], (), None
+
+
 def _on_scatter(ax, method, given, own, words):
     taken = {id(b) for a in ax.artists for b in (_averages(ax, a) or [()])[-1]}
     hue, cols = given.get('hue'), _long(ax, given, ('hue', 'x', 'y'))
@@ -1095,9 +1123,7 @@ def _on_scatter(ax, method, given, own, words):
         counts = [(given.get('label') or '', len(next(iter(cols.values()), ())))]
     if not any(id(a) in taken for a in own) and not _overlaid(ax):
         yield 'Points', [], counts, 'points'
-    bar = next((b._cbar['label'] for b in ax.figure.axes if b._cbar and b._cbar['source'] is ax), '')
-    if bar and given.get('c') is not None:
-        yield f'Color, {bar}', [], (), None
+    yield from _on_lines(ax, method, given, own, words)
     if isinstance(given.get('size'), str) or given.get('size_label'):
         yield f"Point size, {given.get('size_label') or given['size']}", [], (), None
     if any(ax.hidden(a).any() for a in own):
@@ -1182,10 +1208,10 @@ def _on_protein(ax, method, given, own, words):
             ), None
 
 
-MEANT = {**dict.fromkeys(GROUPED, _on_groups), 'lineplot': _on_lineplot, 'scatter': _on_scatter, 'hist': _on_hist,
-         **dict.fromkeys(('bar', 'barh', 'hlines', 'vlines', 'errorbar'), _on_bars), 'regplot': _on_fit,
-         **dict.fromkeys(('kdeplot', 'ecdfplot'), _on_density), 'heatmap': _on_heatmap, 'venn': _on_venn,
-         'network': _on_network, 'protein': _on_protein, 'schematic': _on_schematic}
+MEANT = {**dict.fromkeys(GROUPED, _on_groups), 'lineplot': _on_lineplot, 'plot': _on_lines, 'scatter': _on_scatter,
+         'hist': _on_hist, **dict.fromkeys(('bar', 'barh', 'hlines', 'vlines', 'errorbar'), _on_bars),
+         'regplot': _on_fit, **dict.fromkeys(('kdeplot', 'ecdfplot'), _on_density), 'heatmap': _on_heatmap,
+         'venn': _on_venn, 'network': _on_network, 'protein': _on_protein, 'schematic': _on_schematic}
 
 
 def _written(fig):

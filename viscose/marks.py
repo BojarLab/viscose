@@ -42,6 +42,8 @@ SPRITE_PHASES, SPRITE_SIZES = 8, 4
 CELL = 8
 # A glowing line's strokes under it, as (width in line widths, alpha), from the bottom up
 GLOW = ((4.2, 0.06), (2.7, 0.1), (1.6, 0.2))
+# Steps of a scale that a line colored along its way shows, too many to tell apart
+GRADES = 48
 # A scatter whose marks pile up this many deep somewhere, on average around a spot, gets a field in their place where
 # they lie CROWD_EDGE deep or more, in CROWD_BANDS bands of its hue's shades, one hairline of the page CROWD_GAP points
 # wide apart. Depth is counted on a grid of CROWD_CELL points and spread over CROWD_SPREAD mark radii, or CROWD_SMOOTH
@@ -56,6 +58,8 @@ CROWD_TOL = 0.1
 # further in are opaque in their exact shades; vector output draws the grain as one image of CROWD_DPI, as under the
 # field it is texture, not marks to zoom into
 CROWD_VEIL, CROWD_GRAIN, CROWD_DPI = (0.5, 0.75), 0.4, 100
+# How far a band's soft shadow reaches over the one around it, in points, in so many steps, and its color on a dark page
+CROWD_CAST, CROWD_SOFT, SHADE = 4.5, 6, (0.0, 0.0, 0.0)
 
 
 def isolines(m, level):
@@ -340,26 +344,100 @@ def _arcs(c, circles, loops, closed = True):
     return p
 
 
+def _swept(loops, dx, dy, ahead = True):
+    """What a band's outlines sweep over as they move by (dx, dy), as outlines again: with `ahead` by the edges that
+    lead the way, which covers the page beside the band, as the side of a sheet that lies on it does, and else by those
+    that trail, which covers the band's own rim. An outline within an odd number of the others is a hole, as even-odd
+    filling has it, which leads where the band trails."""
+    out = []
+    for k, (xs, ys) in enumerate(loops):
+        x, y = xs[0], ys[0]
+        held = 0
+        for u, v in loops[:k] + loops[k + 1:]:
+            if u.min() < x < u.max() and v.min() < y < v.max():
+                u1, v1 = np.roll(u, -1), np.roll(v, -1)
+                cut = (v > y) != (v1 > y)
+                held += int(np.sum(x < u[cut] + (y - v[cut]) * (u1[cut] - u[cut]) / (v1[cut] - v[cut])))
+        turn = float(np.dot(xs, np.roll(ys, -1)) - np.dot(ys, np.roll(xs, -1))) * (-1.0) ** held
+        # Whether each edge, to the next vertex, moves outward
+        pace = np.diff(ys, append = ys[:1]) * dx - np.diff(xs, append = xs[:1]) * dy
+        leads = pace * (turn if ahead else -turn) > 0.0
+        for i in np.flatnonzero(leads & ~np.roll(leads, 1)).tolist():
+            n = int(np.argmin(np.roll(leads, -i)))
+            at = np.arange(i, i + n + 1) % len(xs)
+            out.append((np.r_[xs[at], xs[at[::-1]] + dx], np.r_[ys[at], ys[at[::-1]] + dy]))
+    return out
+
+
+def _bordered(c, loops, rgb, alpha = 1.0, stroke = None, lw = 0.0, stroke_alpha = 1.0, even_odd = True):
+    """Outlines filled and stroked as one path."""
+    if not loops:
+        return
+    p = c.beginPath()
+    for xs, ys in loops:
+        p.moveTo(xs[0], ys[0])
+        for x, y in zip(xs[1:], ys[1:]):
+            p.lineTo(x, y)
+        p.close()
+    c.saveState()
+    _style(c, rgb, alpha, stroke, lw, stroke_alpha, join = 1)
+    c.state['even_odd'] = even_odd
+    c.drawPath(p, fill = int(rgb is not None), stroke = int(stroke is not None))
+    c.restoreState()
+
+
 def crowd_op(c, pal, bands):
-    """A field's bands from `crowd`, from the edge in, each filled in its shade and outlined by a hairline of the page,
-    so that the bands lie apart as the palette's marks and cells do. The outer ones are rings, from their outline to the
-    next one in, at CROWD_VEIL's opacities, so that the points under them show through where they are fewest and the
-    field grows out of them; the others lie opaque over each other. Outlines fill by the even-odd rule, as a band's
-    holes are outlines of their own."""
-    inner = [outlines for _, outlines in bands[1:]] + [[]]
+    """A field's bands from `crowd`, from the edge in, each filled in its shade. The outer ones are rings, from their
+    outline to the next one in, at CROWD_VEIL's opacities, so that the points under them show through where they are
+    fewest and the field grows out of them; the others lie opaque over each other. Outlines fill by the even-odd rule,
+    as a band's holes are outlines of their own. The palette's `field` tells how a band lies on the one around it, as a
+    sheet of paper on the next: behind a hairline of the page, or wider ones, or ink, on a slab, over a soft shadow,
+    with light on its rim, or glowing. All of that lies beside a band or on its rim, so that what is left of each keeps
+    the shade that stands for its density."""
+    if not bands:
+        return
+    inner, gap = [outlines for _, outlines in bands[1:]] + [[]], CROWD_GAP * pal.spacing
+    paper, (pale, deep) = pal.color('paper'), [rgb for rgb, _ in (bands[0], bands[-1])][::-1 if pal.is_dark else 1]
     for k, (rgb, outlines) in enumerate(bands):
-        alpha = CROWD_VEIL[k] if k < len(CROWD_VEIL) else 1.0
-        p = c.beginPath()
-        for xs, ys in outlines + (inner[k] if alpha < 1.0 else []):
-            p.moveTo(xs[0], ys[0])
-            for x, y in zip(xs[1:], ys[1:]):
-                p.lineTo(x, y)
-            p.close()
-        c.saveState()
-        _style(c, rgb, alpha, pal.color('paper'), CROWD_GAP * pal.spacing, alpha, join = 1)
-        c.state['even_odd'] = True
-        c.drawPath(p, fill = 1, stroke = 1)
-        c.restoreState()
+        alpha, n = CROWD_VEIL[k] if k < len(CROWD_VEIL) else 1.0, len(c.ops)
+        if pal.field == 'slab':
+            d = pal.lip * pal.spacing
+            _bordered(c, _swept(outlines, d, -d), slab(pal, rgb), even_odd = False)
+        elif pal.field in ('shade', 'lit'):
+            # As soft as the shadow of a mark, in steps that each reach further
+            for i in range(1, CROWD_SOFT + 1):
+                reach = CROWD_CAST * pal.spacing * i / CROWD_SOFT
+                _bordered(c, _swept(outlines, 0.45 * reach, -0.9 * reach), SHADE if pal.is_dark else deep,
+                          0.45 / CROWD_SOFT, even_odd = False)
+        elif pal.field == 'glow' and k:
+            for wide, faint in GLOW:
+                _bordered(c, outlines, None, stroke = rgb, lw = 2.2 * wide * pal.spacing, stroke_alpha = 1.6 * faint)
+        soft = c.ops[n:] if pal.field != 'slab' else []
+        ring = outlines + (inner[k] if alpha < 1.0 else [])
+        if pal.field in ('slab', 'shade', 'lit'):
+            _bordered(c, ring, rgb, alpha)
+        elif pal.field == 'line':
+            _bordered(c, ring, rgb, alpha)
+            _bordered(c, outlines, None, stroke = pal.color('a0'), lw = 0.45 * pal.spacing)
+        elif pal.field == 'cut':
+            _bordered(c, ring, rgb, alpha)
+            _bordered(c, outlines, None, stroke = paper, lw = pal.heat_gap * pal.spacing)
+        elif pal.field == 'glow':
+            _bordered(c, ring, rgb, alpha)
+        else:
+            _bordered(c, ring, rgb, alpha, paper, gap, alpha)
+        if pal.field == 'lit' and k:
+            rim = len(c.ops)
+            for i in range(1, CROWD_SOFT + 1):
+                reach = 0.6 * CROWD_CAST * pal.spacing * i / CROWD_SOFT
+                _bordered(c, _swept(outlines, 0.5 * reach, -reach, False), pale, 0.6 / CROWD_SOFT,
+                          even_odd = False)
+            soft += c.ops[rim:]
+        # Soft steps cast no shadow and give off no light of their own, in any format
+        for op in soft:
+            op['grain'] = True
+        # Which band it is of, from the edge in, for vc.animate
+        tag(c, n, tier = (k, len(bands)))
 
 
 def tag(c, n, **found):
@@ -855,6 +933,59 @@ def line(c, pal, xs, ys, rgb, lw = None, alpha = 1.0, dash = None):
     if pal.crust:
         polyline(c, xs, ys, pal.shades(rgb, mixed = True)[0], lw * pal.crust, alpha, cap = cap, dash = dash)
     polyline(c, xs, ys, rgb, lw, alpha, cap = cap, dash = dash)
+
+
+def graded(c, pal, xs, ys, at, paint, lw = None, alpha = 1.0):
+    """A line in the palette's manner whose color runs along a scale: `at` holds each point's place on it, from 0 to 1,
+    and `paint` gives the color of a place. Each of the scale's GRADES steps is one path of every stretch of the line
+    that lies in it. Its glow takes the color of its middle, and its rim and its slab are its own color, darker or
+    lighter, as a palette's shades would jump from one hue to the next along a scale."""
+    lw = pal.line_width if lw is None else lw
+    at = np.clip(np.asarray(at, dtype = float), 0.0, 1.0) * GRADES
+    step = np.minimum(at.astype(int), GRADES - 1)
+    way, cuts, held = [(float(xs[0]), float(ys[0]))], [0], [int(step[0])]
+    for i in range(1, len(xs)):
+        turn = 1 if step[i] > step[i - 1] else -1
+        for k in range(int(step[i - 1]), int(step[i]), turn):
+            # Where the line passes from one step of the scale into the next
+            t = (k + (turn > 0) - at[i - 1]) / (at[i] - at[i - 1])
+            cuts.append(len(way))
+            way.append((float(xs[i - 1] + t * (xs[i] - xs[i - 1])), float(ys[i - 1] + t * (ys[i] - ys[i - 1]))))
+            held.append(k + turn)
+        way.append((float(xs[i]), float(ys[i])))
+    way, cuts = np.array(way), cuts + [len(way) - 1]
+    gone = np.r_[0.0, np.cumsum(np.hypot(*np.diff(way, axis = 0).T))]
+    # Opaque stretches run a hair into each other along the line, as flush ends would let the page through; round ones
+    # would pile up on its edges
+    over, runs = 0.3 if alpha >= 1.0 else 0.0, {}
+    for k, i, j in zip(held, cuts[:-1], cuts[1:]):
+        lo, hi = max(gone[i] - over, 0.0), min(gone[j] + over, gone[-1])
+        if hi > lo:
+            inner = (gone > lo) & (gone < hi)
+            inner = np.r_[lo, gone[inner], hi]
+            runs.setdefault(k, []).append(tuple(np.interp(inner, gone, v) for v in way.T))
+    if not runs:
+        return
+    steps = [(tuple(paint((k + 0.5) / GRADES)), found) for k, found in sorted(runs.items())]
+    ends = [] if pal.bar == 'needle' or alpha < 1.0 else [(0, 1), (-1, -2)]
+    def stroke(shade, wide, dx = 0.0, dy = 0.0):
+        # The line's own ends are round, as those of other lines, under the stretches that start there
+        for i, j in ends:
+            away = way[j] - way[i]
+            to = way[i] + away * min(0.05 / max(math.hypot(*away), 1e-9), 1.0)
+            polyline(c, [way[i][0] + dx, to[0] + dx], [way[i][1] + dy, to[1] + dy], shade(tuple(paint((
+                held[i] + 0.5) / GRADES))), wide)
+        for rgb, found in steps:
+            polylines(c, [(x + dx, y + dy) for x, y in found], shade(rgb), wide, alpha, cap = 0)
+    if pal.glow:
+        for k, a in GLOW:
+            polyline(c, xs, ys, paint(float(np.mean(at)) / GRADES), lw * k, a * alpha)
+    if pal.lip and alpha >= 1.0:
+        d = min(0.6 * pal.lip, 0.42 * lw)
+        stroke(lambda rgb: slab(pal, rgb) if pal.is_dark else mix(rgb, 0.6, (0.0, 0.0, 0.0)), lw, d, -d)
+    if pal.crust:
+        stroke(lambda rgb: mix(rgb, 0.6, pal.color(pal.ink)), lw * pal.crust)
+    stroke(lambda rgb: rgb, lw)
 
 
 def arrow(c, pal, x0, y0, x1, y1, rgb, lw, alpha = 1.0, head = None, bend = 0.0, both = False):

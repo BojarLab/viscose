@@ -35,7 +35,7 @@ VALUED = ('x', 'y', 'hue', 'style', 'size', 'names', 'c', 's', 'xerr', 'yerr', '
 PLACED = ('annotate', 'text', 'bracket', 'arrow', 'set_xticks', 'set_yticks')
 # What an artist holds of the data, apart from how it looks
 HELD = ('x', 'y', 'h', 'b', 'y1', 'y2', 'x0', 'x1', 'y0', 'values', 'est', 'lo', 'hi', 'groups', 'names', 'm', 'rows',
-        'columns', 'counts', 'net', 'track', 'ic', 'dc', 'pic')
+        'within', 'c', 'columns', 'counts', 'net', 'track', 'ic', 'dc', 'pic')
 # The settings that an axes shows, of which vc.compare tells by what they make of it
 SHOWN = ('set', 'set_title', 'set_xlabel', 'set_ylabel', 'set_xlim', 'set_ylim', 'set_xscale', 'set_yscale',
          'set_xticks', 'set_yticks')

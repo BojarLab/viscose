@@ -339,6 +339,28 @@ def milk_lines(palette = 'aura', figsize = (8, 4.6)):
     return fig
 
 
+def told(palette = 'ember', figsize = (14, 6.4)):
+    """Six mothers' milk as a title tells it: two sugars with the title as their legend and the confidence intervals of
+    their means in steps, and the way of the milk through another two, colored by the day."""
+    from glycowork.glycan_data.loader import glycomics_data_loader
+    names = {'Gal(b1-3)GlcNAc(b1-3)Gal(b1-4)Glc': 'LNT', 'Neu5Ac(a2-3)Gal(b1-4)Glc': "3'-SL",
+             'Fuc(a1-2)Gal(b1-4)Glc': "2'-FL"}
+    table = glycomics_data_loader.time_series_HMO_PMID22649065
+    amounts = table.iloc[:, 1:].astype(float)
+    shares = (amounts.div(amounts.sum(axis = 1), axis = 0) * 100)[list(names)].rename(columns = names)
+    shares['day'] = table['ID'].str.extract(r'_d(\d+)_')[0].astype(int)
+    fig, (a, b) = vc.subplots(1, 2, figsize = figsize, palette = palette, width_ratios = [1.35, 1])
+    fig.suptitle("LNT takes over as 3'-SL fades", 'Milk of six mothers over its first weeks')
+    rows = shares[shares.day < 15].melt('day', value_vars = ['LNT', "3'-SL"], var_name = 'sugar', value_name = 'share')
+    a.lineplot(rows, x = 'day', y = 'share', hue = 'sugar')
+    a.legend('title')
+    a.set(xlabel = 'Day of lactation', ylabel = 'Share of milk oligosaccharides (%)')
+    b.plot(shares.groupby('day').mean().reset_index(), x = 'LNT', y = "2'-FL", c = 'day', marker = True, lw = 6)
+    b.colorbar('Day of lactation')
+    b.set(xlabel = 'LNT (%)', ylabel = "2'-FL (%)")
+    return fig
+
+
 def estimates(palette = 'lumen', figsize = (14, 6)):
     """Bars and lines drawn from replicates: O-glycan traits of 12 colorectal carcinomas beside the healthy tissue of
     the same patients, and the three most abundant O-glycans of three donors' monocytes as they become macrophages."""
@@ -1246,13 +1268,14 @@ if __name__ == '__main__':
     arrange([[fit(Image.open(BytesIO(photographs().to_png(200))).convert('RGB'), 2400, 720)]], 'photographs.png')
     arrange([[fit(Image.open(BytesIO(workflow().to_png(300))).convert('RGB'), 2000, 1000)]], 'workflow.png')
     arrange([[fit(Image.open(BytesIO(labels('lumen').to_png(200))).convert('RGB'), 2400, 740)]], 'labels.png')
+    arrange([[fit(Image.open(BytesIO(told().to_png(200))).convert('RGB'), 2000, 920)]], 'told.png')
     # One file that follows the reader's light or dark mode, as GitHub and PyPI show it
     labels('poster').save(OUT / 'themes.svg', themes = True)
     # Focus in shades, and the same figure as an SVG whose samples light up across its panels under the mouse
     arrange([[fit(Image.open(BytesIO(linked(True).to_png(200))).convert('RGB'), 1400, 1080)]], 'focus.png')
     linked(False, 'poster').save(OUT / 'linked.svg', interactive = True)
     # A figure revealed a series at a time, as an SVG that plays as an <img> and steps at a click in a browser
-    vc.animate(milk_lines().build('series'), OUT / 'build.svg', hold = 1.2, transition = 0.8)
+    vc.animate(milk_lines().build('series'), OUT / 'build.svg', how = 'rise', hold = 1.2, transition = 0.8)
     arrange([[tile(gallery.heatmap('aura'), 1100)]], 'clustermap.png')
     arrange([[tile(crowd(False), 900), tile(crowd(True), 900)]], 'crowd.png')
     arrange([[tile(figures[k](p + '-dark'), 640) for k, p in zip(('trial', 'volcano', 'stacked', 'embedding'), names)]],
